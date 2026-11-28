@@ -136,33 +136,16 @@ fn wait_until(child: &mut Child, stop: impl Fn() -> bool) -> Result<ExitStatus, 
     }
 }
 
-/// Ends a build: cargo and what it runs. On Windows the whole tree at once; elsewhere cargo is
-/// interrupted as Ctrl+C would, and stops its compilers itself.
+/// Ends a build: cargo and every process it runs, its compilers and build scripts.
+///
+/// Interrupting cargo alone (`SIGINT`, as before milestone 859) is not what a Ctrl+C does: the
+/// terminal sends that to the whole foreground group, and cargo, told alone, exits and leaves
+/// its build scripts running, which reparent and go on for as long as they take. The stdio test
+/// of an abandoned reload caught it under Linux. So the tree is ended as `frus mcp` ends a run
+/// ([`crate::process::kill_tree`]): `taskkill /T` on Windows, frozen and killed elsewhere.
 fn stop_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        for _ in 0..50 {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+    let pid = child.id();
+    crate::process::kill_tree(child, pid);
 }
 
 use crate::project::{json_string, Project};
