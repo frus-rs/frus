@@ -698,10 +698,15 @@ as welcome. A real use case is the best argument for moving an entry up.
   boxes answering from what they measured a frame earlier (milestone 853), and every component
   that was not built again gives back what it painted and registered the frame before, moved
   by whole pixels if its place moved (milestone 856): one row changing among a thousand went
-  from over a second to tens of milliseconds on a loaded laptop. What still visits every
-  widget of the screen on such a frame: the layout fingerprint of the root that changed (now
-  the larger half of what is left), the building of its layout tree, and a cheap pass over
-  each kept component that hashes its nodes' interaction state. A component is not kept when
+  from over a second to tens of milliseconds on a loaded laptop. Since milestone 857 the
+  checks that nothing changed are proportional to what changed too: a component that was not
+  built gives its layout fingerprint as it was, and its nodes' interaction state is known from
+  the log of the widgets whose state changed, not asked of each node. What still visits every
+  widget of the screen on such a frame, cheaply: the walk that builds components (to find the
+  ones marked), the building of the layout tree of a root laid out again, and the paint walk
+  down to each kept component, which gives back (copies) what it painted. A subtree whose
+  layout reads the runtime (a size or padding in flight, a sheet, a dismissal) is
+  fingerprinted every frame. A component is not kept when
   its subtree holds a scroll area, a list, a stack, a custom layout (a `Scaffold`), an
   overlay or a continuous animation, nor at its own level when its built child is a semantics
   description, a barrier, an opacity, a clip, a transform or a filter; a move by a fraction
@@ -714,7 +719,7 @@ as welcome. A real use case is the best argument for moving an entry up.
   a `measure_key`, and one that paints from shared state a `paint_source`.
 - **Evidence:** [#53](https://github.com/frus-rs/frus/issues/53),
   [docs/milestone-822.md](docs/milestone-822.md), [docs/milestone-853.md](docs/milestone-853.md),
-  [docs/milestone-856.md](docs/milestone-856.md)
+  [docs/milestone-856.md](docs/milestone-856.md), [docs/milestone-857.md](docs/milestone-857.md)
 
 ### L-043 Shared state can only be global
 
