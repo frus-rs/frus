@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 /// Set by `q` (or an editor's `app.stop`) while something is being built: the build is stopped
@@ -27,9 +28,87 @@ pub(crate) fn cancelled() -> bool {
     CANCEL.load(Ordering::SeqCst)
 }
 
-/// Waits for `child`, or stops it — and the compilers it started — once `q` is pressed.
+/// The rebuild `r` or `R` asked for while the application runs, as an editor may abandon it
+/// (milestone 859): `frus mcp` does when the agent cancels its `hot_reload`.
+struct Rebuild {
+    /// A restart was asked for and its rebuild has not begun yet.
+    pending: bool,
+    /// A rebuild is under way ([`rebuilding`]).
+    under_way: bool,
+    /// The rebuild asked for, or under way, is abandoned.
+    abandoned: bool,
+}
+
+static REBUILD: Mutex<Rebuild> = Mutex::new(Rebuild {
+    pending: false,
+    under_way: false,
+    abandoned: false,
+});
+
+fn rebuild() -> std::sync::MutexGuard<'static, Rebuild> {
+    REBUILD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a rebuild abandoned by `app.abandon` returns: the running application is left as it was.
+pub(crate) const ABANDONED: &str = "the rebuild was abandoned";
+
+/// A restart was asked for (`app.restart`): an `app.abandon` that arrives before its rebuild
+/// begins abandons it too.
+pub(crate) fn restart_asked() {
+    rebuild().pending = true;
+}
+
+/// Abandons the rebuild a restart asked for, under way or about to begin: whether there was one.
+/// A rebuild that begins later is not affected.
+pub(crate) fn abandon() -> bool {
+    let mut rebuild = rebuild();
+    if rebuild.pending || rebuild.under_way {
+        rebuild.abandoned = true;
+        return true;
+    }
+    false
+}
+
+/// Runs `build`, the rebuild of a restart: the builds it waits for stop when it is abandoned
+/// ([`abandon`]), and it returns [`ABANDONED`] then.
+pub(crate) fn rebuilding<T>(build: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let abandoned_already = {
+        let mut rebuild = rebuild();
+        rebuild.pending = false;
+        rebuild.under_way = true;
+        rebuild.abandoned
+    };
+    let result = if abandoned_already {
+        Err(ABANDONED.to_string())
+    } else {
+        build()
+    };
+    let mut rebuild = rebuild();
+    let abandoned = rebuild.abandoned;
+    rebuild.under_way = false;
+    rebuild.abandoned = false;
+    if abandoned {
+        return Err(ABANDONED.to_string());
+    }
+    result
+}
+
+/// Whether the rebuild under way was abandoned.
+fn abandoned() -> bool {
+    let rebuild = rebuild();
+    rebuild.under_way && rebuild.abandoned
+}
+
+/// Waits for `child`, or stops it — and the compilers it started — once `q` is pressed, or the
+/// rebuild it is part of is abandoned.
 pub(crate) fn wait_or_cancel(child: &mut Child) -> Result<ExitStatus, String> {
-    wait_or(child, &CANCEL)
+    wait_until(child, || CANCEL.load(Ordering::SeqCst) || abandoned()).map_err(|error| {
+        if abandoned() {
+            ABANDONED.to_string()
+        } else {
+            error
+        }
+    })
 }
 
 /// Waits for `child`, or stops it — and what it started — once `stop` is set or `q` pressed.
@@ -38,6 +117,7 @@ pub(crate) fn wait_or_stopped(child: &mut Child, stop: &AtomicBool) -> Result<Ex
 }
 
 /// Waits for `child`, or stops it once `cancel` is set.
+#[cfg(test)]
 fn wait_or(child: &mut Child, cancel: &AtomicBool) -> Result<ExitStatus, String> {
     wait_until(child, || cancel.load(Ordering::SeqCst))
 }

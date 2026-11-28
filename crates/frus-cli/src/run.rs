@@ -456,6 +456,24 @@ fn next_action(keys: &Receiver<char>, wait: Duration) -> Option<Action> {
     }
 }
 
+/// A restart's rebuild that did not end in a new application: it failed, or the editor that asked
+/// for it abandoned it (`app.abandon`, milestone 859). Either way the one running is left alone.
+fn rebuild_failed(action: Action, error: &str) {
+    if error == cargo::ABANDONED {
+        let what = match action {
+            Action::Reload => "Reload",
+            _ => "Restart",
+        };
+        report::say(&format!(
+            "{what} abandoned: the build was stopped and the running application is left as it was."
+        ));
+    } else {
+        report::warn(&format!(
+            "{error}: the running application is left as it was."
+        ));
+    }
+}
+
 fn restarting(action: Action, location: Option<&str>) {
     let what = match action {
         Action::Reload => "Reloading",
@@ -523,7 +541,7 @@ fn run_desktop(project: &Project, options: &RunOptions) -> Result<ExitCode, Stri
                 let started = Instant::now();
                 // The running application stays up while the new one builds: it runs from a
                 // copy, so the build may write its executable.
-                match cargo::build_desktop(project, options.mode) {
+                match cargo::rebuilding(|| cargo::build_desktop(project, options.mode)) {
                     Ok(built) => {
                         let states = (action == Action::Reload).then(|| runs.join("states.txt"));
                         let states = states.filter(|file| link.save_states(file));
@@ -541,9 +559,7 @@ fn run_desktop(project: &Project, options: &RunOptions) -> Result<ExitCode, Stri
                         )?;
                         restarted(action, started, "");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}
@@ -1124,14 +1140,12 @@ fn run_android(
                     ])
                     .output();
                 }
-                match install(link.report().location.as_deref()) {
+                match cargo::rebuilding(|| install(link.report().location.as_deref())) {
                     Ok(()) => {
                         watch = Watch::default();
                         restarted(action, started, "");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}
@@ -1662,16 +1676,14 @@ fn run_web(
             Some(action @ (Action::Restart | Action::Reload)) => {
                 restarting(action, None);
                 let started = Instant::now();
-                match cargo::build_web(project, options.mode) {
+                match cargo::rebuilding(|| cargo::build_web(project, options.mode)) {
                     // The page asks which build is served and reloads itself; its address,
                     // the application's location, survives the reload.
                     Ok(_) => {
                         server.rebuilt(action == Action::Restart);
                         restarted(action, started, ": the page reloads");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}

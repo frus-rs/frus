@@ -4,7 +4,8 @@
 //! `frus mcp` spoken to the way an agent's client speaks to it: the program started, JSON-RPC
 //! written to its standard input and read from its standard output, a message a line
 //! (milestone 854). A request that waits does not hold the others up, and a request the client
-//! cancels stops and is not answered.
+//! cancels stops and is not answered. Since milestone 859: resources, prompts, progress, and a
+//! cancelled reload that abandons its rebuild.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -70,6 +71,35 @@ impl Mcp {
         self.send(&format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
         ));
+    }
+
+    /// A tool's call, as request `id`, asking to hear its progress under `token`.
+    fn call_with_progress(&mut self, id: u32, tool: &str, arguments: &str, token: &str) {
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{{"progressToken":"{token}"}}}}}}"#
+        ));
+    }
+
+    /// A request other than a tool's call, as `id`.
+    fn request(&mut self, id: u32, method: &str, params: &str) {
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#
+        ));
+    }
+
+    /// The progress notifications read so far for `token`, in order (taken out of the lines
+    /// kept), after reading whatever has arrived.
+    fn progress(&mut self, token: &str) -> Vec<String> {
+        while let Ok(line) = self.answers.try_recv() {
+            self.early.push(line);
+        }
+        let mark = format!(r#""progressToken":"{token}""#);
+        let (mine, others): (Vec<String>, Vec<String>) = self
+            .early
+            .drain(..)
+            .partition(|l| l.contains("notifications/progress") && l.contains(&mark));
+        self.early = others;
+        mine
     }
 
     fn cancel(&mut self, id: u32) {
@@ -309,11 +339,7 @@ fn app_status_answers_while_launch_app_builds_and_a_cancelled_launch_ends_its_bu
     .unwrap();
     let target = dir.join("target");
     let mut mcp = Mcp::start(&app, &[("CARGO_TARGET_DIR", &target)]);
-    let device = match std::env::consts::OS {
-        "windows" => "windows",
-        "macos" => "macos",
-        _ => "linux",
-    };
+    let device = this_computer();
     mcp.call(
         2,
         "launch_app",
@@ -355,6 +381,257 @@ fn app_status_answers_while_launch_app_builds_and_a_cancelled_launch_ends_its_bu
     let status = mcp.answer(4, Duration::from_secs(20));
     assert!(status.contains("No app"), "{status}");
     assert_eq!(mcp.try_answer(2, Duration::from_secs(1)), None);
+
+    assert!(mcp.finish());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The device name of this computer, as `launch_app` takes it.
+fn this_computer() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        _ => "linux",
+    }
+}
+
+/// **A cancelled `hot_reload` stops the rebuild it asked for** (milestone 859), and the
+/// application that runs is left as it was. Before, the server stopped waiting but `frus run`
+/// went on building, for as long as the build took.
+///
+/// The application is a plain program (a release build: no DevTools to wait for). Its build
+/// script sleeps five minutes once a file `slow` exists, so the rebuild lasts as long as the
+/// test needs it to. The launch asks for its progress, which the build's lines report.
+#[test]
+fn a_cancelled_hot_reload_abandons_the_rebuild_and_keeps_the_app() {
+    let dir = scratch("abandon");
+    let app = dir.join("plainapp");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"plainapp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.rs"),
+        "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(600));\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-changed=slow");
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    if std::path::Path::new(&format!("{dir}/slow")).exists() {
+        std::fs::write(format!("{dir}/build.pid"), std::process::id().to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(300));
+    }
+}
+"#,
+    )
+    .unwrap();
+    let target = dir.join("target");
+    let mut mcp = Mcp::start(&app, &[("CARGO_TARGET_DIR", &target)]);
+    mcp.call_with_progress(
+        2,
+        "launch_app",
+        &format!(
+            r#"{{"device":"{}","flags":["--no-hot","--release"],"wait_seconds":600}}"#,
+            this_computer()
+        ),
+        "launch",
+    );
+    let launched = mcp.answer(2, Duration::from_secs(600));
+    assert!(launched.contains("a release build"), "{launched}");
+    let progress = mcp.progress("launch");
+    assert!(
+        progress.iter().any(|p| p.contains("Building and starting")),
+        "the launch said how it was getting on: {progress:?}"
+    );
+    assert!(
+        progress.len() >= 2,
+        "and the build's lines with it: {progress:?}"
+    );
+
+    // The rebuild a reload asks for is under way: its build script has said who it is.
+    std::fs::write(app.join("slow"), "").unwrap();
+    mcp.call(3, "hot_reload", r#"{"wait_seconds":600}"#);
+    let pid_file = app.join("build.pid");
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !pid_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("the rebuild's build script ran")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(pid));
+
+    // Cancelled: the rebuild is abandoned, its build script with it, and the reload is never
+    // answered.
+    mcp.cancel(3);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!alive(pid), "the rebuild was stopped with the reload");
+    assert_eq!(mcp.try_answer(3, Duration::from_secs(1)), None);
+
+    // The application that ran before is still the one running, and the run says why nothing
+    // changed.
+    mcp.call(4, "app_status", "{}");
+    let status = mcp.answer(4, Duration::from_secs(20));
+    assert!(status.contains("running without DevTools"), "{status}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let logs = loop {
+        mcp.call(5, "get_logs", r#"{"limit":500}"#);
+        let logs = mcp.answer(5, Duration::from_secs(20));
+        if logs.contains("Reload abandoned") || Instant::now() > deadline {
+            break logs;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    assert!(logs.contains("Reload abandoned"), "{logs}");
+
+    assert!(mcp.finish());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **`run_tests` reports its progress** when the client asks (`_meta.progressToken`): a
+/// notification as it starts, then the newest line `frus test` writes, before the answer.
+#[test]
+fn run_tests_reports_its_progress() {
+    let dir = scratch("progress");
+    let app = dir.join("testedapp");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"testedapp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/lib.rs"),
+        "#[test]\nfn adds() {\n    std::thread::sleep(std::time::Duration::from_secs(2));\n    assert_eq!(1 + 1, 2);\n}\n",
+    )
+    .unwrap();
+    let target = dir.join("target");
+    let mut mcp = Mcp::start(&app, &[("CARGO_TARGET_DIR", &target)]);
+    mcp.call_with_progress(2, "run_tests", "{}", "tests");
+    let answer = mcp.answer(2, Duration::from_secs(300));
+    assert!(answer.contains("succeeded"), "{answer}");
+    let progress = mcp.progress("tests");
+    assert!(
+        progress
+            .first()
+            .is_some_and(|p| p.contains("Running frus test")),
+        "{progress:?}"
+    );
+    assert!(
+        progress.len() >= 2,
+        "the lines said meanwhile: {progress:?}"
+    );
+    // Each notification's progress is larger than the one before.
+    let numbers: Vec<f64> = progress
+        .iter()
+        .map(|p| {
+            let at = p.find(r#""progress":"#).unwrap() + 11;
+            let end = p[at..].find([',', '}']).unwrap() + at;
+            p[at..end].parse().unwrap()
+        })
+        .collect();
+    assert!(numbers.windows(2).all(|w| w[1] > w[0]), "{numbers:?}");
+    // A call without a token hears nothing of the kind.
+    mcp.call(3, "analyze", "{}");
+    let _ = mcp.answer(3, Duration::from_secs(300));
+    assert!(
+        !mcp.early
+            .iter()
+            .any(|l| l.contains("notifications/progress")),
+        "{:?}",
+        mcp.early
+    );
+
+    assert!(mcp.finish());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **Resources and prompts** through the program: the guides are listed and read, the
+/// project is described, an unknown resource is an error, and a prompt comes back with its
+/// arguments in it.
+#[test]
+fn resources_and_prompts_are_served() {
+    let dir = scratch("resources");
+    let app = dir.join("someapp");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"someapp\"\nversion = \"0.3.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("src/lib.rs"), "").unwrap();
+    let mut mcp = Mcp::start(&app, &[]);
+
+    mcp.request(2, "resources/list", "{}");
+    let list = mcp.answer(2, Duration::from_secs(20));
+    for uri in [
+        "frus://app/widget-tree",
+        "frus://app/logs",
+        "frus://app/screenshot",
+        "frus://project",
+        "frus://guide/README",
+        "frus://guide/layout",
+        "frus://guide/navigation",
+    ] {
+        assert!(
+            list.contains(&format!(r#""uri":"{uri}""#)),
+            "{uri} in {list}"
+        );
+    }
+    mcp.request(3, "resources/templates/list", "{}");
+    let templates = mcp.answer(3, Duration::from_secs(20));
+    assert!(templates.contains("frus://guide/{name}"), "{templates}");
+
+    mcp.request(4, "resources/read", r#"{"uri":"frus://guide/navigation"}"#);
+    let guide = mcp.answer(4, Duration::from_secs(20));
+    assert!(guide.contains("GoRouter"), "{guide}");
+    assert!(guide.contains(r#""mimeType":"text/markdown""#), "{guide}");
+
+    mcp.request(5, "resources/read", r#"{"uri":"frus://project"}"#);
+    let project = mcp.answer(5, Duration::from_secs(20));
+    assert!(project.contains("Package: someapp 0.3.0"), "{project}");
+    assert!(project.contains("--- Cargo.toml ---"), "{project}");
+
+    mcp.request(6, "resources/read", r#"{"uri":"frus://guide/nope"}"#);
+    let missing = mcp.answer(6, Duration::from_secs(20));
+    assert!(missing.contains(r#""code":-32002"#), "{missing}");
+
+    // With no app running, an app resource says how to get one.
+    mcp.request(7, "resources/read", r#"{"uri":"frus://app/widget-tree"}"#);
+    let no_app = mcp.answer(7, Duration::from_secs(60));
+    assert!(no_app.contains("launch_app"), "{no_app}");
+
+    mcp.request(8, "prompts/list", "{}");
+    let prompts = mcp.answer(8, Duration::from_secs(20));
+    for name in [
+        "diagnose_layout_overflow",
+        "add_screen",
+        "fix_build_errors",
+        "check_ui_change",
+    ] {
+        assert!(prompts.contains(name), "{name} in {prompts}");
+    }
+    mcp.request(
+        9,
+        "prompts/get",
+        r#"{"name":"add_screen","arguments":{"name":"Order details"}}"#,
+    );
+    let prompt = mcp.answer(9, Duration::from_secs(20));
+    assert!(prompt.contains("/order-details"), "{prompt}");
+    assert!(prompt.contains(r#""role":"user""#), "{prompt}");
+    mcp.request(10, "prompts/get", r#"{"name":"check_ui_change"}"#);
+    let refused = mcp.answer(10, Duration::from_secs(20));
+    assert!(refused.contains(r#""code":-32602"#), "{refused}");
 
     assert!(mcp.finish());
     let _ = std::fs::remove_dir_all(&dir);

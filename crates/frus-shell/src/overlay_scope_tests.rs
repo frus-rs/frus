@@ -378,3 +378,76 @@ fn a_component_in_a_dialogs_panel_is_built_before_it_is_measured() {
     settle(&mut d);
     assert!(shows(&d, "Inside"), "{:?}", d.texts());
 }
+
+/// A selection area whose bar is the application's own widget: what an application that
+/// implements [`Widget::area_toolbar`] itself puts over a selection. (A `SelectionArea` takes
+/// a list of items, words and messages, which have no component to read a model.)
+struct AreaWithBar {
+    inner: Vec<Box<dyn Widget>>,
+    bar: Box<dyn Widget>,
+}
+
+impl Widget for AreaWithBar {
+    fn style(&self) -> frus_widgets::LayoutStyle {
+        frus_widgets::LayoutStyle::default()
+    }
+    fn children(&self) -> &[Box<dyn Widget>] {
+        &self.inner
+    }
+    fn paint(
+        &self,
+        _bounds: frus_widgets::Rect,
+        _status: frus_widgets::Status,
+        _theme: &frus_widgets::Theme,
+        _scene: &mut frus_widgets::Scene,
+    ) {
+    }
+    fn on_click(&self) -> Option<Callback> {
+        None
+    }
+    /// The texts below can be selected together: what makes a selection area.
+    fn theme_override(&self, inherited: &frus_widgets::Theme) -> Option<Box<frus_widgets::Theme>> {
+        let mut theme = inherited.clone();
+        theme.widgets.text.selectable = true;
+        Some(Box::new(theme))
+    }
+    fn area_toolbar(&self, _context: frus_widgets::ToolbarContext) -> Option<Option<&dyn Widget>> {
+        Some(Some(self.bar.as_ref()))
+    }
+}
+
+/// **The bar over a text selection sees the page's scope** (milestone 859): a hold on the
+/// words of a selection area selects one and opens the bar, whose reader shows the page's
+/// cart, follows its changes, built once each, and whose button changes it.
+#[test]
+fn the_selection_bar_sees_the_page() {
+    let mut d = driver(|| {
+        Box::new(AreaWithBar {
+            inner: vec![Box::new(Text::new("Select these words"))],
+            bar: Box::new(
+                Column::new()
+                    .child(reader("overlay"))
+                    .child(adder("Add in overlay")),
+            ),
+        })
+    });
+    assert!(!shows(&d, "overlay sees 0"), "no bar before a selection");
+    let (_, words) = d
+        .texts()
+        .into_iter()
+        .find(|(text, _)| text == "Select these words")
+        .expect("the words are on screen");
+    let at = Point::new(words.x + 20.0, words.y + 8.0);
+    d.press(at);
+    d.run(0.1);
+    assert!(d.hold_deadline(), "the hold fired");
+    d.run(0.05);
+    d.release(at);
+    d.run(0.05);
+    assert!(d.area_selection().is_some(), "a word is selected");
+    sees_the_page("selection bar", &mut d, &["overlay"], false);
+    // The bar's button adds to the page's cart, seen by the page.
+    assert!(d.tap_text("Add in overlay"), "the bar's button is there");
+    settle(&mut d);
+    assert!(shows(&d, "page sees 2"), "{:?}", d.texts());
+}

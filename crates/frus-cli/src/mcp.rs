@@ -60,7 +60,11 @@ get_widget_tree or find_widgets to locate widgets, tap / enter_text / scroll to 
 screenshot or find_widgets to check the result. After editing the code, call hot_reload: it \
 waits for the change to be in and reports compile errors. get_logs shows the application's \
 log and the build's errors. Coordinates are logical pixels from the top-left corner of the \
-application's window. stop_app when done.";
+application's window. stop_app when done.
+Resources: the running app's widget tree, log and screenshot (frus://app/...), the project \
+(frus://project), and every frus guide (frus://guide/<name>, the index is frus://guide/README): \
+read a guide before using a part of frus you do not know. Prompts: diagnose_layout_overflow, \
+add_screen, fix_build_errors, check_ui_change.";
 
 /// The tools, as `tools/list` lists them. `FINDER` stands for the properties that find a
 /// widget, `APP` for the one that picks the application.
@@ -209,6 +213,50 @@ thread_local! {
     /// The cancellation flag of the request this thread is serving, if it serves one.
     static REQUEST: std::cell::RefCell<Option<Arc<AtomicBool>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Where the progress of the request this thread is serving goes, when its client asked for it
+/// (`_meta.progressToken`, milestone 859).
+struct Progress {
+    token: Value,
+    send: fn(&Value),
+    /// How many notifications were sent: each one's `progress`, which must grow.
+    sent: u32,
+}
+
+thread_local! {
+    static PROGRESS: std::cell::RefCell<Option<Progress>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the client of the request this thread serves wants to hear its progress.
+fn progress_wanted() -> bool {
+    PROGRESS.with(|p| p.borrow().is_some())
+}
+
+/// Tells the client how the request this thread serves is getting on (`notifications/progress`):
+/// nothing when it did not ask, or once the request is cancelled.
+fn progress(message: &str) {
+    if cancelled() {
+        return;
+    }
+    PROGRESS.with(|p| {
+        if let Some(progress) = p.borrow_mut().as_mut() {
+            progress.sent += 1;
+            let message: String = message.trim().chars().take(200).collect();
+            (progress.send)(&object([
+                ("jsonrpc", "2.0".into()),
+                ("method", "notifications/progress".into()),
+                (
+                    "params",
+                    object([
+                        ("progressToken", progress.token.clone()),
+                        ("progress", f64::from(progress.sent).into()),
+                        ("message", message.into()),
+                    ]),
+                ),
+            ]));
+        }
+    });
 }
 
 /// Whether the client cancelled the request this thread is serving
@@ -509,6 +557,38 @@ impl Shared {
                 .unwrap_or_else(|e| e.into_inner().0);
         }
     }
+
+    /// [`wait_until`](Self::wait_until), telling the client what the run says meanwhile, when it
+    /// asked to hear the request's progress: the newest line of the build or the run, at most
+    /// twice a second, each line once (milestone 859).
+    fn wait_reporting(&self, wait: Duration, mut done: impl FnMut(&State) -> bool) -> bool {
+        if !progress_wanted() {
+            return self.wait_until(wait, done);
+        }
+        let deadline = Instant::now() + wait;
+        let mut said = self.lock().next_line;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.wait_until(left.min(Duration::from_millis(500)), &mut done) {
+                return true;
+            }
+            if cancelled() || Instant::now() >= deadline {
+                return false;
+            }
+            let newest = {
+                let state = self.lock();
+                state
+                    .lines
+                    .back()
+                    .filter(|line| line.number >= said)
+                    .map(|line| (line.number, line.text.clone()))
+            };
+            if let Some((number, text)) = newest {
+                said = number + 1;
+                progress(&text);
+            }
+        }
+    }
 }
 
 /// An application the server drives: one it launched, or one it attached to.
@@ -615,7 +695,7 @@ impl Session {
             !state.started && state.hub.is_none() && state.stopped.is_none()
         };
         if building {
-            kill_tree(&mut child, pid);
+            crate::process::kill_tree(&mut child, pid);
             return format!("Stopped {} while it was building.", self.id);
         }
         let _ = self.command("app.stop", object([]));
@@ -626,80 +706,9 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        kill_tree(&mut child, pid);
+        crate::process::kill_tree(&mut child, pid);
         format!("Stopped {} (it had to be killed).", self.id)
     }
-}
-
-/// Ends a process and the ones it started.
-///
-/// On Windows, `taskkill /T`. Elsewhere killing the child alone leaves what it started running:
-/// cargo, the compilers and build scripts of a run still building, the engine of a hot-reload
-/// run, `frus test`'s tests (milestone 854). The tree is frozen from the top down (`SIGSTOP`,
-/// so that nothing in it starts anything more while it is walked), then every process in it is
-/// killed, and the child's process group with them (it leads one, see [`own_group`]): a
-/// process whose parent is already gone is found there.
-fn kill_tree(child: &mut Child, pid: u32) {
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        let mut tree = Vec::new();
-        freeze_tree(pid, &mut tree);
-        let mut targets: Vec<String> = tree.iter().map(u32::to_string).collect();
-        targets.push(format!("-{pid}"));
-        // `--` before the group: procps-ng reads `-1234` as an option otherwise, and signals
-        // nothing (milestone 843).
-        let _ = Command::new("kill")
-            .args(["-s", "KILL", "--"])
-            .args(&targets)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Stops `pid` and, below it, every process it started, recording each one in `tree`.
-#[cfg(unix)]
-fn freeze_tree(pid: u32, tree: &mut Vec<u32>) {
-    if tree.contains(&pid) {
-        return;
-    }
-    let _ = Command::new("kill")
-        .args(["-s", "STOP", "--", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    tree.push(pid);
-    let children = Command::new("pgrep")
-        .args(["-P", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or_default();
-    for child in children.lines().filter_map(|l| l.trim().parse().ok()) {
-        freeze_tree(child, tree);
-    }
-}
-
-/// Makes the process `command` starts lead a process group of its own, so that what it starts
-/// can be ended with it ([`kill_tree`]), and a Ctrl+C meant for the agent's client does not
-/// reach it. Nothing to do on Windows, where the tree is followed by `taskkill`.
-fn own_group(command: &mut Command) -> &mut Command {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    command
 }
 
 /// Starts `frus run --machine` in `root`, its output read into a session.
@@ -727,7 +736,7 @@ fn launch(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = own_group(&mut command)
+    let mut child = crate::process::own_group(&mut command)
         .spawn()
         .map_err(|e| format!("could not start frus run: {e}"))?;
     let has = |flag: &str| flags.iter().any(|f| f == flag);
@@ -1185,16 +1194,29 @@ fn frus_command(root: &Path, args: &[&str]) -> ToolResult {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = own_group(&mut command)
+    let mut child = crate::process::own_group(&mut command)
         .spawn()
         .map_err(|e| format!("could not run frus {}: {e}", args.join(" ")))?;
     // Both streams read to their end on threads of their own, so that a full pipe never
-    // holds the command up while the request waits for it, or watches for a cancellation.
+    // holds the command up while the request waits for it, or watches for a cancellation. The
+    // newest line of either is kept, numbered, for the request's progress (milestone 859).
+    let newest: Arc<Mutex<(u64, String)>> = Arc::default();
     let drain = |stream: Option<Box<dyn Read + Send>>| {
+        let newest = newest.clone();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(mut stream) = stream {
-                let _ = stream.read_to_end(&mut bytes);
+            if let Some(stream) = stream {
+                let mut reader = BufReader::new(stream);
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                    let text = String::from_utf8_lossy(&line);
+                    if !text.trim().is_empty() {
+                        let mut newest = newest.lock().unwrap_or_else(|e| e.into_inner());
+                        newest.0 += 1;
+                        newest.1 = text.trim().to_string();
+                    }
+                    bytes.append(&mut line);
+                }
             }
             bytes
         })
@@ -1211,14 +1233,25 @@ fn frus_command(root: &Path, args: &[&str]) -> ToolResult {
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
     );
+    progress(&format!("Running frus {}", args.join(" ")));
+    let mut said_line = 0;
+    let mut said_at = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if pause(Duration::from_millis(100)) {
                     let pid = child.id();
-                    kill_tree(&mut child, pid);
+                    crate::process::kill_tree(&mut child, pid);
                     return Err(CANCELLED.into());
+                }
+                if said_at.elapsed() >= Duration::from_millis(500) {
+                    said_at = Instant::now();
+                    let (number, text) = newest.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if number > said_line {
+                        said_line = number;
+                        progress(&text);
+                    }
                 }
             }
             Err(e) => return Err(format!("frus {}: {e}", args.join(" "))),
@@ -1661,7 +1694,8 @@ impl Server {
                 continue;
             };
             let left = deadline.saturating_duration_since(Instant::now());
-            let up = session.shared.wait_until(left, |s| {
+            progress(&format!("Building and starting {id}"));
+            let up = session.shared.wait_reporting(left, |s| {
                 s.stopped.is_some() || if release { s.started } else { s.hub.is_some() }
             });
             if cancelled() {
@@ -1783,7 +1817,7 @@ impl Server {
             let wait = Duration::from_secs_f64(wait.clamp(0.0, 3600.0));
             session
                 .shared
-                .wait_until(wait, |s| s.hub.is_some() || s.stopped.is_some());
+                .wait_reporting(wait, |s| s.hub.is_some() || s.stopped.is_some());
             if cancelled() {
                 return Err(CANCELLED.into());
             }
@@ -1837,10 +1871,14 @@ impl Server {
         };
         session.command("app.restart", object([("fullRestart", full.into())]))?;
         let shared = session.shared.clone();
-        let done = shared.wait_until(wait, |s| {
+        let done = shared.wait_reporting(wait, |s| {
             s.outcome_since(since).is_some() || s.stopped.is_some()
         });
         if cancelled() {
+            // The agent gave up on it: a rebuild `frus run` began for it is abandoned too, and
+            // the application running is left as it was (milestone 859). With hot reload there
+            // is none to abandon (a save is patched in by itself), and nothing happens.
+            let _ = session.command("app.abandon", object([]));
             return Err(CANCELLED.into());
         }
         let state = shared.lock();
@@ -1900,7 +1938,7 @@ impl Server {
                 // for.
                 if hot && !full {
                     let left = wait.saturating_sub(asked.elapsed().unwrap_or_default());
-                    shared.wait_until(left.min(LOCATE_WAIT), |s| {
+                    shared.wait_reporting(left.min(LOCATE_WAIT), |s| {
                         s.located_error_since(since) || s.stopped.is_some()
                     });
                 }
@@ -2056,6 +2094,100 @@ Errors:
         ])
     }
 
+    /// `resources/read`: the contents of `uri`. The application's are read through the tools
+    /// (an application that is not running is an error that says how to start one); the guides
+    /// are the program's own (milestone 859).
+    fn read_resource(&self, uri: &str) -> Result<Vec<Value>, (i32, String)> {
+        let failed = |why: String| (-32603, why);
+        let from_tool = |tool: &str, args: Value| -> Result<Vec<Value>, (i32, String)> {
+            let content = self.call_tool(tool, &args).map_err(failed)?;
+            Ok(content
+                .into_iter()
+                .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+                    Some("image") => Some(object([
+                        ("uri", uri.into()),
+                        ("mimeType", "image/png".into()),
+                        ("blob", item.get("data")?.clone()),
+                    ])),
+                    Some("text") if tool != "screenshot" => Some(object([
+                        ("uri", uri.into()),
+                        ("mimeType", "text/plain".into()),
+                        ("text", item.get("text")?.clone()),
+                    ])),
+                    _ => None,
+                })
+                .collect())
+        };
+        match uri {
+            "frus://app/widget-tree" => from_tool("get_widget_tree", object([])),
+            "frus://app/logs" => from_tool("get_logs", object([("limit", 200.0.into())])),
+            "frus://app/screenshot" => from_tool("screenshot", object([])),
+            PROJECT_RESOURCE => {
+                let text = self.project_text().map_err(failed)?;
+                Ok(vec![object([
+                    ("uri", uri.into()),
+                    ("mimeType", "text/plain".into()),
+                    ("text", clip(text).into()),
+                ])])
+            }
+            _ => {
+                let guide = uri.strip_prefix(GUIDE_PREFIX).and_then(|name| {
+                    let name = name.strip_suffix(".md").unwrap_or(name);
+                    crate::guides::GUIDES.iter().find(|(n, _)| *n == name)
+                });
+                match guide {
+                    Some((_, text)) => Ok(vec![object([
+                        ("uri", uri.into()),
+                        ("mimeType", "text/markdown".into()),
+                        ("text", text.replace("\r\n", "\n").into()),
+                    ])]),
+                    None => Err((
+                        -32002,
+                        format!("no resource `{uri}`: resources/list lists them"),
+                    )),
+                }
+            }
+        }
+    }
+
+    /// The project in the server's directory, said for an agent.
+    fn project_text(&self) -> Result<String, String> {
+        let project = Project::find(&self.here)?;
+        let manifest = std::fs::read_to_string(project.root.join("Cargo.toml"))
+            .map_err(|e| format!("cannot read Cargo.toml: {e}"))?;
+        // The frus the project uses, from the lock file: the project's own, or its workspace's.
+        let frus = project
+            .root
+            .ancestors()
+            .find_map(|dir| std::fs::read_to_string(dir.join("Cargo.lock")).ok())
+            .and_then(|lock| crate::project::locked_version(&lock, "frus"));
+        let platforms = project.app_platforms().map_or_else(
+            || "every platform".to_string(),
+            |list| {
+                list.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        );
+        let version = project
+            .version
+            .as_deref()
+            .map_or(String::new(), |v| format!(" {v}"));
+        let mut out = format!(
+            "Package: {}{version}\nDirectory: {}\nLibrary: {}\nMade for: {platforms}\nfrus: {}\n",
+            project.package,
+            project.root.display(),
+            project.lib,
+            frus.as_deref().unwrap_or("not locked yet (no Cargo.lock)"),
+        );
+        if let Ok(target) = project.target_dir() {
+            out.push_str(&format!("Build directory: {}\n", target.display()));
+        }
+        out.push_str(&format!("\n--- Cargo.toml ---\n{manifest}"));
+        Ok(out)
+    }
+
     /// One JSON-RPC message from the client: the answer to send, if it is a request.
     fn handle(&self, message: &Value) -> Option<Value> {
         let id = message.get("id").cloned();
@@ -2077,7 +2209,17 @@ Errors:
                     ("protocolVersion", (*version).into()),
                     (
                         "capabilities",
-                        object([("tools", object([("listChanged", false.into())]))]),
+                        object([
+                            ("tools", object([("listChanged", false.into())])),
+                            (
+                                "resources",
+                                object([
+                                    ("subscribe", false.into()),
+                                    ("listChanged", false.into()),
+                                ]),
+                            ),
+                            ("prompts", object([("listChanged", false.into())])),
+                        ]),
                     ),
                     (
                         "serverInfo",
@@ -2092,8 +2234,19 @@ Errors:
             }
             "ping" => Ok(object([])),
             "tools/list" => Ok(object([("tools", tools())])),
-            "resources/list" => Ok(object([("resources", Value::Array(Vec::new()))])),
-            "prompts/list" => Ok(object([("prompts", Value::Array(Vec::new()))])),
+            "resources/list" => Ok(object([("resources", resources())])),
+            "resources/templates/list" => Ok(object([("resourceTemplates", resource_templates())])),
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                self.read_resource(uri)
+                    .map(|contents| object([("contents", Value::Array(contents))]))
+            }
+            "prompts/list" => Ok(object([("prompts", prompts())])),
+            "prompts/get" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(object([]));
+                get_prompt(name, &args)
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let known = tools()
@@ -2135,6 +2288,291 @@ Errors:
             }
         }
     }
+}
+
+// --- Resources and prompts (milestone 859) ---
+
+/// The resources of the running application: read through the same calls as the tools.
+const APP_RESOURCES: [(&str, &str, &str, &str); 3] = [
+    (
+        "frus://app/widget-tree",
+        "Widget tree",
+        "text/plain",
+        "The widgets on screen in the running app, one line each: type, id, box, key, words, \
+         semantics (as get_widget_tree gives it, 250 widgets at most).",
+    ),
+    (
+        "frus://app/logs",
+        "App log",
+        "text/plain",
+        "The last 200 lines of the running app's log and of frus's messages: build output, \
+         compile errors, panics, layout overflow warnings.",
+    ),
+    (
+        "frus://app/screenshot",
+        "Screenshot",
+        "image/png",
+        "The running app as a PNG, its longest side at most 1024 pixels.",
+    ),
+];
+
+/// The project's resource.
+const PROJECT_RESOURCE: &str = "frus://project";
+
+/// Where the guides are, by name.
+const GUIDE_PREFIX: &str = "frus://guide/";
+
+fn resource(uri: &str, name: &str, title: &str, mime: &str, description: &str) -> Value {
+    object([
+        ("uri", uri.into()),
+        ("name", name.into()),
+        ("title", title.into()),
+        ("description", description.into()),
+        ("mimeType", mime.into()),
+    ])
+}
+
+/// What `resources/list` lists: the running application's views, the project, every guide.
+fn resources() -> Value {
+    let mut list: Vec<Value> = APP_RESOURCES
+        .iter()
+        .map(|(uri, title, mime, description)| {
+            let name = uri.rsplit('/').next().unwrap_or(uri);
+            resource(uri, name, title, mime, description)
+        })
+        .collect();
+    list.push(resource(
+        PROJECT_RESOURCE,
+        "project",
+        "Project",
+        "text/plain",
+        "The frus project in the server's directory: its package, the platforms it is made for, \
+         the frus version it uses, where it builds, and its Cargo.toml.",
+    ));
+    for (name, text) in crate::guides::GUIDES {
+        let title = crate::guides::title(text);
+        let what = if *name == "README" {
+            ": the index of every guide"
+        } else {
+            ""
+        };
+        list.push(resource(
+            &format!("{GUIDE_PREFIX}{name}"),
+            &format!("guide-{name}"),
+            &format!("Guide: {title}"),
+            "text/markdown",
+            &format!("The frus guide \"{title}\", as shipped with this frus{what}."),
+        ));
+    }
+    Value::Array(list)
+}
+
+fn resource_templates() -> Value {
+    Value::Array(vec![object([
+        ("uriTemplate", format!("{GUIDE_PREFIX}{{name}}").into()),
+        ("name", "guide".into()),
+        ("title", "frus guide".into()),
+        (
+            "description",
+            "A frus guide by name (layout, navigation, managing-state, lists, input, testing…); \
+             frus://guide/README lists them all."
+                .into(),
+        ),
+        ("mimeType", "text/markdown".into()),
+    ])])
+}
+
+/// A prompt's argument: its name, what it is, whether it must be given.
+type PromptArgument = (&'static str, &'static str, bool);
+
+/// The prompts: name, title, description, arguments.
+const PROMPTS: [(&str, &str, &str, &[PromptArgument]); 4] = [
+    (
+        "diagnose_layout_overflow",
+        "Diagnose a layout overflow",
+        "Find which box overflows in the running app, why, and fix it.",
+        &[(
+            "screen",
+            "Where the overflow shows: a screen, a widget, or what to do to reach it.",
+            false,
+        )],
+    ),
+    (
+        "add_screen",
+        "Add a screen",
+        "Add a new screen (a route of the app's router), reach it, and check it in the running app.",
+        &[
+            (
+                "name",
+                "What the screen is, e.g. \"settings\" or \"order details\".",
+                true,
+            ),
+            (
+                "path",
+                "Its route path, e.g. /settings or /orders/:id. Default: made from the name.",
+                false,
+            ),
+        ],
+    ),
+    (
+        "fix_build_errors",
+        "Fix the build errors",
+        "Read the build's errors from the running app's log, fix them, and hot reload until it builds.",
+        &[],
+    ),
+    (
+        "check_ui_change",
+        "Check a UI change",
+        "Check in the running app that a change to the interface does what it should.",
+        &[("change", "What should now be seen or happen.", true)],
+    ),
+];
+
+fn prompts() -> Value {
+    let argument = |(name, description, required): &PromptArgument| {
+        object([
+            ("name", (*name).into()),
+            ("description", (*description).into()),
+            ("required", (*required).into()),
+        ])
+    };
+    Value::Array(
+        PROMPTS
+            .iter()
+            .map(|(name, title, description, arguments)| {
+                object([
+                    ("name", (*name).into()),
+                    ("title", (*title).into()),
+                    ("description", (*description).into()),
+                    (
+                        "arguments",
+                        Value::Array(arguments.iter().map(argument).collect()),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The route path a screen's name makes: `Order details` is `/order-details`.
+fn route_path(screen: &str) -> String {
+    let words: Vec<String> = screen
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    format!("/{}", words.join("-"))
+}
+
+/// `prompts/get`: the prompt `name` with `args` put in, as one message from the user.
+fn get_prompt(name: &str, args: &Value) -> Result<Value, (i32, String)> {
+    let (_, _, description, arguments) =
+        PROMPTS.iter().find(|(n, ..)| *n == name).ok_or_else(|| {
+            (
+                -32602,
+                format!("no prompt `{name}`: prompts/list lists them"),
+            )
+        })?;
+    let arg = |key: &str| arg_str(args, key).map(str::trim).filter(|v| !v.is_empty());
+    for (argument, _, required) in arguments.iter() {
+        if *required && arg(argument).is_none() {
+            return Err((-32602, format!("the prompt `{name}` needs `{argument}`")));
+        }
+    }
+    let text = match name {
+        "diagnose_layout_overflow" => {
+            let place = arg("screen").map_or(String::new(), |s| format!(" ({s})"));
+            format!(
+                "A layout in the frus app overflows{place}. Find out why and fix it.
+
+1. Make sure the app runs: app_status, or launch_app (attach_app when `frus run` is already \
+going). Bring the overflow on screen (tap, scroll, enter_text) if it needs it.
+2. get_logs with errors_only: true. frus warns once for each overflowing box: \"a box WxH is \
+overflowed by N px on the <side>\". On screen its edge is striped and says \"<SIDE> OVERFLOWED \
+BY N PIXELS\" (a screenshot shows it).
+3. get_widget_tree (root and depth narrow it) and get_widget on the box and its children: \
+compare each child's box with the parent's, and read the layout style (sizes, padding, flex). \
+The child that runs past the edge is usually one of a row or a column with a fixed or natural \
+size larger than the room left to it.
+4. Read the guide frus://guide/layout before choosing the fix. The usual ones: `Expanded` or \
+`Flexible` around the child that should give way, text that wraps or is cut \
+(`.max_lines(n).overflow(TextOverflow::Ellipsis)`), a scroll view (`SingleChildScrollView`, a \
+`ListView` for long content), or smaller fixed sizes.
+5. Edit the code, call hot_reload, and check again: get_logs with errors_only shows no new \
+overflow warning, and a screenshot shows no striped edge. Try a larger text size too \
+(set_debug_options text_scale: 2): overflows come back there first."
+            )
+        }
+        "add_screen" => {
+            let screen = arg("name").unwrap_or("new");
+            let path = arg("path").map_or_else(|| route_path(screen), str::to_string);
+            format!(
+                "Add a \"{screen}\" screen to the frus app, at the route path `{path}`.
+
+1. Read frus://guide/navigation (routes, `GoRouter`, `GoRoute`, `cx.router().push` and `go`). \
+Look at how the app's screens are written and where they live in its `src/`, and follow the \
+same layout and naming.
+2. Write the screen as a function or a component returning its widgets, styled from the app's \
+theme rather than with fixed colours and sizes (frus://guide/style), in a `Scaffold` with an \
+app bar if the other screens have one.
+3. Register it: a `GoRoute::new(\"{path}\", ..)` in the app's `GoRouter` (a parameter such as \
+`:id` is read with `state.param(\"id\")`). If the app has no router yet, put its home in one \
+(`FrusApp::router`). Add a way to reach it from a screen there is: a button or a list item \
+calling `cx.router().push(\"{path}\")`.
+4. Bring it in with hot_reload; a new route or a new type of state may need hot_restart. Fix \
+any compile error it reports.
+5. Check it: tap the way in, find_widgets for its title, take a screenshot, and go_back to see \
+the screen before it come back. If the app has tests (its tests/ folder, \
+frus://guide/testing), add one for the screen and call run_tests."
+            )
+        }
+        "fix_build_errors" => "The frus app does not build. Fix it.
+
+1. get_logs with errors_only: true: the compiler's errors, each with its file, line and \
+column. With hot reload, frus asks the compiler where a failed patch went wrong: wait for \
+those located errors. If no app runs, launch_app returns the build's errors itself, and \
+analyze runs clippy for the warnings.
+2. Fix the first error first: the later ones often follow from it. Read the code around each \
+place before editing it. For a frus API, read the guide on that part (frus://guide/README \
+lists them) rather than guessing names.
+3. Call hot_reload after each fix: it waits for the build and returns the next errors. Repeat \
+until it says the change is in. A change hot reload cannot patch in (a new dependency, the \
+startup code) needs hot_restart.
+4. Finish with analyze, and run_tests if the app has tests."
+            .to_string(),
+        "check_ui_change" => {
+            let change = arg("change").unwrap_or("");
+            format!(
+                "Check in the running frus app that this change works: {change}
+
+1. app_status; launch_app (or attach_app) if nothing runs. After an edit, call hot_reload and \
+read what it says: a compile error comes first.
+2. Reach the place as a person would: find_widgets by the words, label, type or key, then tap, \
+scroll or enter_text. Find by what is on screen rather than by fixed coordinates.
+3. Check what should be seen: find_widgets for the words or widgets expected, get_widget for \
+sizes and state, and a screenshot to see it as the user does.
+4. Check the edges: dark mode and a larger text size (set_debug_options brightness: dark, \
+text_scale: 2), and the other platforms' look if it matters (set_debug_options platform). \
+get_logs with errors_only shows warnings such as overflows.
+5. Say what you checked and what you saw; if anything is off, fix it and check again."
+            )
+        }
+        _ => return Err((-32602, format!("no prompt `{name}`"))),
+    };
+    Ok(object([
+        ("description", (*description).into()),
+        (
+            "messages",
+            Value::Array(vec![object([
+                ("role", "user".into()),
+                (
+                    "content",
+                    object([("type", "text".into()), ("text", text.into())]),
+                ),
+            ])]),
+        ),
+    ]))
 }
 
 fn error(id: Value, code: i32, message: &str) -> Value {
@@ -2208,8 +2646,9 @@ fn serve(server: &Arc<Server>, input: impl BufRead, send: fn(&Value)) {
             continue;
         }
         let id = message.get("id").map(Value::to_json);
-        let (Some(id), Some("tools/call")) = (id, method) else {
-            // Everything but a tool's call is answered at once, in order.
+        let (Some(id), Some("tools/call" | "resources/read")) = (id, method) else {
+            // Everything but a tool's call and a resource's read, which may wait on the
+            // application, is answered at once, in order.
             if let Some(answer) = server.handle(&message) {
                 send(&answer);
             }
@@ -2222,8 +2661,22 @@ fn serve(server: &Arc<Server>, input: impl BufRead, send: fn(&Value)) {
             .insert(id.clone(), flag.clone());
         let (server, in_flight) = (server.clone(), in_flight.clone());
         workers.retain(|worker| !worker.is_finished());
+        // The client's token, when it wants to hear how the request gets on (milestone 859).
+        let token = message
+            .get("params")
+            .and_then(|p| p.get("_meta"))
+            .and_then(|m| m.get("progressToken"))
+            .filter(|t| matches!(t, Value::String(_) | Value::Number(_)))
+            .cloned();
         workers.push(std::thread::spawn(move || {
             REQUEST.with(|request| *request.borrow_mut() = Some(flag.clone()));
+            PROGRESS.with(|p| {
+                *p.borrow_mut() = token.map(|token| Progress {
+                    token,
+                    send,
+                    sent: 0,
+                });
+            });
             let answer = server.handle(&message);
             in_flight
                 .lock()
@@ -2301,6 +2754,60 @@ mod tests {
             Some(&Value::Number(-32601.0))
         );
         assert_eq!(answer.get("id"), Some(&Value::Number(1.0)));
+    }
+
+    /// **Every guide listed reads back**, as markdown with its words (milestone 859), and
+    /// every prompt listed has its text, its required arguments asked for.
+    #[test]
+    fn every_guide_and_prompt_listed_is_served() {
+        let mut s = server();
+        let list = request(&mut s, "resources/list", object([]));
+        let listed = list
+            .get("result")
+            .and_then(|r| r.get("resources"))
+            .and_then(Value::as_array)
+            .unwrap();
+        let guides: Vec<&str> = listed
+            .iter()
+            .filter_map(|r| r.get("uri").and_then(Value::as_str))
+            .filter(|uri| uri.starts_with(GUIDE_PREFIX))
+            .collect();
+        assert_eq!(guides.len(), crate::guides::GUIDES.len());
+        for uri in guides {
+            let read = request(&mut s, "resources/read", object([("uri", uri.into())]));
+            let text = read
+                .get("result")
+                .and_then(|r| r.get("contents"))
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{uri}: {}", read.to_json()));
+            assert!(text.starts_with("# ") && !text.contains('\r'), "{uri}");
+        }
+        for (name, _, _, arguments) in PROMPTS {
+            let mut args = Vec::new();
+            for (argument, _, required) in arguments {
+                if *required {
+                    args.push((argument.to_string(), Value::from("a value")));
+                }
+            }
+            let got = get_prompt(name, &Value::Object(args)).unwrap();
+            let text = got
+                .get("messages")
+                .and_then(Value::as_array)
+                .and_then(|m| m.first())
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .unwrap();
+            assert!(text.len() > 200, "{name}");
+            if arguments.iter().any(|(_, _, required)| *required) {
+                assert_eq!(get_prompt(name, &object([])).unwrap_err().0, -32602);
+            }
+        }
+        assert_eq!(route_path("Order details"), "/order-details");
+        assert_eq!(get_prompt("nope", &object([])).unwrap_err().0, -32602);
     }
 
     #[test]
