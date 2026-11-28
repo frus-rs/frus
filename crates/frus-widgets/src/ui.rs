@@ -7451,11 +7451,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // build, an empty fingerprint in a release one (milestone 854). The same
             // preparation a list's row gets (milestone 748); a component already built this
             // frame is not built again.
-            #[cfg(test)]
-            let prepared = std::time::Instant::now();
-            build_deferred_at(content, oid, &self.theme, runtime);
-            #[cfg(test)]
-            overlay_cost_tests::OVERLAY_PREP.with(|t| t.set(t.get() + prepared.elapsed()));
+            //
+            // Between two rebuilds an overlay already prepared has nothing to build, and is
+            // not walked again (milestone 859, `StateStore::overlay_needs_build`).
+            let address = std::ptr::from_ref(content).cast::<()>() as usize;
+            if runtime.states.overlay_needs_build(oid, address) {
+                #[cfg(test)]
+                let prepared = std::time::Instant::now();
+                build_deferred_at(content, oid, &self.theme, runtime);
+                #[cfg(test)]
+                overlay_cost_tests::OVERLAY_PREP.with(|t| t.set(t.get() + prepared.elapsed()));
+            }
             // Drawers slide along a **spring curve** (a gentle arrival), not linearly; the
             // other overlays keep their raw progress.
             let progress = if matches!(

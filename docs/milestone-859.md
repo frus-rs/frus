@@ -95,9 +95,15 @@ commands are read.
   cancelled. With hot reload there is nothing to abandon: a save is patched in by itself, and
   `r` is not a rebuild; a `hot_restart` there restarts the engine, whose build is the new run.
 
-**Building on Linux.** `cargo::stop_tree` interrupts cargo with `SIGINT` outside Windows and
-waits up to five seconds before killing it; the stdio test below checks that the build script a
-cancelled rebuild ran is gone within 30 seconds on Windows and under WSL.
+**A stopped build left its build scripts running on Linux and macOS.** With the abandon in
+place the test passed on Windows and failed under WSL: the build script outlived the abandoned
+rebuild. `cargo::stop_tree`, which ends a build for `q` (milestone 791) and now for an abandon,
+interrupted cargo alone with `SIGINT` outside Windows, on the belief that cargo "stops its
+compilers itself", as a Ctrl+C would. A Ctrl+C is sent by the terminal to the whole foreground
+process group; cargo, interrupted alone, exits and its build scripts and compilers are
+reparented and go on. So `q` pressed during a build had always left them running on Linux and
+macOS. `stop_tree` now ends the tree as `frus mcp` ends a run (`process::kill_tree`: frozen from
+the top, every process killed); Windows keeps `taskkill /T`, which it already was.
 
 ### How it was tested
 
@@ -109,7 +115,9 @@ and must report "Building and starting" and at least one line more. Then `slow` 
 cancelled: the build script must be gone within 30 seconds, the reload never answered,
 `app_status` must still say the app runs, and `get_logs` must hold "Reload abandoned".
 
-Before the change (the server and `frus run` of master, the same test), RESULT_BEFORE.
+Before the change (the server not sending `app.abandon`, everything else the same), it fails on
+Windows: the build script is still running 30 seconds after the cancellation. Under WSL it
+failed the same way with the abandon sent, until `stop_tree` ended the whole tree (above).
 
 `run_tests_reports_its_progress`: `run_tests` with a token on a throwaway crate whose test
 sleeps two seconds: the first notification is "Running frus test", there are more, their
@@ -140,7 +148,7 @@ Linux and macOS) starts a shell, its child, and a grandchild made the leader of 
 group (`perl -e 'setpgrp(0, 0); exec …'`, as the hot-reload engine leads one), checks the
 groups, kills the tree, and checks that none of the three is left (a zombie counts as gone).
 
-The stdio tests were run on Windows and under WSL (Linux): WSL_RESULT.
+The stdio tests (5) and the tree test were run on Windows and under WSL (Linux): all pass.
 
 ## 4. Overlays: the selection bar, and what preparing them costs
 

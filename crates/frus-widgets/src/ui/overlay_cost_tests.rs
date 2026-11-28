@@ -4,14 +4,15 @@
 //! Milestone 859: **what preparing an open overlay costs a frame.**
 //!
 //! Since milestone 854 the overlays' components are built before an overlay is laid out
-//! (`build_deferred_at` in `process_overlays`), on every frame the overlay is drawn. Nothing
-//! is built again when nothing changed, but the content is walked. This measures that walk
-//! against the whole frame, with a dialog of a hundred rows open, each row a component that
-//! reads a model in scope.
+//! (`build_deferred_at` in `process_overlays`). Nothing is built again when nothing changed,
+//! but the content is walked, and that walk was about a third of a frame with a dialog of
+//! rows open. Since milestone 859 it is done on the frames that rebuild, and on the others
+//! only for content not prepared yet (`StateStore::overlay_needs_build`).
 //!
-//! `cargo test -p frus-widgets --release --lib overlay_cost -- --ignored --nocapture`
+//! `cargo test -p frus-widgets --release --lib overlay_cost -- --include-ignored --nocapture`
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -30,14 +31,20 @@ struct Cart {
     items: u32,
 }
 
-fn page(rows: usize, model: &Model<Cart>) -> Box<dyn Widget> {
+/// A page with a dialog open over it, whose panel holds `rows` rows, each a component reading
+/// the cart in scope. `built` counts the rows' builds; each row keeps a state of its own
+/// (`use_state`), made once.
+fn page(rows: usize, model: &Model<Cart>, built: &Rc<Cell<u32>>) -> Box<dyn Widget> {
     let mut list = Column::new();
     for i in 0..rows {
+        let built = built.clone();
         list = list.child(component(move |cx: &BuildContext| {
+            built.set(built.get() + 1);
             let n = cx.select(|c: &Cart| c.items);
+            let made = cx.use_state(|| i);
             Box::new(
                 Row::new()
-                    .child(Text::new(format!("Row {i}: {n} items")))
+                    .child(Text::new(format!("Row {}: {n} items", made.get())))
                     .child(Button::new("Add")),
             ) as Box<dyn Widget>
         }));
@@ -52,27 +59,37 @@ fn page(rows: usize, model: &Model<Cart>) -> Box<dyn Widget> {
     ))
 }
 
-/// One frame as the shell runs it: the build, then the layout and paint.
-fn frame(runtime: &Runtime, root: &dyn Widget, theme: &Theme) {
+/// A frame that rebuilds, as the shell runs one: the build, then the layout and paint.
+fn build_frame(runtime: &Runtime, root: &dyn Widget, theme: &Theme) {
     runtime.states.begin_build();
     build_deferred(root, theme, runtime);
     let _ = build_ui(root, Size::new(800.0, 2400.0), runtime, theme);
     runtime.states.end_frame();
 }
 
+/// A frame that only lays out and paints again (an animation, a scroll, the pointer).
+fn layout_frame(runtime: &Runtime, root: &dyn Widget, theme: &Theme) {
+    let _ = build_ui(root, Size::new(800.0, 2400.0), runtime, theme);
+    runtime.states.end_frame();
+}
+
 /// The frame's time and the overlay preparation's, averaged over `frames`, in microseconds.
-fn measure(rows: usize, frames: u32) -> (f64, f64) {
+fn measure(rows: usize, frames: u32, rebuild: bool) -> (f64, f64) {
     let runtime = Runtime::default();
     let theme = Theme::default();
     let model = Model::new(Cart::default());
-    let root = page(rows, &model);
+    let root = page(rows, &model, &Rc::default());
     for _ in 0..20 {
-        frame(&runtime, root.as_ref(), &theme);
+        build_frame(&runtime, root.as_ref(), &theme);
     }
     OVERLAY_PREP.with(|t| t.set(Duration::ZERO));
     let started = Instant::now();
     for _ in 0..frames {
-        frame(&runtime, root.as_ref(), &theme);
+        if rebuild {
+            build_frame(&runtime, root.as_ref(), &theme);
+        } else {
+            layout_frame(&runtime, root.as_ref(), &theme);
+        }
     }
     let total = started.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
     let prep = OVERLAY_PREP.with(Cell::get).as_secs_f64() * 1e6 / f64::from(frames);
@@ -82,14 +99,71 @@ fn measure(rows: usize, frames: u32) -> (f64, f64) {
 /// The numbers, printed. Ignored by default: a measurement, not a check (its numbers depend
 /// on the machine and the build).
 #[test]
-#[ignore = "a measurement: run with --release --ignored --nocapture"]
+#[ignore = "a measurement: run with --release --include-ignored --nocapture"]
 fn overlay_cost_of_preparing_an_open_dialog() {
     for rows in [10, 100, 300] {
-        let (total, prep) = measure(rows, 200);
-        println!(
-            "dialog of {rows} rows: frame {total:.0} us, overlay preparation {prep:.1} us \
-             ({:.2}% of the frame)",
-            prep / total * 100.0
+        for (rebuild, what) in [(true, "rebuilding"), (false, "layout only")] {
+            let (total, prep) = measure(rows, 200, rebuild);
+            println!(
+                "dialog of {rows} rows, frames {what}: frame {total:.0} us, overlay preparation \
+                 {prep:.1} us ({:.2}% of the frame)",
+                prep / total * 100.0
+            );
+        }
+    }
+}
+
+/// **A frame that rebuilds prepares the open overlay; one that only lays out does not**, and
+/// nothing is lost by it: the rows' states live on through the frames that skip it (no sweep
+/// runs there), and a change of the model is built at the next rebuild, in the overlay.
+#[test]
+fn an_open_overlay_is_prepared_on_the_frames_that_rebuild() {
+    let runtime = Runtime::default();
+    let theme = Theme::default();
+    let model = Model::new(Cart::default());
+    let built = Rc::new(Cell::new(0));
+    let root = page(3, &model, &built);
+    build_frame(&runtime, root.as_ref(), &theme);
+    assert_eq!(built.get(), 3, "each row built once");
+
+    OVERLAY_PREP.with(|t| t.set(Duration::ZERO));
+    build_frame(&runtime, root.as_ref(), &theme);
+    assert!(
+        OVERLAY_PREP.with(Cell::get) > Duration::ZERO,
+        "a rebuild prepares the overlay"
+    );
+
+    OVERLAY_PREP.with(|t| t.set(Duration::ZERO));
+    for _ in 0..5 {
+        layout_frame(&runtime, root.as_ref(), &theme);
+    }
+    assert_eq!(
+        OVERLAY_PREP.with(Cell::get),
+        Duration::ZERO,
+        "frames that only lay out leave it alone"
+    );
+    assert_eq!(built.get(), 3, "nothing was built meanwhile");
+
+    // The model changes: the next rebuild builds the rows that read it, in the overlay, and
+    // they find the state each made at first (not swept, not made again).
+    model.update(|c| c.items = 7);
+    build_frame(&runtime, root.as_ref(), &theme);
+    assert_eq!(built.get(), 6, "the three readers were built again");
+    let ui = build_ui(root.as_ref(), Size::new(800.0, 2400.0), &runtime, &theme);
+    runtime.states.end_frame();
+    let texts: Vec<String> = ui
+        .scene()
+        .primitives()
+        .iter()
+        .filter_map(|p| match p {
+            frus_core::Primitive::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for i in 0..3 {
+        assert!(
+            texts.iter().any(|t| *t == format!("Row {i}: 7 items")),
+            "row {i} kept its state and shows the change: {texts:?}"
         );
     }
 }
@@ -98,7 +172,7 @@ fn overlay_cost_of_preparing_an_open_dialog() {
 /// than the frame it is part of. (The numbers themselves are the ignored test's.)
 #[test]
 fn the_preparation_of_an_open_overlay_is_part_of_its_frame() {
-    let (total, prep) = measure(10, 3);
+    let (total, prep) = measure(10, 3, true);
     assert!(prep > 0.0, "the dialog was prepared");
     assert!(prep < total, "{prep} of {total}");
 }
