@@ -695,18 +695,26 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Status:** partial
 - **What you hit:** A component's own state builds that component alone (milestone 822), and
   the layout that follows lays out the path from the change to its layout root, the other
-  boxes answering from what they measured a frame earlier (milestone 853). What still visits
-  every widget of the screen on such a frame: the layout fingerprint of the root that
-  changed, the building of its layout tree (cheap per node, but not free), and the walk that
-  paints and registers what can be touched, which reuses nothing unless a subtree is an
-  explicit repaint boundary and no build ran. At a thousand rows that walk is most of the
-  frame (about 260 ms of 323 on the laptop) and grows faster than the rows do. A measured
-  leaf that says nothing of what it depends on (`Widget::measure_key`), and a
+  boxes answering from what they measured a frame earlier (milestone 853), and every component
+  that was not built again gives back what it painted and registered the frame before, moved
+  by whole pixels if its place moved (milestone 856): one row changing among a thousand went
+  from over a second to tens of milliseconds on a loaded laptop. What still visits every
+  widget of the screen on such a frame: the layout fingerprint of the root that changed (now
+  the larger half of what is left), the building of its layout tree, and a cheap pass over
+  each kept component that hashes its nodes' interaction state. A component is not kept when
+  its subtree holds a scroll area, a list, a stack, a custom layout (a `Scaffold`), an
+  overlay or a continuous animation, nor at its own level when its built child is a semantics
+  description, a barrier, an opacity, a clip, a transform or a filter; a move by a fraction
+  of a pixel, or across the clip's edge, is painted again. A widget whose paint reads shared
+  state without saying so (`Widget::paint_source`) is shown as it was last painted. A
+  measured leaf that says nothing of what it depends on (`Widget::measure_key`), and a
   `LayoutBuilder`'s child, are measured every time, with every box above them.
 - **Workaround:** Keep lists virtualised (`ListView::builder`) and animations inside
-  components; give a widget that measures itself a `measure_key`.
+  components; put what changes in components of its own; give a widget that measures itself
+  a `measure_key`, and one that paints from shared state a `paint_source`.
 - **Evidence:** [#53](https://github.com/frus-rs/frus/issues/53),
-  [docs/milestone-822.md](docs/milestone-822.md), [docs/milestone-853.md](docs/milestone-853.md)
+  [docs/milestone-822.md](docs/milestone-822.md), [docs/milestone-853.md](docs/milestone-853.md),
+  [docs/milestone-856.md](docs/milestone-856.md)
 
 ### L-043 Shared state can only be global
 
@@ -804,10 +812,19 @@ as welcome. A real use case is the best argument for moving an entry up.
   15 of a 400 px window). The keys of a desktop tree view — Right into a folder, Left up to the
   parent, Home, End, Enter, Space, type-ahead — move the focus to rows that are not built yet,
   through `Widget::on_row_key`, and `multi_select(true)` adds Ctrl/Cmd-click, Shift-click and
-  Shift+arrows, with `on_selection_change`. Drag and drop of rows is still not done.
-- **Workaround:** None needed; for drag and drop, move rows with commands of your own.
+  Shift+arrows, with `on_selection_change`. Since milestone 858 a double click activates, Page
+  Up and Page Down move a window, `*` opens every sibling folder, a focused row the wheel took
+  out of view keeps its keys, rows can be dragged into folders (`on_move`, the tree scrolling
+  near its edges), and Android hears a multiselectable tree. The same milestone made every
+  virtualised list's rows answer Enter, Space and the arrows (their widgets used to be dropped
+  with the frame), and `ListView::keyboard_navigation(true)` gives any list a desktop list's
+  keys. What is left: a drop goes into a folder, never between two rows, and moves one row at a
+  time.
+- **Workaround:** To insert a row at a place, or move a selection of several, use commands of
+  your own on the selection.
 - **Evidence:** [docs/milestone-811.md](docs/milestone-811.md),
-  [docs/milestone-855.md](docs/milestone-855.md)
+  [docs/milestone-855.md](docs/milestone-855.md),
+  [docs/milestone-858.md](docs/milestone-858.md)
 
 ## Tooling and hot reload
 

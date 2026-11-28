@@ -1733,6 +1733,9 @@ impl<Msg: Clone + 'static> Table<Msg> {
                 }
                 row
             });
+            // The rows' check boxes take a desktop list's keys: Down goes to the next row's,
+            // built or not, and Page Down a window on (milestone 858).
+            let list = list.keyboard_navigation(true);
             let list = match total_width {
                 Some(w) => list.width(w).height(viewport_height),
                 None => list.height(viewport_height),

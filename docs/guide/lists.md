@@ -35,6 +35,34 @@ end (a chat), `.padding(16.0)` keep its rows off the edges.
 can be a row, as long as it is as tall as the list says. `CheckboxListTile`,
 `SwitchListTile` and `RadioListTile` are a tile and a control in one.
 
+### From the keyboard
+
+A tile that can be tapped takes the focus: Tab reaches it, and Enter and Space tap it.
+`.keyboard_navigation(true)` gives a list the keys
+of a desktop list: Up and Down go to the row before or after (Left and Right in a list that
+runs across), Home and End to the first and the last, Page Up and Page Down a window back or
+on, to rows that are not built yet as much as to those in view, and the list scrolls the row
+the focus lands on into view. A row with several controls keeps the same one: Down from the
+second button of a row goes to the second button of the next.
+
+```rust
+use frus::{ListTile, ListView};
+
+#[derive(Clone)]
+enum Msg {
+    Open(usize),
+}
+
+let inbox: ListView<Msg> = ListView::builder(10_000, |i| {
+    ListTile::new().title(format!("Message {i}")).on_tap(Msg::Open(i))
+})
+.keyboard_navigation(true);
+# let _ = inbox;
+```
+
+The row with the focus stays built when the wheel or a drag takes it out of view, so the keys go
+on from it: Down goes to the row after it, and the list scrolls back there.
+
 ### The data behind it
 
 The rows usually come from a `Vec` the state holds. The builder is called with an index and
@@ -453,10 +481,11 @@ and only the rows in view are built, so a tree with tens of thousands of open ro
 window shows. It takes the room on offer, or `.height(..)`; `.shrink_wrap(true)` makes a short
 tree as tall as its rows, inside a page that scrolls.
 
-The keyboard works as in a desktop explorer: Up and Down go from row to row, Right opens a
-folder and then goes into it, Left closes it and then goes up to its parent, Home and End go to
-the ends, Enter activates (`on_activate`) and Space selects, and letters typed go to the next
-row whose name starts with them. With `.multi_select(true)`, Ctrl (Cmd on an Apple keyboard)
+The keyboard works as in a desktop explorer: Up and Down go from row to row, Page Up and Page
+Down a window of rows, Right opens a folder and then goes into it, Left closes it and then goes
+up to its parent, `*` opens every folder beside the row, Home and End go to the ends, Enter
+and a double click activate (`on_activate`; without it a double click opens or closes a folder)
+and Space selects, and letters typed go to the next row whose name starts with them. With `.multi_select(true)`, Ctrl (Cmd on an Apple keyboard)
 with a click or Space adds a row to the selection, Shift with a click, an arrow, Home or End
 selects a range, and the new selection arrives in `on_selection_change`.
 

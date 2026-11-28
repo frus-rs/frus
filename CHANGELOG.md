@@ -25,7 +25,42 @@ any release may break.
   (the new machine command `app.abandon`), and the running application is left as it was.
   The process-tree kill was checked against macOS's `kill` and `pgrep` and is tested on Linux
   and macOS. The bar over a text selection sees the page's scope like every overlay, now
-  tested, and the per-frame cost of preparing an open overlay is measured.
+  tested. Preparing an open overlay, measured at about a third of a frame, is now done on
+  the frames that rebuild, not on every frame it is drawn.
+- **Every virtualised list answers the keyboard; the file tree drags, double-clicks and pages**
+  (J858, L-048). A row of a lazy list — a button, a check box, a tile — answered no Enter,
+  Space, Left, Right, Home or End, no double or secondary click: the shell looked the focused
+  widget up in the retained tree, which never holds a list's rows. The frame now keeps the
+  widgets it built until the next one (`Ui::built_widget`), and every lookup the shell makes
+  sees them. A tappable `ListTile` takes the focus. `ListView::keyboard_navigation(true)`
+  gives a list a desktop list's keys — Up and Down (Left and Right across), Home, End, Page Up
+  and Page Down — to rows not built yet as much as built ones, keeping the same control of a
+  row with several, the row scrolled into view (`RowSlot`, `Ui::list_stop`, `Ui::list_page`,
+  `RowKey::page`); the virtualised `Table`'s check boxes use it. The row with the focus stays
+  built when the wheel takes it out of view, so its keys go on working. `FileTree`: a double
+  click activates (`ClickModifiers::count`, counted by the shell, so the first click still
+  selects at once), Page Up and Page Down, `*` opens every sibling folder, and rows can be
+  dragged into folders (`on_move(id, folder)`, `drag_on_long_press`, `drop_color` in
+  `FileTreeTheme`), the tree scrolling near its edges. On Android a tree is a hierarchical
+  collection that says when it is multiselectable. **Changed:** `ClickModifiers` and `RowKey`
+  have a new field each; a tappable `ListTile` is now a Tab stop.
+- **A change paints what changed, and the rest is given back** (J856, L-042, part of #224).
+  Every component is now a boundary of the paint cache: one that was not built again gives
+  back what its subtree painted and registered the frame before (its primitives, hit
+  targets, focus stops, accessibility nodes, selection stops, shortcut scopes...), moved by
+  whole pixels when a row above it grew or its list scrolled, and is painted again when its
+  theme, surface, place, clip, scopes or any state its paint reads (hover, focus, a value in
+  flight, ink) changed. What the cache keeps is bounded to four times the frame. Cutting a
+  line with an ellipsis now finds the cut by halving instead of measuring the line once per
+  character dropped, which at a thousand rows kept the measurement cache too full to hold
+  anything. One row's state changing among a thousand `ListTile` rows costs 17 to 54 ms of
+  `build_ui` instead of 1.4 to 3.1 s on a loaded laptop, forty rows 0.6 to 1.9 ms instead of
+  2.6 to 2.9. A `CustomPaint` is painted every frame, its painter being free to read anything.
+  `Widget::paint` documents that a paint follows from the
+  widget and its arguments; `PaintCache::held`, `LayoutCache::last_frame_time` are new
+  diagnostics. The repaint boundaries of milestone 88 now also keep shortcut scopes, keystroke
+  listeners, edit actions and overflow bands, and see a caret blink, a drag over them and a
+  colour or a radius in flight.
 - **A file tree of any size, driven from the keyboard** (J855, L-048). `FileTree` shows the open
   part of its hierarchy in a virtualised list: only the rows in view are built, so 50,000 open
   rows build the 15 of a 400 px window, and a frame of 10,000 open rows takes 1.4 ms instead

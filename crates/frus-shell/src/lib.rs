@@ -141,6 +141,8 @@ pub mod platform;
 #[cfg(test)]
 mod rebuild_tests;
 #[cfg(test)]
+mod repaint_tests;
+#[cfg(test)]
 mod restoration_tests;
 #[cfg(test)]
 mod scoped_tests;
@@ -254,6 +256,9 @@ mod window_system;
 /// The file tree through the shell (milestone 855).
 #[cfg(all(test, desktop))]
 mod file_tree_tests;
+/// The keyboard in a virtualised list through the shell (milestone 858).
+#[cfg(all(test, desktop))]
+mod list_keys_tests;
 /// Shortcuts written with the primary modifier, and the editing defaults overridden, through
 /// the shell (milestone 852).
 #[cfg(all(test, desktop))]

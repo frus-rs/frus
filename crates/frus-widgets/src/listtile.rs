@@ -497,6 +497,13 @@ impl<Msg: Clone + 'static> Widget<Msg> for ListTile<Msg> {
         self.enabled.then(|| self.on_tap.clone()).flatten()
     }
 
+    /// A tile that can be tapped takes the focus too (milestone 858): Tab reaches it, Enter
+    /// and Space tap it, and in a list that takes a desktop list's keys the arrows go from
+    /// tile to tile. It used to answer the pointer alone.
+    fn focusable(&self) -> bool {
+        self.enabled && self.on_tap.is_some()
+    }
+
     fn ink(&self, theme: &Theme) -> Option<crate::ink::InkStyle> {
         (self.enabled && self.on_tap.is_some()).then(|| {
             let mut ink = crate::ink::InkStyle::of(theme);
