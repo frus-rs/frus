@@ -154,29 +154,29 @@ pub struct LayoutCache {
 
 /// A clock for the diagnostics, where there is one.
 #[cfg(not(target_arch = "wasm32"))]
-type Clock = std::time::Instant;
+pub(crate) type Clock = std::time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn clock() -> Option<Clock> {
+pub(crate) fn clock() -> Option<Clock> {
     Some(std::time::Instant::now())
 }
 
 #[cfg(target_arch = "wasm32")]
-type Clock = ();
+pub(crate) type Clock = ();
 
 #[cfg(target_arch = "wasm32")]
-fn clock() -> Option<Clock> {
+pub(crate) fn clock() -> Option<Clock> {
     None
 }
 
 /// The seconds since `start`, or nought without a clock.
 #[cfg(not(target_arch = "wasm32"))]
-fn since(start: Option<Clock>) -> f64 {
+pub(crate) fn since(start: Option<Clock>) -> f64 {
     start.map_or(0.0, |at| at.elapsed().as_secs_f64())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn since(_start: Option<Clock>) -> f64 {
+pub(crate) fn since(_start: Option<Clock>) -> f64 {
     0.0
 }
 

@@ -5029,7 +5029,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         lock: Lock,
     ) -> bool {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let Some(count) = self.survey(widget, id, &mut h) else {
+        let surveyed = crate::relayout::clock();
+        let count = self.survey(widget, id, &mut h);
+        self.runtime
+            .paint_cache
+            .borrow_mut()
+            .spent_surveying(crate::relayout::since(surveyed));
+        let Some(count) = count else {
             return false;
         };
         let start = *index;

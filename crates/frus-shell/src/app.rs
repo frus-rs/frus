@@ -15083,6 +15083,17 @@ pub mod testing {
                 .last_frame_stats()
         }
 
+        /// What the last frame spent finding out which subtrees could be given back, in
+        /// milliseconds (milestone 857).
+        pub fn survey_time(&self) -> f32 {
+            self.shell
+                .win
+                .runtime
+                .paint_cache
+                .borrow()
+                .last_survey_time()
+        }
+
         /// Forgets what the paint cache kept, so the next frame paints everything: the frame
         /// a kept one is checked against (milestone 856).
         #[cfg(test)]

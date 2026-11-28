@@ -108,6 +108,10 @@ pub struct PaintCache {
     last_boundaries: Vec<(frus_core::Rect, u32)>,
     /// How many times each boundary has been painted rather than replayed.
     repaints: HashMap<WidgetId, u32>,
+    /// Diagnostic: the time spent finding out whether each boundary met could be given back
+    /// (its survey), in seconds, this frame and the last (milestone 857).
+    surveying: f64,
+    last_surveying: f64,
 }
 
 impl PaintCache {
@@ -138,6 +142,17 @@ impl PaintCache {
         if let Some(old) = self.entries.insert(key, slot) {
             self.held -= old.size;
         }
+    }
+
+    /// Diagnostic: `seconds` more spent on the surveys of this frame (milestone 857).
+    pub(crate) fn spent_surveying(&mut self, seconds: f64) {
+        self.surveying += seconds;
+    }
+
+    /// What the last completed frame spent on its surveys, in milliseconds (diagnostic,
+    /// milestone 857). Nought on the web.
+    pub fn last_survey_time(&self) -> f32 {
+        (self.last_surveying * 1000.0) as f32
     }
 
     /// A diagnostic counter: one boundary reused this frame, drawn at `rect`.
@@ -193,6 +208,7 @@ impl PaintCache {
         self.last_misses = self.misses;
         self.hits = 0;
         self.misses = 0;
+        self.last_surveying = std::mem::take(&mut self.surveying);
     }
 
     /// Reuses and repaints of the last completed frame (diagnostic).
