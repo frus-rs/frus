@@ -8,11 +8,24 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 855 so far, each documenting the objective, the alternatives
+> record — one per step, 859 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **`frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild**
+  (J859, L-053, L-043). Resources: the running application's widget tree, log and screenshot
+  (`frus://app/...`), the project (`frus://project`: package, platforms, the locked frus
+  version, build directory, `Cargo.toml`), and every guide of the documentation, shipped inside
+  the program at its version (`frus://guide/<name>`). Prompts: `diagnose_layout_overflow`,
+  `add_screen`, `fix_build_errors`, `check_ui_change`. A client that sends a `progressToken`
+  hears `notifications/progress` while `launch_app`, `hot_reload`, `hot_restart`, `app_status`
+  with a wait, `run_tests` and `analyze` work: the newest line of the build or the command. A
+  cancelled `hot_reload` or `hot_restart` now abandons the rebuild it asked `frus run` for
+  (the new machine command `app.abandon`), and the running application is left as it was.
+  The process-tree kill was checked against macOS's `kill` and `pgrep` and is tested on Linux
+  and macOS. The bar over a text selection sees the page's scope like every overlay, now
+  tested, and the per-frame cost of preparing an open overlay is measured.
 - **A file tree of any size, driven from the keyboard** (J855, L-048). `FileTree` shows the open
   part of its hierarchy in a virtualised list: only the rows in view are built, so 50,000 open
   rows build the 15 of a 400 px window, and a frame of 10,000 open rows takes 1.4 ms instead
