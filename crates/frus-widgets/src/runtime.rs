@@ -1016,6 +1016,14 @@ impl Runtime {
 }
 
 impl Runtime {
+    /// Forgets every kept layout, layout fingerprint and nested layout: the next frame lays out
+    /// from scratch (for tests that compare a frame with one computed from nothing).
+    #[doc(hidden)]
+    pub fn forget_layouts(&self) {
+        self.layout_cache.borrow_mut().forget();
+        *self.nested_layouts.borrow_mut() = Default::default();
+    }
+
     /// Hands `part` each piece of per-widget state a node's status or the survey of a kept
     /// subtree reads (milestone 857): `(widget, which piece, a hash of it)`. What the
     /// [`StatusWatch`](crate::statuswatch::StatusWatch) digests; a piece left out here is a

@@ -15098,8 +15098,7 @@ pub mod testing {
         /// the frame a kept one is checked against (milestone 857).
         #[cfg(test)]
         pub(crate) fn forget_layout(&mut self) {
-            self.shell.win.runtime.layout_cache.borrow_mut().forget();
-            *self.shell.win.runtime.nested_layouts.borrow_mut() = Default::default();
+            self.shell.win.runtime.forget_layouts();
         }
 
         /// The reader's font size, as the platform reports it, from the next frame on.

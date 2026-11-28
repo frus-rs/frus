@@ -122,7 +122,7 @@ fn rebuild_cost_of_one_leaf_tick_among_a_thousand_rows() {
 fn tick_cost(rows_on_screen: usize) {
     let mut driver = settled_with(rows_on_screen);
     let (mut builds, mut layouts) = (Vec::new(), Vec::new());
-    let (mut fingerprints, mut surveys) = (Vec::new(), Vec::new());
+    let (mut fingerprints, mut surveys, mut laid) = (Vec::new(), Vec::new(), Vec::new());
     let mut rows = 0;
     let mut screens = 0;
     const TICKS: usize = 300;
@@ -135,6 +135,7 @@ fn tick_cost(rows_on_screen: usize) {
         builds.push(build.unwrap_or(0.0));
         layouts.push(layout);
         fingerprints.push(driver.layout_time().1);
+        laid.push(driver.layout_time().0);
         surveys.push(driver.survey_time());
         rows += rows_built();
         screens += screen_built();
@@ -144,13 +145,16 @@ fn tick_cost(rows_on_screen: usize) {
         v[v.len() / 2]
     };
     println!(
-        "leaf tick, {rows_on_screen} rows: build {:.3} ms, layout {:.3} ms (fingerprints {:.3} ms, surveys {:.3} ms) (medians of {TICKS}); per tick {} rows and {} screens built",
+        "leaf tick, {rows_on_screen} rows: build {:.3} ms, build_ui {:.3} ms (layouts {:.3} ms, fingerprints {:.3} ms, surveys {:.3} ms) (medians of {TICKS}); per tick {} rows and {} screens built; last frame: {:?} subtrees given back / painted, {:?} fingerprints kept / taken",
         median(&mut builds),
         median(&mut layouts),
+        median(&mut laid),
         median(&mut fingerprints),
         median(&mut surveys),
         rows as f32 / TICKS as f32,
         screens as f32 / TICKS as f32,
+        driver.paint_reuse(),
+        driver.layout_prints(),
     );
     assert!(shows(&driver, &format!("Ticks: {TICKS}")));
 }
