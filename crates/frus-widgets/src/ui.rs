@@ -21,7 +21,7 @@ use crate::dragdrop::{DragSource, DropZone};
 use crate::hero::{lerp_rect, HeroSpot};
 use crate::interaction::{Status, WidgetId};
 use crate::pageview::PageSnap;
-use crate::paintcache::{Lock, Slot};
+use crate::paintcache::{Lock, Slot, Watched};
 use crate::physics::{ScrollMetrics, ScrollPhysics};
 use crate::portal::Placement;
 use crate::positioned::Positioning;
@@ -675,6 +675,14 @@ struct XformBase {
     reorderables: usize,
     semantics: usize,
     platform_views: usize,
+}
+
+/// What a survey saw besides the statuses (milestone 857): the widgets it went through, and
+/// whether one of them paints from outside the tree.
+#[derive(Default)]
+struct Seen {
+    ids: Vec<WidgetId>,
+    external: bool,
 }
 
 /// Whether a node is "plain": it takes the default walk branch (children in prefix order) —
@@ -3794,13 +3802,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         widget: &dyn Widget<Msg>,
         id: WidgetId,
         h: &mut H,
+        seen: &mut Seen,
     ) -> Option<usize> {
         if !plain_node(widget) {
             return None;
         }
+        seen.ids.push(id);
         hash_status(&self.full_status(widget, id), h);
         // What the paint reads from outside the tree: an external texture's frame.
-        widget.paint_source().hash(h);
+        let source = widget.paint_source();
+        seen.external |= source.is_some();
+        source.hash(h);
         // Live ink is part of what the boundary paints, and it moves every frame while a
         // splash is alive. Without it here the cached primitives would be replayed and
         // the ripple would stand still — and once the ink dries the hash goes back to
@@ -3825,9 +3837,50 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         let mut count = 1;
         for (i, child) in widget.children().iter().enumerate() {
-            count += self.survey(child.as_ref(), child_id(id, i, child.as_ref()), h)?;
+            count += self.survey(child.as_ref(), child_id(id, i, child.as_ref()), h, seen)?;
         }
         Some(count)
+    }
+
+    /// The statuses of a kept boundary's nodes and the rectangles it takes, when they can be
+    /// known without a survey (milestone 857): its entry is under the same lock, so its subtree
+    /// is the same widgets, and none of them is in the log of changed states since their
+    /// statuses were last known. A debug build surveys it anyway and checks.
+    fn known_statuses(
+        &self,
+        widget: &dyn Widget<Msg>,
+        id: WidgetId,
+        lock: Lock,
+    ) -> Option<(u64, usize)> {
+        let found = {
+            let watch = self.runtime.status_watch.borrow();
+            let mut cache = self.runtime.paint_cache.borrow_mut();
+            let slot = cache.slot(id)?;
+            if slot.lock != lock || slot.data.is_none() {
+                return None;
+            }
+            let known = slot.statuses.as_ref()?;
+            if !watch.untouched_since(known.verified.get(), &known.ids) {
+                return None;
+            }
+            known.verified.set(watch.pass());
+            (known.status, slot.rect_count)
+        };
+        #[cfg(debug_assertions)]
+        {
+            let mut sh = std::collections::hash_map::DefaultHasher::new();
+            let count = self.survey(widget, id, &mut sh, &mut Seen::default());
+            assert_eq!(
+                (count, sh.finish()),
+                (Some(found.1), found.0),
+                "the statuses kept for `{}` ({id:?}) are stale: a node's state changed and the \
+                 log of changed states did not name it (see `Runtime::status_parts`)",
+                widget.debug_name()
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = widget;
+        Some(found)
     }
 
     /// Adds to `h` what the walk carries into a boundary from above it and what it registers
@@ -5043,9 +5096,19 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         index: &mut usize,
         lock: Lock,
     ) -> bool {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // The statuses of its nodes: known without asking them when the log of changed states
+        // names none of its widgets since they were last known (milestone 857), and otherwise
+        // surveyed node by node.
         let surveyed = crate::relayout::clock();
-        let count = self.survey(widget, id, &mut h);
+        let (status, count, seen) = match self.known_statuses(widget, id, lock) {
+            Some((status, count)) => (status, Some(count), None),
+            None => {
+                let mut sh = std::collections::hash_map::DefaultHasher::new();
+                let mut seen = Seen::default();
+                let count = self.survey(widget, id, &mut sh, &mut seen);
+                (sh.finish(), count, Some(seen))
+            }
+        };
         self.runtime
             .paint_cache
             .borrow_mut()
@@ -5053,6 +5116,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         let Some(count) = count else {
             return false;
         };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        status.hash(&mut h);
         let start = *index;
         let Some(sub) = rects.get(start..start + count) else {
             return false;
@@ -5071,13 +5136,22 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         let media = crate::MediaQuery::of();
 
         // Kept under the same lock and fingerprint: given back where it can be.
-        let (kept, oversize, streak) = {
+        let pass = self.runtime.status_watch.borrow().pass();
+        let (kept, oversize, streak, statuses) = {
             let mut cache = self.runtime.paint_cache.borrow_mut();
             match cache.slot(id) {
                 Some(slot) => {
                     let same = slot.lock == lock
                         && slot.fingerprint == fingerprint
                         && slot.rect_count == count;
+                    // What its widgets' statuses came to is what they come to now.
+                    let statuses = slot
+                        .statuses
+                        .clone()
+                        .filter(|known| slot.lock == lock && known.status == status);
+                    if let Some(known) = &statuses {
+                        known.verified.set(pass);
+                    }
                     (
                         slot.data
                             .as_ref()
@@ -5092,9 +5166,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         } else {
                             slot.streak.saturating_add(1)
                         },
+                        statuses,
                     )
                 }
-                None => (None, false, 0),
+                None => (None, false, 0, None),
             }
         };
         if let Some(data) = kept {
@@ -5134,6 +5209,23 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             (Some(a), Some(b)) => Some(a.union(b)),
             (a, b) => a.or(b),
         };
+        // The widgets it holds, for the next frames to tell its statuses stood: kept only with
+        // what it painted, and never for a subtree whose paint reads from outside the tree.
+        let statuses = match (&data, seen) {
+            (None, _) => None,
+            (Some(_), Some(seen)) if !seen.external => {
+                let mut ids: Vec<u64> = seen.ids.iter().map(|id| id.as_u64()).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                Some(std::rc::Rc::new(Watched {
+                    ids,
+                    status,
+                    verified: std::cell::Cell::new(pass),
+                }))
+            }
+            (Some(_), Some(_)) => None,
+            (Some(_), None) => statuses,
+        };
         let mut cache = self.runtime.paint_cache.borrow_mut();
         cache.note_miss(id, origin);
         if !oversize {
@@ -5149,6 +5241,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     size,
                     oversize: false,
                     streak,
+                    statuses,
                 },
             );
         }
@@ -8626,6 +8719,8 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
     assert_surface_is_whole();
     // No scaffold has shown the application's snack bar yet in this frame (milestone 766).
     crate::messenger::reset_hosted();
+    // Which widgets' interaction state changed since the last pass (milestone 857).
+    runtime.status_watch.borrow_mut().observe(runtime);
 
     let (mut rects, overflows) = runtime.layout_cache.borrow_mut().rects(
         WidgetId::ROOT,

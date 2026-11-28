@@ -81,6 +81,22 @@ pub(crate) struct Slot {
     /// How many frames in a row the subtree has changed (milestone 856): one that changes
     /// every frame is not copied every frame.
     pub(crate) streak: u8,
+    /// The widgets of the subtree and the digest of their statuses, for a subtree whose
+    /// output was kept and whose paint reads nothing from outside the tree (milestone 857).
+    pub(crate) statuses: Option<std::rc::Rc<Watched>>,
+}
+
+/// What tells a kept subtree that its nodes' statuses have not moved without asking each
+/// node (milestone 857): the widgets it holds, and the pass at which their statuses were last
+/// known to digest to `status`. None of them written down in the log of changed states since
+/// then, they still do.
+pub(crate) struct Watched {
+    /// The subtree's widgets (`WidgetId::as_u64`), sorted.
+    pub(crate) ids: Vec<u64>,
+    /// What the survey of their statuses came to.
+    pub(crate) status: u64,
+    /// The last pass at which they were known to come to it.
+    pub(crate) verified: std::cell::Cell<u64>,
 }
 
 /// How many times what the frame painted and registered the kept output may hold.
@@ -251,6 +267,7 @@ mod tests {
             size,
             oversize: false,
             streak: 0,
+            statuses: None,
         }
     }
 

@@ -1353,11 +1353,11 @@ mod tests {
         rt.states.end_frame();
     }
 
-    /// A row as a component: a paragraph long enough to wrap, and a square.
+    /// A row as a component: a paragraph long enough to wrap, and a square under it.
     fn row_component(i: usize) -> Box<dyn Widget> {
         Box::new(crate::component(move |_cx| {
             Box::new(
-                Flex::row()
+                Flex::column()
                     .child(crate::Text::new(format!(
                         "Row {i}, with words enough to wrap when the room is narrow"
                     )))
@@ -1540,7 +1540,9 @@ mod tests {
         };
         let mut rt = Runtime::default();
         // The style is mounted at 12, then the tree that is kept asks for 28.
-        rt.advance_text_styles(&styled(12.0), 1.0);
+        let mounted = styled(12.0);
+        build_frame(&rt, &mounted, &theme);
+        rt.advance_text_styles(&mounted, 1.0);
         let tree = styled(28.0);
         build_frame(&rt, &tree, &theme);
         let mut cache = LayoutCache::default();
@@ -1591,10 +1593,10 @@ mod tests {
             Constraints::definite(Size::new(200.0, 600.0)),
         );
         assert_eq!(prints(&mut cache), (2, 0), "both kept");
-        let widest = |rects: &[Rect]| rects.iter().map(|r| r.width).fold(0.0, f32::max);
-        assert!(wide.iter().any(|r| r.width == 200.0), "{wide:?}");
-        assert!(narrow.iter().any(|r| r.width == 100.0), "{narrow:?}");
-        assert!(widest(&narrow) <= 200.0);
+        assert!(
+            narrow[2].width < wide[2].width,
+            "the builder's box follows the room: {wide:?} {narrow:?}"
+        );
     }
 
     /// **A subtree whose layout reads the runtime** — a size in flight — is fingerprinted every

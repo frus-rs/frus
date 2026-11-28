@@ -233,6 +233,7 @@ mod spacer;
 mod sparkline;
 mod spinner;
 mod stack;
+mod statuswatch;
 mod stepper;
 mod steps;
 // Milestone 815: a conversation, and a questionnaire one step at a time.
