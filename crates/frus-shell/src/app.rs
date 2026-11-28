@@ -652,6 +652,10 @@ mod drag_preview {
 /// — a push's page left behind is gone — and reports nothing moving. Without it the tree
 /// hit-tested from then on is the transition's last, the page left behind still in it
 /// under the finger (milestone 531).
+fn frame_needs_build(dirty: bool, animating: bool, was_animating: bool, otherwise: bool) -> bool {
+    dirty || animating || was_animating || otherwise
+}
+
 /// The widget with identity `id`: in the retained tree `tree`, or among what the frame `ui`
 /// built as it walked — a list's rows and what is in them, which the tree does not hold
 /// (milestone 858). Every lookup of a widget by identity goes through it.
@@ -682,10 +686,6 @@ fn adopt_row_focus<Msg: Clone>(
         }
         None => false,
     }
-}
-
-fn frame_needs_build(dirty: bool, animating: bool, was_animating: bool, otherwise: bool) -> bool {
-    dirty || animating || was_animating || otherwise
 }
 
 /// What a press is still a candidate for once it has chosen its drag: the long press a
