@@ -1971,10 +1971,10 @@ mod tests {
             count: 2,
             ..ClickModifiers::default()
         };
-        assert!(matches!(
-            click_on(&ui, "main.rs", toggled),
-            Some(Msg::Selection(_))
-        ));
+        assert_eq!(
+            click_on(&ui, "file 2", toggled),
+            Some(Msg::Selection(vec![2]))
+        );
     }
 
     /// Rows carry their node and take a dragged row into their folder, never into itself or
