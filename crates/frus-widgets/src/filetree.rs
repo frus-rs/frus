@@ -69,6 +69,9 @@ pub struct FileTreeTheme {
     pub icon_color: Option<Color>,
     /// The icons' size. Unset, 18.
     pub icon_size: Option<f32>,
+    /// The outline and wash of the row a dragged row would drop into (milestone 858). Unset,
+    /// `primary`; transparent draws none.
+    pub drop_color: Option<Color>,
 }
 
 /// What a node is: a file, or a folder whose children are known or not yet.
@@ -255,10 +258,12 @@ struct Look {
     selected_color: Color,
     selected_text_color: Color,
     loading_color: Color,
+    drop_color: Color,
     rtl: bool,
 }
 
 type Toggle<Msg> = Rc<dyn Fn(u64, bool) -> Msg>;
+type OnMove<Msg> = Rc<dyn Fn(u64, Option<u64>) -> Msg>;
 type OnId<Msg> = Rc<dyn Fn(u64) -> Msg>;
 type OnIds<Msg> = Rc<dyn Fn(Vec<u64>) -> Msg>;
 
@@ -274,6 +279,9 @@ struct Model<Msg> {
     on_select: Option<OnId<Msg>>,
     on_selection: Option<OnIds<Msg>>,
     on_activate: Option<OnId<Msg>>,
+    on_move: Option<OnMove<Msg>>,
+    /// Whether a row lifts on a hold rather than on the first movement.
+    long_press: bool,
     icon: Option<IconBuilder<Msg>>,
     loading_label: String,
     keys: Rc<TreeKeys>,
@@ -392,11 +400,125 @@ impl<Msg: Clone + 'static> Model<Msg> {
     /// nothing selects the row alone. A tree where nothing is selectable opens and closes a
     /// folder instead.
     fn click(&self, at: usize, modifiers: ClickModifiers) -> Option<Msg> {
+        // The second click of a double click, with nothing held, activates the row: the
+        // first one selected it already (milestone 858).
+        if modifiers.is_double() && modifiers.none() {
+            return self.double_click(at);
+        }
         // A row chosen without Shift is where the next range starts.
         if !modifiers.shift {
             self.keys.anchor.set(self.lines[at].id());
         }
         self.click_message(at, modifiers)
+    }
+
+    /// A double click on line `at` (milestone 858): the row's activation when the tree has
+    /// one; otherwise a folder opens or closes, as in an explorer.
+    fn double_click(&self, at: usize) -> Option<Msg> {
+        let LineKind::Node {
+            id, folder, open, ..
+        } = self.lines[at].kind
+        else {
+            return None;
+        };
+        match &self.on_activate {
+            Some(activate) => Some(activate(id)),
+            None if folder && self.selectable() => self.on_toggle.as_ref().map(|f| f(id, !open)),
+            // A tree where nothing is selectable opened or closed the folder on each click.
+            None => None,
+        }
+    }
+
+    /// Every closed folder among the siblings of line `at`, itself included, to be opened:
+    /// what `*` does (milestone 858).
+    fn open_siblings(&self, at: usize) -> Vec<Msg> {
+        let Some(toggle) = &self.on_toggle else {
+            return Vec::new();
+        };
+        let parent = self.lines[at].parent;
+        self.lines
+            .iter()
+            .filter(|line| line.parent == parent)
+            .filter_map(|line| match line.kind {
+                LineKind::Node {
+                    id,
+                    folder: true,
+                    open: false,
+                    ..
+                } => Some(toggle(id, true)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The folder a row dropped on line `at` goes into (milestone 858): the folder itself,
+    /// the folder a file is in, `Some(None)` for the root; `None` on a loading row.
+    fn drop_folder(&self, at: usize) -> Option<(Option<usize>, Option<u64>)> {
+        let line = self.lines.get(at)?;
+        match line.kind {
+            LineKind::Node {
+                id, folder: true, ..
+            } => Some((Some(at), Some(id))),
+            LineKind::Node { .. } => {
+                let parent = line.parent.map(|p| p as usize);
+                Some((parent, parent.and_then(|p| self.lines[p].id())))
+            }
+            LineKind::Loading => None,
+        }
+    }
+
+    /// Whether the row `payload` can be moved into `into` (milestone 858), the folder on
+    /// line `folder_line` (`None`, the root): not where it is already, and not into itself
+    /// or anything inside it.
+    fn can_move(&self, payload: u64, folder_line: Option<usize>, into: Option<u64>) -> bool {
+        if self.on_move.is_none() {
+            return false;
+        }
+        let Some(from) = self.lines.iter().position(|l| l.id() == Some(payload)) else {
+            return false;
+        };
+        let now = self.lines[from]
+            .parent
+            .and_then(|p| self.lines[p as usize].id());
+        if now == into {
+            return false;
+        }
+        let mut up = folder_line;
+        while let Some(line) = up {
+            if self.lines[line].id() == Some(payload) {
+                return false;
+            }
+            up = self.lines[line].parent.map(|p| p as usize);
+        }
+        true
+    }
+
+    /// What a row dropped on line `at` sends (milestone 858).
+    fn drop_on(&self, at: usize, payload: u64) -> Option<Msg> {
+        let (line, into) = self.drop_folder(at)?;
+        if !self.can_move(payload, line, into) {
+            return None;
+        }
+        self.on_move.as_ref().map(|f| f(payload, into))
+    }
+
+    /// The node line `by` rows from line `from` (back with `forward` false), stopping at the
+    /// last node line that way: what Page Up and Page Down move to (milestone 858).
+    fn node_by(&self, from: usize, by: usize, forward: bool) -> Option<usize> {
+        let target = if forward {
+            (from + by).min(self.lines.len().saturating_sub(1))
+        } else {
+            from.saturating_sub(by)
+        };
+        if target == from {
+            return None;
+        }
+        // A loading row there: the nearest node line short of it.
+        if self.lines[target].id().is_some() {
+            return Some(target);
+        }
+        let back = !forward;
+        self.next_node(target, back).filter(|&i| i != from)
     }
 
     /// The message of [`click`](Self::click), and nothing else.
@@ -508,6 +630,13 @@ impl<Msg: Clone + 'static> Model<Msg> {
             let to = self.next_node(at, k == ShortcutKey::Down);
             return Some(self.move_to(at, to, stroke.shift, primary));
         }
+        if k == ShortcutKey::PageUp || k == ShortcutKey::PageDown {
+            // A window back or on, less a row, so the row left is still in view (milestone
+            // 858).
+            let by = key.page.saturating_sub(1).max(1);
+            let to = self.node_by(at, by, k == ShortcutKey::PageDown);
+            return Some(self.move_to(at, to, stroke.shift, primary));
+        }
         if k == ShortcutKey::Home || k == ShortcutKey::End {
             let to = if k == ShortcutKey::Home {
                 (0..self.lines.len()).find(|&i| self.lines[i].id().is_some())
@@ -569,6 +698,13 @@ impl<Msg: Clone + 'static> Model<Msg> {
                     }
                 };
                 Some(RowKeyAnswer::taken().send(message))
+            }
+            // `*` opens every closed folder beside the row (milestone 858); Shift is how most
+            // keyboards type it.
+            ShortcutKey::Char('*') if !primary => {
+                let mut answer = RowKeyAnswer::taken();
+                answer.messages = self.open_siblings(at);
+                Some(answer)
             }
             ShortcutKey::Char(c) if primary && self.multi && c.eq_ignore_ascii_case(&'a') => {
                 let all: Vec<u64> = self.lines.iter().filter_map(Line::id).collect();
@@ -691,6 +827,7 @@ impl<Msg: Clone + 'static> Model<Msg> {
             at,
             height: look.row_height,
             selected_color: look.selected_color,
+            drop_color: look.drop_color,
             children: vec![Box::new(crate::ExcludeSemantics::new(content))],
         })
     }
@@ -749,6 +886,8 @@ pub struct FileTree<Msg = crate::callback::Callback> {
     on_select: Option<OnId<Msg>>,
     on_selection: Option<OnIds<Msg>>,
     on_activate: Option<OnId<Msg>>,
+    on_move: Option<OnMove<Msg>>,
+    long_press: Option<bool>,
     icon: Option<IconBuilder<Msg>>,
     label: Option<String>,
     loading_label: String,
@@ -758,6 +897,8 @@ pub struct FileTree<Msg = crate::callback::Callback> {
     shrink_wrap: bool,
     /// What the tree keeps between keys, found in the runtime by its identity.
     keys: RefCell<Option<Rc<TreeKeys>>>,
+    /// The rows' model, once built: what a drop on the tree itself asks (milestone 858).
+    model: OnceCell<Rc<Model<Msg>>>,
     built: OnceCell<Vec<Box<dyn Widget<Msg>>>>,
 }
 
@@ -774,6 +915,8 @@ impl<Msg: Clone + 'static> FileTree<Msg> {
             on_select: None,
             on_selection: None,
             on_activate: None,
+            on_move: None,
+            long_press: None,
             icon: None,
             label: None,
             loading_label: crate::localizations::of().loading_label().into(),
@@ -782,6 +925,7 @@ impl<Msg: Clone + 'static> FileTree<Msg> {
             flex: 0.0,
             shrink_wrap: false,
             keys: RefCell::new(None),
+            model: OnceCell::new(),
             built: OnceCell::new(),
         }
     }
@@ -854,8 +998,33 @@ impl<Msg: Clone + 'static> FileTree<Msg> {
         self
     }
 
-    /// `on_activate(id)`: Enter on a row — open the file (milestone 855). Without it, Enter
-    /// does what a click does.
+    /// **Rows can be dragged into folders** (milestone 858): `on_move(id, folder)` asks to move
+    /// node `id` into `folder`, `None` for the root. A row dropped on a folder's row goes into
+    /// it, on a file's row into that file's folder, and on the tree around the rows to the
+    /// root; the row it would go into is outlined while it is over it (`drop_color` in
+    /// [`FileTreeTheme`]), and nothing is offered where the row is already or inside itself.
+    /// Near the tree's top or bottom edge the tree scrolls, so a folder out of view can be
+    /// reached. With a mouse a row lifts as it moves; on a touch screen, after a hold, so
+    /// that a drag still scrolls ([`FileTree::drag_on_long_press`]). Off without it.
+    pub fn on_move<R: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        on_move: impl Fn(u64, Option<u64>) -> R + 'static,
+    ) -> Self {
+        self.on_move = Some(Rc::new(crate::callback::handler2(on_move)));
+        self
+    }
+
+    /// Whether a row lifts for [`FileTree::on_move`] on a hold rather than on the first
+    /// movement (milestone 858). Unset, on a touch screen's platform (Android, iOS) it does,
+    /// elsewhere it does not.
+    pub fn drag_on_long_press(mut self, hold: bool) -> Self {
+        self.long_press = Some(hold);
+        self
+    }
+
+    /// `on_activate(id)`: Enter or a double click on a row — open the file (milestones 855 and
+    /// 858). Without it, Enter does what a click does and a double click opens or closes a
+    /// folder.
     pub fn on_activate<R: crate::callback::IntoMsg<Msg>>(
         mut self,
         on_activate: impl Fn(u64) -> R + 'static,
@@ -929,6 +1098,7 @@ impl<Msg: Clone + 'static> FileTree<Msg> {
                 .selected_text_color
                 .unwrap_or(theme.scheme.on_secondary_container),
             loading_color: theme.scheme.on_surface_variant,
+            drop_color: t.drop_color.unwrap_or(theme.scheme.primary),
             rtl: theme.direction == TextDirection::Rtl,
         };
         let lines = flatten(&self.roots, &self.expanded);
@@ -944,17 +1114,26 @@ impl<Msg: Clone + 'static> FileTree<Msg> {
             on_select: self.on_select.clone(),
             on_selection: self.on_selection.clone(),
             on_activate: self.on_activate.clone(),
+            on_move: self.on_move.clone(),
+            long_press: self
+                .long_press
+                .unwrap_or_else(|| theme.platform.is_mobile()),
             icon: self.icon.clone(),
             loading_label: self.loading_label.clone(),
             keys,
             pause: self.pause,
             look,
         });
+        let _ = self.model.set(Rc::clone(&model));
         let rows = Rc::clone(&model);
         let keys = Rc::clone(&model);
+        let find = Rc::clone(&model);
         let mut list = ListView::new(count, look.row_height, move |i| rows.row(i))
             // Each row's key is its node's id, known without building it.
             .item_keys(move |i| keys.lines.get(i).and_then(Line::id))
+            // And where a node's row is now, so the row with the focus is followed when
+            // folders above it open or close (milestone 858).
+            .find_child_index(move |key| find.lines.iter().position(|l| l.id() == Some(key.0)))
             // The tree is the container a reader enters; its rows say their own place.
             .semantic_list(false);
         if self.shrink_wrap {
@@ -990,7 +1169,15 @@ struct FileRow<Msg: Clone + 'static> {
     at: usize,
     height: f32,
     selected_color: Color,
+    drop_color: Color,
     children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+/// The outline and wash of a place a dragged row would drop into (milestone 858).
+fn paint_drop(bounds: Rect, color: Color, theme: &Theme, scene: &mut Scene) {
+    if color.a > 0.0 {
+        scene.draw_rect(bounds, color.fade(0.12), theme.radius, 2.0, color);
+    }
 }
 
 impl<Msg: Clone + 'static> Widget<Msg> for FileRow<Msg> {
@@ -1013,6 +1200,10 @@ impl<Msg: Clone + 'static> Widget<Msg> for FileRow<Msg> {
 
     fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
         let o = status.opacity;
+        if status.drag_over {
+            paint_drop(bounds, self.drop_color.fade(o), theme, scene);
+            return;
+        }
         if self.selected {
             scene.draw_rect(
                 bounds,
@@ -1053,6 +1244,35 @@ impl<Msg: Clone + 'static> Widget<Msg> for FileRow<Msg> {
         let model = Rc::clone(&self.model);
         let at = self.at;
         Some(Rc::new(move |key| model.key(at, key)))
+    }
+
+    /// A row the tree lets move carries its node's id (milestone 858).
+    fn drag_payload(&self) -> Option<u64> {
+        self.model.on_move.as_ref().map(|_| self.id)
+    }
+
+    fn drag_needs_long_press(&self) -> bool {
+        self.model.long_press
+    }
+
+    fn drag_ghost_opacity(&self) -> f32 {
+        0.4
+    }
+
+    /// Every row is a place to drop on: a folder takes the row into itself, a file into its
+    /// own folder (milestone 858).
+    fn drop_zone(&self) -> bool {
+        self.model.on_move.is_some()
+    }
+
+    fn accepts_drag(&self, payload: u64) -> bool {
+        self.model
+            .drop_folder(self.at)
+            .is_some_and(|(line, into)| self.model.can_move(payload, line, into))
+    }
+
+    fn on_drop(&self, payload: u64) -> Option<Msg> {
+        self.model.drop_on(self.at, payload)
     }
 
     fn semantics(&self) -> Option<SemanticsProperties> {
@@ -1116,10 +1336,40 @@ impl<Msg: Clone + 'static> Widget<Msg> for FileTree<Msg> {
         self.list().soft_extent()
     }
 
-    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+    /// The outline of the root, while a row dragged over the tree around its rows would go
+    /// there (milestone 858).
+    fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
+        if status.drag_over {
+            let color = theme
+                .widgets
+                .file_tree
+                .drop_color
+                .unwrap_or(theme.scheme.primary);
+            paint_drop(bounds, color.fade(status.opacity), theme, scene);
+        }
+    }
 
     fn on_click(&self) -> Option<Msg> {
         None
+    }
+
+    /// The tree itself takes a row dropped around its rows, to the root (milestone 858).
+    fn drop_zone(&self) -> bool {
+        self.on_move.is_some()
+    }
+
+    fn accepts_drag(&self, payload: u64) -> bool {
+        self.model
+            .get()
+            .is_some_and(|model| model.can_move(payload, None, None))
+    }
+
+    fn on_drop(&self, payload: u64) -> Option<Msg> {
+        let model = self.model.get()?;
+        if !model.can_move(payload, None, None) {
+            return None;
+        }
+        self.on_move.as_ref().map(|f| f(payload, None))
     }
 
     fn semantics(&self) -> Option<SemanticsProperties> {
@@ -1148,6 +1398,7 @@ mod tests {
         Select(u64),
         Selection(Vec<u64>),
         Open(u64),
+        Move(u64, Option<u64>),
     }
 
     fn sample() -> Vec<FileNode> {
@@ -1231,6 +1482,7 @@ mod tests {
             stroke: key,
             keyboard: TargetPlatform::Windows,
             at,
+            page: 0,
         };
         ui.row_key(row(ui, on), key, runtime)
     }
@@ -1579,6 +1831,7 @@ mod tests {
                     stroke: key,
                     keyboard: TargetPlatform::MacOs,
                     at: 0.0,
+                    page: 0,
                 },
                 &runtime,
             )
@@ -1670,6 +1923,89 @@ mod tests {
             height(tree(&[1]).shrink_wrap(true)),
             5.0 * FILE_TREE_ROW_HEIGHT
         );
+    }
+
+    #[test]
+    fn page_keys_star_and_double_click() {
+        let runtime = Runtime::default();
+        // Page Down and Page Up: a window of rows on and back, to the last row at most.
+        let ui = ui_of(tree(&[1, 3]), &runtime);
+        let down = press(&ui, &runtime, "src", stroke(ShortcutKey::PageDown)).expect("taken");
+        assert_eq!(went(&ui, &down).as_deref(), Some("Cargo.toml"));
+        let up = press(&ui, &runtime, "Cargo.toml", stroke(ShortcutKey::PageUp)).expect("taken");
+        assert_eq!(went(&ui, &up).as_deref(), Some("src"));
+        // At an end the key is the tree's, and nothing moves.
+        let held = press(&ui, &runtime, "src", stroke(ShortcutKey::PageUp)).expect("taken");
+        assert!(held.focus.is_none() && held.messages.is_empty());
+
+        // `*` opens every closed folder beside the row, a lazy one too.
+        let ui = ui_of(tree(&[]), &runtime);
+        let star = press(
+            &ui,
+            &runtime,
+            "Cargo.toml",
+            stroke(ShortcutKey::Char('*')).shift(),
+        )
+        .expect("taken");
+        assert_eq!(star.messages, [Msg::Toggle(1, true), Msg::Toggle(5, true)]);
+
+        // A double click activates; its first click selected.
+        let single = ClickModifiers {
+            count: 1,
+            ..ClickModifiers::default()
+        };
+        let double = ClickModifiers {
+            count: 2,
+            ..ClickModifiers::default()
+        };
+        let ui = ui_of(tree(&[1]).on_activate(Msg::Open), &runtime);
+        assert_eq!(click_on(&ui, "main.rs", single), Some(Msg::Select(2)));
+        assert_eq!(click_on(&ui, "main.rs", double), Some(Msg::Open(2)));
+        // Without an activation, a double click opens or closes a folder.
+        let ui = ui_of(tree(&[1]), &runtime);
+        assert_eq!(click_on(&ui, "src", double), Some(Msg::Toggle(1, false)));
+        // With a modifier held it is a click with that modifier.
+        let ui = ui_of(multi(&[]), &runtime);
+        let toggled = ClickModifiers {
+            primary: true,
+            count: 2,
+            ..ClickModifiers::default()
+        };
+        assert!(matches!(
+            click_on(&ui, "main.rs", toggled),
+            Some(Msg::Selection(_))
+        ));
+    }
+
+    /// Rows carry their node and take a dragged row into their folder, never into itself or
+    /// anything inside it, nor where it is already (milestone 858) — asked of the rows the
+    /// frame kept, as the shell asks them.
+    #[test]
+    fn rows_move_into_folders() {
+        let runtime = Runtime::default();
+        let ui = ui_of(tree(&[1, 3]).on_move(Msg::Move), &runtime);
+        let widget = |name| {
+            ui.built_widget(row(&ui, name))
+                .expect("the frame kept the row")
+        };
+        assert_eq!(widget("main.rs").drag_payload(), Some(2));
+        assert!(widget("src").drop_zone());
+        // tree.rs into src: yes; into widgets, where it is: no.
+        assert!(widget("src").accepts_drag(4));
+        assert_eq!(widget("src").on_drop(4), Some(Msg::Move(4, Some(1))));
+        assert!(!widget("widgets").accepts_drag(4));
+        assert_eq!(widget("widgets").on_drop(4), None);
+        // A file's row takes it into the file's folder: Cargo.toml's is the root.
+        assert_eq!(widget("Cargo.toml").on_drop(4), Some(Msg::Move(4, None)));
+        // A folder goes neither into itself nor into anything inside it.
+        assert!(!widget("src").accepts_drag(1));
+        assert!(!widget("widgets").accepts_drag(1));
+        assert!(!widget("tree.rs").accepts_drag(1));
+        // Without `on_move` nothing lifts and nothing takes a drop.
+        let ui = ui_of(tree(&[1]), &runtime);
+        let plain = ui.built_widget(row(&ui, "main.rs")).expect("kept");
+        assert_eq!(plain.drag_payload(), None);
+        assert!(!plain.drop_zone());
     }
 
     #[test]

@@ -134,10 +134,13 @@ pub(crate) struct AndroidNode {
     /// The node's named actions beyond a press (milestone 810), in order: each offered as a
     /// custom action whose id is [`action::CUSTOM_BASE`] plus its index.
     pub custom_actions: Vec<String>,
-    /// `[rows, index]` (milestone 848): how many items a list holds, and an item's place in
-    /// its list counted from `0`; `-1` where it is not one. TalkBack says "in list, 12 items"
-    /// on entering and "3 of 12" on an item.
-    pub collection: [i32; 2],
+    /// `[rows, index, kind]` (milestone 848): how many items a list holds, an item's place in
+    /// its list counted from `0`, `-1` where it is not one — TalkBack says "in list, 12
+    /// items" on entering and "3 of 12" on an item — and what kind of collection a node is
+    /// (milestone 858): [`selection`] mode in the low bits, plus [`HIERARCHICAL`] for a
+    /// tree, `-1` for a node that says nothing of it. A tree's rows are `-1`, unknown: a
+    /// virtualised tree has not built most of them.
+    pub collection: [i32; 3],
 }
 
 impl AndroidNode {
@@ -431,12 +434,39 @@ fn to_row(
         } else {
             Vec::new()
         },
-        collection: [-1, item],
+        collection: [-1, item, collection_kind(sem)],
     }
 }
 
 /// [`AndroidNode::collection`] of a node that is neither a list nor one of its items.
-pub(crate) const NO_COLLECTION: [i32; 2] = [-1, -1];
+pub(crate) const NO_COLLECTION: [i32; 3] = [-1, -1, -1];
+
+/// Android's selection modes of a collection (`CollectionInfo.SELECTION_MODE_*`).
+pub(crate) mod selection {
+    /// One item at a time.
+    pub const SINGLE: i32 = 1;
+    /// Several items.
+    pub const MULTIPLE: i32 = 2;
+}
+
+/// Added to a collection's kind for one whose items nest — a tree.
+pub(crate) const HIERARCHICAL: i32 = 4;
+
+/// The kind of collection a node is (milestone 858): a tree is hierarchical and says how
+/// many of its items can be selected, which is how TalkBack learns a tree is
+/// multiselectable; a list says it only when it is multiselectable. `-1` otherwise.
+fn collection_kind(sem: &SemanticsProperties) -> i32 {
+    let mode = if sem.multiselectable {
+        selection::MULTIPLE
+    } else {
+        selection::SINGLE
+    };
+    match sem.role {
+        Role::Tree => HIERARCHICAL + mode,
+        Role::List if sem.multiselectable => mode,
+        _ => -1,
+    }
+}
 
 fn finish(flags: i32, focused: bool) -> i32 {
     if focused {
@@ -1467,13 +1497,50 @@ mod tests {
         assert_eq!(parent(5), id(9));
         let list = tree.node(id(1)).unwrap();
         assert_eq!(list.class_name, "android.widget.ListView");
-        assert_eq!(list.collection, [12, -1]);
+        assert_eq!(list.collection, [12, -1, -1]);
         assert_ne!(list.flags & flag::SCROLLABLE, 0);
         assert_ne!(list.actions & action::SCROLL_FORWARD, 0);
         assert_eq!(list.actions & action::SCROLL_BACKWARD, 0);
         assert_eq!(list.scroll, Some([0, 0, 0, 400]));
-        assert_eq!(tree.node(id(2)).unwrap().collection, [-1, 0]);
-        assert_eq!(tree.node(id(4)).unwrap().collection, [-1, 1]);
+        assert_eq!(tree.node(id(2)).unwrap().collection, [-1, 0, -1]);
+        assert_eq!(tree.node(id(4)).unwrap().collection, [-1, 1, -1]);
         assert_eq!(tree.node(id(3)).unwrap().collection, NO_COLLECTION);
+    }
+
+    /// A tree is a hierarchical collection that says whether several of its items can be
+    /// selected, as `CollectionInfo`'s selection mode tells TalkBack; its rows are unknown
+    /// (milestone 858).
+    #[test]
+    fn a_tree_says_it_is_multiselectable() {
+        let mut ids = VirtualIds::default();
+        let rect = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let nodes = vec![
+            (
+                wid(1),
+                rect,
+                sem(Role::Tree).label("Project").multiselectable(true),
+            ),
+            (
+                wid(2),
+                Rect::new(0.0, 0.0, 300.0, 28.0),
+                sem(Role::TreeItem).label("src").level(1).position(1, 2),
+            ),
+            (wid(3), rect, sem(Role::Tree).label("Outline")),
+            (wid(4), rect, sem(Role::List).multiselectable(true)),
+        ];
+        let parents = [None, Some(0), None, None];
+        let tree = build(&nodes, &parents, &[], None, 1.0, &mut ids);
+        let node = |raw| tree.node(ids.by_widget[&wid(raw)]).unwrap().clone();
+        assert_eq!(
+            node(1).collection,
+            [-1, -1, HIERARCHICAL + selection::MULTIPLE]
+        );
+        assert_eq!(
+            node(3).collection,
+            [-1, -1, HIERARCHICAL + selection::SINGLE]
+        );
+        assert_eq!(node(4).collection[2], selection::MULTIPLE);
+        assert_eq!(node(2).collection, NO_COLLECTION);
+        assert_eq!(node(1).class_name, "android.widget.ListView");
     }
 }

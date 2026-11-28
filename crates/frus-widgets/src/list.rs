@@ -47,6 +47,9 @@ pub struct VirtualList<'a, Msg = crate::callback::Callback> {
     pub hold_position: bool,
     /// What each item says without being built; see [`ListView::item_text`].
     pub item_text: Option<&'a std::rc::Rc<dyn Fn(usize) -> String>>,
+    /// Whether the rows' focus stops take the keys a desktop list does; see
+    /// [`ListView::keyboard_navigation`].
+    pub navigation: bool,
 }
 
 /// A row a list keeps alive while it is out of view (milestone 748): its identity, the key
@@ -288,6 +291,8 @@ pub struct ListView<Msg = crate::callback::Callback> {
     item_text: Option<std::rc::Rc<dyn Fn(usize) -> String>>,
     /// Whether a reader is told it is a list; see [`ListView::semantic_list`].
     semantic_list: bool,
+    /// See [`ListView::keyboard_navigation`].
+    navigation: bool,
 }
 
 /// A scroll report that may say nothing.
@@ -338,6 +343,7 @@ impl<Msg> ListView<Msg> {
             to_start: None,
             item_text: None,
             semantic_list: true,
+            navigation: false,
         }
     }
 
@@ -667,6 +673,34 @@ impl<Msg> ListView<Msg> {
         self
     }
 
+    /// **Takes the keys a desktop list does** (milestone 858): while a focus stop in one of its
+    /// rows has the focus, Up and Down go to the same stop of the row before or after (Left
+    /// and Right in a list that runs across), Home and End to the first and the last row,
+    /// and Page Up and Page Down a window back or on — to rows that are not built yet as
+    /// much as to those in view, the list scrolling the row the focus lands on into view.
+    /// The keys stay in the list at its ends rather than wandering to whatever is beside it.
+    ///
+    /// Off by default: the arrows then move the focus by where things are on the screen, as
+    /// anywhere else. A row that answers the keys itself ([`Widget::on_row_key`]) keeps
+    /// them.
+    ///
+    /// ```
+    /// use frus_widgets::{ListTile, ListView};
+    ///
+    /// #[derive(Clone)]
+    /// enum Msg { Open(usize) }
+    ///
+    /// let inbox: ListView<Msg> = ListView::builder(10_000, |i| {
+    ///     ListTile::new().title(format!("Message {i}")).on_tap(Msg::Open(i))
+    /// })
+    /// .keyboard_navigation(true);
+    /// # let _ = inbox;
+    /// ```
+    pub fn keyboard_navigation(mut self, on: bool) -> Self {
+        self.navigation = on;
+        self
+    }
+
     /// Reports no more often than every `px` of movement — and **always** reports where
     /// it comes to rest, however short the last step was.
     pub fn notify_every(mut self, px: f32) -> Self {
@@ -743,6 +777,7 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
             find_child_index: self.find_child_index.as_deref(),
             hold_position: self.hold_position,
             item_text: self.item_text.as_ref(),
+            navigation: self.navigation,
         })
     }
 
