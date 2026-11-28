@@ -150,6 +150,8 @@ pub struct LayoutCache {
     /// in seconds (milestone 856). Not kept on the web, which has no clock to read here.
     spent: (f64, f64),
     last_spent: (f64, f64),
+    /// The fingerprints of the component subtrees, kept between frames (milestone 857).
+    prints: Fingerprints,
 }
 
 /// A clock for the diagnostics, where there is one.
@@ -208,7 +210,7 @@ impl LayoutCache {
     ) -> (Vec<Rect>, Vec<Overflowing>) {
         self.touched.insert(key);
         let start = clock();
-        let (signature, volatile) = signature_of(root, key, runtime, theme);
+        let (signature, volatile) = signature_of(root, key, runtime, theme, &mut self.prints);
         self.spent.1 += since(start);
         if !volatile {
             let found = self.entries.get(&key).and_then(|slots| {
@@ -267,6 +269,20 @@ impl LayoutCache {
         self.last_laid_out = std::mem::take(&mut self.laid_out);
         self.last_reused_nodes = std::mem::take(&mut self.reused_nodes);
         self.last_spent = std::mem::take(&mut self.spent);
+        self.prints.end_frame();
+    }
+
+    /// The component subtrees whose fingerprint the last completed frame took as kept, and
+    /// those it took again (diagnostic, milestone 857).
+    pub fn last_frame_prints(&self) -> (u32, u32) {
+        (self.prints.last_hits, self.prints.last_misses)
+    }
+
+    /// Forgets every kept fingerprint and every kept layout: the next frame lays out from
+    /// scratch (for tests that compare a frame with one computed from nothing).
+    #[doc(hidden)]
+    pub fn forget(&mut self) {
+        *self = Self::default();
     }
 
     /// What the last completed frame's layouts took, in milliseconds: all of it, and the
@@ -412,6 +428,7 @@ fn signature_of<Msg>(
     id: WidgetId,
     runtime: &Runtime,
     theme: &crate::theme::Theme,
+    prints: &mut Fingerprints,
 ) -> (u64, bool) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // The **reader's font size**, once, at the root. Every measured box in the tree is
@@ -419,77 +436,369 @@ fn signature_of<Msg>(
     // geometry below — and a fingerprint blind to it would answer the new frame with the
     // old layout and nothing would move.
     frus_core::text_scale().to_bits().hash(&mut hasher);
-    let mut volatile = false;
-    hash_node(root, id, runtime, theme, &mut hasher, &mut volatile);
-    (hasher.finish(), volatile)
+    let mut flags = Flags::default();
+    let ambient = Ambient::at_root(theme, prints);
+    let mut walk = Walk { runtime, prints };
+    walk.node(root, id, theme, &mut hasher, &mut flags, ambient);
+    (hasher.finish(), flags.volatile)
 }
 
-fn hash_node<Msg, H: Hasher>(
-    widget: &dyn Widget<Msg>,
-    id: WidgetId,
-    runtime: &Runtime,
-    theme: &crate::theme::Theme,
-    hasher: &mut H,
-    volatile: &mut bool,
-) {
-    // A themed subtree, exactly as `build_layout` sees it: its styles are resolved
-    // against its own theme, so the fingerprint is taken against that one too. A
-    // fingerprint that skipped the swap would hash one geometry and the cache would
-    // store another.
-    let scoped = crate::ui::scoped_theme(widget, id, runtime, theme);
-    let theme = scoped.as_deref().unwrap_or(theme);
-    // The same for the **surface**: a scoped description changes what the subtree measures
-    // with, so it has to be in force here as well — and hashed, or two different surfaces
-    // would share one fingerprint and the cache would keep the first one's geometry.
-    let surface = widget.media_override(crate::MediaQuery::of());
-    let _surface = surface.map(crate::MediaQuery::install);
-    if let Some(mq) = surface {
-        mq.measure_hash(hasher);
-    }
-    // And the **shell** (milestone 422), hashed for the same reason: whether there is a
-    // drawer decides whether a bar composes a menu button, and a button is a different row.
-    let shell = widget.scaffold_override();
-    if let Some(info) = &shell {
-        info.shape_hash(hasher);
-    }
-    let _shell = shell.map(crate::ScaffoldInfo::install);
-    // And the scroll behaviour (milestone 616): it decides whether a scrollable lays out
-    // a scrollbar.
-    let scrolling = widget.scroll_behavior_override();
-    if let Some(behavior) = &scrolling {
-        behavior.shape_hash(hasher);
-    }
-    let _scrolling = scrolling.map(crate::ScrollConfiguration::install);
-    // And the values a `Scoped` puts in scope (milestone 825), for what `build_in` builds.
-    let _values = crate::scoped::hold(widget, runtime);
-    // The cache exists to **skip** `build_layout`, so this walk can be the first one down
-    // the tree: a deferred subtree has to be composed here too, or the fingerprint would
-    // be taken of a node with no children and the cache would agree with itself forever.
-    widget.build_in(id, runtime, theme);
-    // These branches must stay aligned with `build_layout`: the shape of the taffy
-    // tree (and therefore the number and order of the rectangles) depends on it.
-    // The **effective** style is hashed (animated size injected) — the same source
-    // as `build_layout`, so the fingerprint changes while the size moves.
-    // `RotatedBox`: its box depends on the child's **natural** size (swapped for an
-    // odd quarter), so the fingerprint must include the child; otherwise a modified
-    // child would leave a stale box in the cache.
-    if let Some(q) = widget.rotated_quarter_turns() {
-        4u8.hash(hasher);
-        q.hash(hasher);
-        effective_style(widget, id, runtime, theme).layout_hash(hasher);
-        if let Some(child) = widget.children().first() {
-            hash_node(
-                child.as_ref(),
-                child_id(id, 0, child.as_ref()),
-                runtime,
-                theme,
-                hasher,
-                volatile,
-            );
+/// The fingerprints of component subtrees kept between frames (milestone 857), so that the
+/// fingerprint walk of a root visits what was built since the last frame and takes the rest
+/// as it was.
+///
+/// A component's subtree is the same objects with the same configuration while its built mark
+/// stands (milestone 856). What its fingerprint reads beyond that configuration is either
+/// what the walk carries into it from above — the theme, the surface and the reader's font
+/// size, the shell, the scrolling behaviour, the locale — which is compared at the door
+/// (`Ambient`), or what the runtime holds for one of its nodes (an animated size or padding, a
+/// share in flight, a sheet, a dismissal, a size following its child, a text style in flight),
+/// in which case the subtree's fingerprint is not kept at all (`Flags::dynamic`), only those
+/// of the components inside it.
+#[derive(Default)]
+pub(crate) struct Fingerprints {
+    kept: HashMap<WidgetId, KeptPrint>,
+    /// The themes and the surfaces met lately, each with the token it is known by: equal
+    /// values, equal tokens. A theme is eleven kilobytes; it is compared once per root and
+    /// per scope, not once per component.
+    themes: Vec<(Box<crate::theme::Theme>, u64)>,
+    surfaces: Vec<(crate::MediaQuery, u64)>,
+    tokens: u64,
+    /// The frames seen, to forget entries no frame has reached for long.
+    frame: u64,
+    hits: u32,
+    misses: u32,
+    last_hits: u32,
+    last_misses: u32,
+    /// Set while a kept fingerprint is checked against a fresh one (debug builds): nothing is
+    /// taken from the cache or put into it meanwhile.
+    #[cfg(debug_assertions)]
+    checking: bool,
+}
+
+/// One component's kept fingerprint.
+struct KeptPrint {
+    /// Its built mark when the fingerprint was taken.
+    mark: u64,
+    /// What the walk carried into it then (`Ambient::context`).
+    context: u64,
+    print: u64,
+    /// The last frame that reached it.
+    seen: u64,
+}
+
+/// How many recent themes and surfaces keep their token.
+const TOKENS_KEPT: usize = 8;
+/// Past this many entries, those no frame reached for `AGE_LIMIT` frames are forgotten.
+const KEPT_FLOOR: usize = 4096;
+const AGE_LIMIT: u64 = 600;
+
+impl Fingerprints {
+    fn theme_token(&mut self, theme: &crate::theme::Theme) -> u64 {
+        if let Some(at) = self.themes.iter().position(|(known, _)| **known == *theme) {
+            let entry = self.themes.remove(at);
+            let token = entry.1;
+            self.themes.insert(0, entry);
+            return token;
         }
-        return;
+        self.tokens += 1;
+        self.themes
+            .insert(0, (Box::new(theme.clone()), self.tokens));
+        self.themes.truncate(TOKENS_KEPT);
+        self.tokens
     }
-    if widget.scroll_content().is_some()
+
+    fn surface_token(&mut self, surface: &crate::MediaQuery) -> u64 {
+        if let Some(at) = self.surfaces.iter().position(|(known, _)| known == surface) {
+            let entry = self.surfaces.remove(at);
+            let token = entry.1;
+            self.surfaces.insert(0, entry);
+            return token;
+        }
+        self.tokens += 1;
+        self.surfaces.insert(0, (*surface, self.tokens));
+        self.surfaces.truncate(TOKENS_KEPT);
+        self.tokens
+    }
+
+    /// The fingerprint kept for component `id` under `mark` and `context`, if there is one.
+    /// Never while a kept one is being checked.
+    fn kept_print(&mut self, id: WidgetId, mark: u64, context: u64) -> Option<u64> {
+        #[cfg(debug_assertions)]
+        if self.checking {
+            return None;
+        }
+        let frame = self.frame;
+        match self.kept.get_mut(&id) {
+            Some(kept) if kept.mark == mark && kept.context == context => {
+                kept.seen = frame;
+                self.hits += 1;
+                Some(kept.print)
+            }
+            _ => {
+                self.misses += 1;
+                None
+            }
+        }
+    }
+
+    /// Keeps `print` for component `id`, or forgets what was kept for it.
+    fn put(&mut self, id: WidgetId, print: Option<KeptPrint>) {
+        #[cfg(debug_assertions)]
+        if self.checking {
+            return;
+        }
+        match print {
+            Some(mut print) => {
+                print.seen = self.frame;
+                self.kept.insert(id, print);
+            }
+            None => {
+                self.kept.remove(&id);
+            }
+        }
+    }
+
+    /// Ends a frame: freezes the counters and, past a floor, forgets the entries no frame has
+    /// reached for long. A component kept whole inside another is not reached while the outer
+    /// one is, so an entry is not forgotten the first frame nobody asked for it.
+    fn end_frame(&mut self) {
+        self.frame += 1;
+        if self.kept.len() > KEPT_FLOOR {
+            let frame = self.frame;
+            self.kept
+                .retain(|_, k| frame.saturating_sub(k.seen) <= AGE_LIMIT);
+        }
+        self.last_hits = std::mem::take(&mut self.hits);
+        self.last_misses = std::mem::take(&mut self.misses);
+    }
+}
+
+/// What the fingerprint walk carries down: the tokens of what is in force where it is.
+#[derive(Clone, Copy)]
+struct Ambient {
+    theme: u64,
+    surface: u64,
+    scale: u32,
+    shell: u64,
+    scrolling: u64,
+    locale: u64,
+    /// All of the above, hashed once each time one of them changes.
+    context: u64,
+}
+
+impl Ambient {
+    /// What is in force at a root: the theme it is laid out under, the ambient surface,
+    /// shell, scrolling behaviour and locale.
+    fn at_root(theme: &crate::theme::Theme, prints: &mut Fingerprints) -> Self {
+        Self {
+            theme: prints.theme_token(theme),
+            surface: prints.surface_token(&crate::MediaQuery::of()),
+            scale: frus_core::text_scale().to_bits(),
+            shell: shape_of(&crate::ScaffoldInfo::of()),
+            scrolling: hash_of(&crate::ScrollConfiguration::of()),
+            locale: hash_of(&crate::locale::of()),
+            context: 0,
+        }
+        .seal()
+    }
+
+    fn seal(mut self) -> Self {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            self.theme,
+            self.surface,
+            self.scale,
+            self.shell,
+            self.scrolling,
+            self.locale,
+        )
+            .hash(&mut h);
+        self.context = h.finish();
+        self
+    }
+}
+
+/// What a subtree's fingerprint says of itself besides its value.
+#[derive(Default, Clone, Copy)]
+struct Flags {
+    /// A factory without an identity: the root cannot be trusted between frames.
+    volatile: bool,
+    /// A node whose fingerprint reads the runtime: the subtree's fingerprint cannot be kept.
+    dynamic: bool,
+}
+
+/// A shell's fingerprint, as the walk hashes it.
+fn shape_of(info: &crate::ScaffoldInfo) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    info.shape_hash(&mut h);
+    h.finish()
+}
+
+fn hash_of(value: &impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+/// The fingerprint walk: the runtime it reads, and the fingerprints kept between frames.
+struct Walk<'w> {
+    runtime: &'w Runtime,
+    prints: &'w mut Fingerprints,
+}
+
+impl Walk<'_> {
+    /// A node's fingerprint into `hasher`. A component's subtree is fingerprinted apart and
+    /// added as one number, which is kept while the component's mark and what the walk
+    /// carries into it stand (milestone 857).
+    fn node<Msg, H: Hasher>(
+        &mut self,
+        widget: &dyn Widget<Msg>,
+        id: WidgetId,
+        theme: &crate::theme::Theme,
+        hasher: &mut H,
+        flags: &mut Flags,
+        ambient: Ambient,
+    ) {
+        let Some(mark) = widget.built_mark().map(std::cell::Cell::get) else {
+            self.body(widget, id, theme, hasher, flags, ambient);
+            return;
+        };
+        if let Some(print) = self.prints.kept_print(id, mark, ambient.context) {
+            #[cfg(debug_assertions)]
+            self.check_kept(widget, id, theme, ambient, print);
+            hasher.write_u64(print);
+            return;
+        }
+        let mut sub = std::collections::hash_map::DefaultHasher::new();
+        let mut own = Flags::default();
+        self.body(widget, id, theme, &mut sub, &mut own, ambient);
+        let print = sub.finish();
+        hasher.write_u64(print);
+        flags.volatile |= own.volatile;
+        flags.dynamic |= own.dynamic;
+        // Kept only when it follows from the configuration and what came in from above, and
+        // when nothing was built under the component while it was being fingerprinted.
+        let still = widget.built_mark().map(std::cell::Cell::get) == Some(mark);
+        self.prints.put(
+            id,
+            (!own.volatile && !own.dynamic && still).then_some(KeptPrint {
+                mark,
+                context: ambient.context,
+                print,
+                seen: 0,
+            }),
+        );
+    }
+
+    /// Debug builds: a kept fingerprint is taken only if it is the one the walk computes from
+    /// the subtree. A difference is a layout the cache would have kept stale.
+    #[cfg(debug_assertions)]
+    fn check_kept<Msg>(
+        &mut self,
+        widget: &dyn Widget<Msg>,
+        id: WidgetId,
+        theme: &crate::theme::Theme,
+        ambient: Ambient,
+        kept: u64,
+    ) {
+        self.prints.checking = true;
+        let mut sub = std::collections::hash_map::DefaultHasher::new();
+        let mut own = Flags::default();
+        self.body(widget, id, theme, &mut sub, &mut own, ambient);
+        self.prints.checking = false;
+        assert_eq!(
+            sub.finish(),
+            kept,
+            "the kept layout fingerprint of `{}` ({id:?}) is stale: something its layout reads \
+             changed with neither its mark nor what the walk carries into it",
+            widget.debug_name()
+        );
+    }
+
+    /// A node's own fingerprint and its children's, under what the walk carries in.
+    #[allow(clippy::too_many_lines)]
+    fn body<Msg, H: Hasher>(
+        &mut self,
+        widget: &dyn Widget<Msg>,
+        id: WidgetId,
+        theme: &crate::theme::Theme,
+        hasher: &mut H,
+        flags: &mut Flags,
+        mut ambient: Ambient,
+    ) {
+        let runtime = self.runtime;
+        // A themed subtree, exactly as `build_layout` sees it: its styles are resolved
+        // against its own theme, so the fingerprint is taken against that one too. A
+        // fingerprint that skipped the swap would hash one geometry and the cache would
+        // store another.
+        let scoped = crate::ui::scoped_theme(widget, id, runtime, theme);
+        let theme = scoped.as_deref().unwrap_or(theme);
+        // What this node's fingerprint reads from the runtime besides its configuration
+        // (milestone 857): a subtree holding one has no fingerprint to keep.
+        if crate::ui::layout_reads_runtime(widget) {
+            flags.dynamic = true;
+        }
+        if scoped.is_some() {
+            ambient.theme = self.prints.theme_token(theme);
+        }
+        // The same for the **surface**: a scoped description changes what the subtree measures
+        // with, so it has to be in force here as well — and hashed, or two different surfaces
+        // would share one fingerprint and the cache would keep the first one's geometry.
+        let surface = widget.media_override(crate::MediaQuery::of());
+        let _surface = surface.map(crate::MediaQuery::install);
+        if let Some(mq) = surface {
+            mq.measure_hash(hasher);
+            ambient.surface = self.prints.surface_token(&mq);
+            ambient.scale = frus_core::text_scale().to_bits();
+        }
+        // And the **shell** (milestone 422), hashed for the same reason: whether there is a
+        // drawer decides whether a bar composes a menu button, and a button is a different row.
+        let shell = widget.scaffold_override();
+        if let Some(info) = &shell {
+            info.shape_hash(hasher);
+            ambient.shell = shape_of(info);
+        }
+        let _shell = shell.map(crate::ScaffoldInfo::install);
+        // And the scroll behaviour (milestone 616): it decides whether a scrollable lays out
+        // a scrollbar.
+        let scrolling = widget.scroll_behavior_override();
+        if let Some(behavior) = &scrolling {
+            behavior.shape_hash(hasher);
+            ambient.scrolling = hash_of(behavior);
+        }
+        let ambient = ambient.seal();
+        let _scrolling = scrolling.map(crate::ScrollConfiguration::install);
+        // And the values a `Scoped` puts in scope (milestone 825), for what `build_in` builds.
+        let _values = crate::scoped::hold(widget, runtime);
+        // The cache exists to **skip** `build_layout`, so this walk can be the first one down
+        // the tree: a deferred subtree has to be composed here too, or the fingerprint would
+        // be taken of a node with no children and the cache would agree with itself forever.
+        widget.build_in(id, runtime, theme);
+        // These branches must stay aligned with `build_layout`: the shape of the taffy
+        // tree (and therefore the number and order of the rectangles) depends on it.
+        // The **effective** style is hashed (animated size injected) — the same source
+        // as `build_layout`, so the fingerprint changes while the size moves.
+        // `RotatedBox`: its box depends on the child's **natural** size (swapped for an
+        // odd quarter), so the fingerprint must include the child; otherwise a modified
+        // child would leave a stale box in the cache.
+        if let Some(q) = widget.rotated_quarter_turns() {
+            4u8.hash(hasher);
+            q.hash(hasher);
+            effective_style(widget, id, runtime, theme).layout_hash(hasher);
+            if let Some(child) = widget.children().first() {
+                self.node(
+                    child.as_ref(),
+                    child_id(id, 0, child.as_ref()),
+                    theme,
+                    hasher,
+                    flags,
+                    ambient,
+                );
+            }
+            return;
+        }
+        if widget.scroll_content().is_some()
         || widget.interactive().is_some()
         || widget.fitted().is_some()
         || widget.navigator().is_some()
@@ -501,124 +810,125 @@ fn hash_node<Msg, H: Hasher>(
         || widget.overflow_box().is_some()
         || widget.stack()
         || widget.custom_layout().is_some()
-    {
-        1u8.hash(hasher);
-        let style = effective_style(widget, id, runtime, theme);
-        style.layout_hash(hasher);
-        // A viewport with no size of its own is as big as its content (milestones 485, 590):
-        // its box is the content's, and a fingerprint blind to the content kept the box a
-        // page had before it grew — what came below was cut off until the window changed
-        // size (milestone 714).
-        if let Some(content) = widget.scroll_content() {
-            if crate::ui::viewport_sizing(widget.scroll_axis(), &style).measured() {
-                hash_node(
-                    content,
-                    child_id(id, 0, content),
-                    runtime,
-                    theme,
-                    hasher,
-                    volatile,
-                );
-            }
-        }
-        return;
-    }
-    // A box that transforms its constraints is sized from its child, laid out in a tree of
-    // its own, under a rule that is **data**: the rule and the child are hashed, and the
-    // entry can be trusted (milestone 593). It used to poison the entry as a
-    // `LayoutBuilder` does, and every root holding one was laid out again every frame.
-    if let Some(transform) = widget.constraints_transform() {
-        5u8.hash(hasher);
-        transform.layout_hash(hasher);
-        let fills = widget.fill_axes(theme);
-        (fills.horizontal, fills.vertical).hash(hasher);
-        // A box that is a fraction of its child is a different box at every fraction
-        // (milestone 596).
-        if let Some((across, down)) = widget.size_factor() {
-            across.to_bits().hash(hasher);
-            down.to_bits().hash(hasher);
-        }
-        // An intrinsic box rounds to its step (milestone 824).
-        if let Some((_, step)) = widget.intrinsic() {
-            step.map(f32::to_bits).hash(hasher);
-        }
-        // A box following its child's size is a different geometry at every step of the
-        // move, and the same one once it has arrived (milestone 594).
-        if widget.animated_size().is_some() {
-            if let Some((now, to)) = runtime.size_anims.borrow_mut().fingerprint(id) {
-                for v in [now.width, now.height, to.width, to.height] {
-                    v.to_bits().hash(hasher);
+        {
+            1u8.hash(hasher);
+            let style = effective_style(widget, id, runtime, theme);
+            style.layout_hash(hasher);
+            // A viewport with no size of its own is as big as its content (milestones 485, 590):
+            // its box is the content's, and a fingerprint blind to the content kept the box a
+            // page had before it grew — what came below was cut off until the window changed
+            // size (milestone 714).
+            if let Some(content) = widget.scroll_content() {
+                if crate::ui::viewport_sizing(widget.scroll_axis(), &style).measured() {
+                    self.node(
+                        content,
+                        child_id(id, 0, content),
+                        theme,
+                        hasher,
+                        flags,
+                        ambient,
+                    );
                 }
             }
+            return;
         }
-        effective_style(widget, id, runtime, theme).layout_hash(hasher);
-        if let Some(child) = widget.children().first() {
-            hash_node(
-                child.as_ref(),
-                child_id(id, 0, child.as_ref()),
-                runtime,
+        // A box that transforms its constraints is sized from its child, laid out in a tree of
+        // its own, under a rule that is **data**: the rule and the child are hashed, and the
+        // entry can be trusted (milestone 593). It used to poison the entry as a
+        // `LayoutBuilder` does, and every root holding one was laid out again every frame.
+        if let Some(transform) = widget.constraints_transform() {
+            5u8.hash(hasher);
+            transform.layout_hash(hasher);
+            let fills = widget.fill_axes(theme);
+            (fills.horizontal, fills.vertical).hash(hasher);
+            // A box that is a fraction of its child is a different box at every fraction
+            // (milestone 596).
+            if let Some((across, down)) = widget.size_factor() {
+                across.to_bits().hash(hasher);
+                down.to_bits().hash(hasher);
+            }
+            // An intrinsic box rounds to its step (milestone 824).
+            if let Some((_, step)) = widget.intrinsic() {
+                step.map(f32::to_bits).hash(hasher);
+            }
+            // A box following its child's size is a different geometry at every step of the
+            // move, and the same one once it has arrived (milestone 594).
+            if widget.animated_size().is_some() {
+                if let Some((now, to)) = runtime.size_anims.borrow_mut().fingerprint(id) {
+                    for v in [now.width, now.height, to.width, to.height] {
+                        v.to_bits().hash(hasher);
+                    }
+                }
+            }
+            effective_style(widget, id, runtime, theme).layout_hash(hasher);
+            if let Some(child) = widget.children().first() {
+                self.node(
+                    child.as_ref(),
+                    child_id(id, 0, child.as_ref()),
+                    theme,
+                    hasher,
+                    flags,
+                    ambient,
+                );
+            }
+            return;
+        }
+        // A layout builder hashes like a leaf: its box comes from a closure, and a closure cannot
+        // be hashed by what it builds. One with an identity is hashed by that, and by the surface
+        // the closure may read: the same factory, retained from the last frame, under the same
+        // constraints, builds the same thing (milestone 836). One without poisons the entry, as
+        // every one did before: two frames whose trees fingerprint alike could build two
+        // different children.
+        if widget.layout_builder().is_some() {
+            1u8.hash(hasher);
+            effective_style(widget, id, runtime, theme).layout_hash(hasher);
+            match widget.layout_builder_identity() {
+                Some(identity) => {
+                    identity.hash(hasher);
+                    crate::MediaQuery::of().measure_hash(hasher);
+                }
+                None => flags.volatile = true,
+            }
+            return;
+        }
+        if widget.overlay().is_some() {
+            2u8.hash(hasher);
+            effective_style(widget, id, runtime, theme).layout_hash(hasher);
+            let anchor = widget.children()[0].as_ref();
+            self.node(
+                anchor,
+                child_id(id, 0, anchor),
                 theme,
                 hasher,
-                volatile,
+                flags,
+                ambient,
+            );
+            return;
+        }
+        let children = widget.children();
+        3u8.hash(hasher);
+        effective_style(widget, id, runtime, theme).layout_hash(hasher);
+        // A measured leaf: its **content** (text…) affects the geometry without going
+        // through the style — without this fingerprint, two different contents would
+        // be conflated and the cache would keep an old layout.
+        widget.measure_key(theme).hash(hasher);
+        // Filling the parent is resolved during the walk rather than written into the style,
+        // so the style hash alone would conflate a run that fills with one that shrink-wraps.
+        let fills = widget.fill_axes(theme);
+        (fills.horizontal, fills.vertical).hash(hasher);
+        widget.main_axis_floor(theme).map(f32::to_bits).hash(hasher);
+        widget.tile_shape().map(f32::to_bits).hash(hasher);
+        children.len().hash(hasher);
+        for (i, child) in children.iter().enumerate() {
+            self.node(
+                child.as_ref(),
+                child_id(id, i, child.as_ref()),
+                theme,
+                hasher,
+                flags,
+                ambient,
             );
         }
-        return;
-    }
-    // A layout builder hashes like a leaf: its box comes from a closure, and a closure cannot
-    // be hashed by what it builds. One with an identity is hashed by that, and by the surface
-    // the closure may read: the same factory, retained from the last frame, under the same
-    // constraints, builds the same thing (milestone 836). One without poisons the entry, as
-    // every one did before: two frames whose trees fingerprint alike could build two
-    // different children.
-    if widget.layout_builder().is_some() {
-        1u8.hash(hasher);
-        effective_style(widget, id, runtime, theme).layout_hash(hasher);
-        match widget.layout_builder_identity() {
-            Some(identity) => {
-                identity.hash(hasher);
-                crate::MediaQuery::of().measure_hash(hasher);
-            }
-            None => *volatile = true,
-        }
-        return;
-    }
-    if widget.overlay().is_some() {
-        2u8.hash(hasher);
-        effective_style(widget, id, runtime, theme).layout_hash(hasher);
-        let anchor = widget.children()[0].as_ref();
-        hash_node(
-            anchor,
-            child_id(id, 0, anchor),
-            runtime,
-            theme,
-            hasher,
-            volatile,
-        );
-        return;
-    }
-    let children = widget.children();
-    3u8.hash(hasher);
-    effective_style(widget, id, runtime, theme).layout_hash(hasher);
-    // A measured leaf: its **content** (text…) affects the geometry without going
-    // through the style — without this fingerprint, two different contents would
-    // be conflated and the cache would keep an old layout.
-    widget.measure_key(theme).hash(hasher);
-    // Filling the parent is resolved during the walk rather than written into the style,
-    // so the style hash alone would conflate a run that fills with one that shrink-wraps.
-    let fills = widget.fill_axes(theme);
-    (fills.horizontal, fills.vertical).hash(hasher);
-    widget.main_axis_floor(theme).map(f32::to_bits).hash(hasher);
-    widget.tile_shape().map(f32::to_bits).hash(hasher);
-    children.len().hash(hasher);
-    for (i, child) in children.iter().enumerate() {
-        hash_node(
-            child.as_ref(),
-            child_id(id, i, child.as_ref()),
-            runtime,
-            theme,
-            hasher,
-            volatile,
-        );
     }
 }
 
@@ -633,6 +943,7 @@ mod tests {
             WidgetId::ROOT,
             &Runtime::default(),
             &crate::theme::Theme::default(),
+            &mut Fingerprints::default(),
         )
         .0
     }
@@ -1008,12 +1319,308 @@ mod tests {
         let mut rt = Runtime::default();
         rt.advance_text_styles(&tree(24.0), 1.0);
         rt.advance_text_styles(&tree(12.0), 0.02);
-        let early = signature_of(&tree(12.0), WidgetId::ROOT, &rt, &theme).0;
+        let early = signature_of(
+            &tree(12.0),
+            WidgetId::ROOT,
+            &rt,
+            &theme,
+            &mut Fingerprints::default(),
+        )
+        .0;
         rt.advance_text_styles(&tree(12.0), 0.04);
-        let later = signature_of(&tree(12.0), WidgetId::ROOT, &rt, &theme).0;
+        let later = signature_of(
+            &tree(12.0),
+            WidgetId::ROOT,
+            &rt,
+            &theme,
+            &mut Fingerprints::default(),
+        )
+        .0;
         assert_ne!(
             early, later,
             "the same tree at two points of one movement must not share a fingerprint"
+        );
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Milestone 857: the fingerprints of kept components
+    // ---------------------------------------------------------------------------------
+
+    /// One frame of the shell's, less the drawing: the components that asked are built.
+    fn build_frame(rt: &Runtime, root: &dyn Widget, theme: &crate::theme::Theme) {
+        rt.states.begin_build();
+        crate::build_deferred(root, theme, rt);
+        rt.states.end_frame();
+    }
+
+    /// A row as a component: a paragraph long enough to wrap, and a square.
+    fn row_component(i: usize) -> Box<dyn Widget> {
+        Box::new(crate::component(move |_cx| {
+            Box::new(
+                Flex::row()
+                    .child(crate::Text::new(format!(
+                        "Row {i}, with words enough to wrap when the room is narrow"
+                    )))
+                    .child(Container::new().width(24.0).height(24.0)),
+            ) as Box<dyn Widget>
+        }))
+    }
+
+    fn page_of(rows: usize) -> Flex {
+        let mut column = Flex::column();
+        for i in 0..rows {
+            column = column.child(row_component(i));
+        }
+        column
+    }
+
+    /// Lays `root` out with the kept cache and with a cache that keeps nothing, and checks they
+    /// agree: a kept fingerprint that should have changed gives the old rectangles.
+    fn alike(
+        cache: &mut LayoutCache,
+        root: &dyn Widget,
+        rt: &Runtime,
+        theme: &crate::theme::Theme,
+        c: Constraints,
+    ) -> Vec<Rect> {
+        let kept = cache.rects(WidgetId::ROOT, root, rt, theme, c);
+        let fresh = LayoutCache::default().rects(WidgetId::ROOT, root, rt, theme, c);
+        assert_eq!(kept, fresh, "the layout computed from scratch");
+        kept.0
+    }
+
+    /// The kept fingerprints taken and taken again since the cache's last frame.
+    fn prints(cache: &mut LayoutCache) -> (u32, u32) {
+        cache.end_frame();
+        cache.last_frame_prints()
+    }
+
+    /// **A frame in which nothing changed takes every row's fingerprint as kept**, and the root
+    /// is laid out from its entry: the walk does not go into the rows.
+    #[test]
+    fn kept_components_are_not_fingerprinted_again() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 4000.0));
+        let page = page_of(30);
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        alike(&mut cache, &page, &rt, &theme, c);
+        assert_eq!(
+            prints(&mut cache),
+            (0, 30),
+            "the first frame takes them all"
+        );
+        build_frame(&rt, &page, &theme);
+        alike(&mut cache, &page, &rt, &theme, c);
+        assert_eq!(
+            prints(&mut cache),
+            (30, 0),
+            "the second takes them all as kept"
+        );
+    }
+
+    /// **A new theme** reaches kept rows: their text is measured at its size.
+    #[test]
+    fn a_new_theme_reaches_kept_fingerprints() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let mut large = theme.clone();
+        large.widgets.text.style = large
+            .widgets
+            .text
+            .style
+            .merge(frus_core::TextStyle::NONE.size(30.0));
+        let c = Constraints::definite(Size::new(300.0, 4000.0));
+        let page = page_of(10);
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        let before = alike(&mut cache, &page, &rt, &theme, c);
+        prints(&mut cache);
+        let after = alike(&mut cache, &page, &rt, &large, c);
+        assert_ne!(before, after, "the text grew with the theme");
+        assert_eq!(prints(&mut cache).0, 0, "no row kept under another theme");
+        // And back: an equal theme, as a new value, is the theme it was.
+        alike(&mut cache, &page, &rt, &theme.clone(), c);
+        assert_eq!(prints(&mut cache).1, 10);
+        alike(&mut cache, &page, &rt, &theme.clone(), c);
+        assert_eq!(prints(&mut cache), (10, 0), "equal themes share a token");
+    }
+
+    /// **A new surface, or the reader's font size**, reaches kept rows.
+    #[test]
+    fn a_new_text_scale_reaches_kept_fingerprints() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 4000.0));
+        let page = page_of(10);
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        let surface = crate::MediaQuery::new(Size::new(300.0, 600.0));
+        let before = surface.scope(|| alike(&mut cache, &page, &rt, &theme, c));
+        prints(&mut cache);
+        let mut larger = surface;
+        larger.text_scaler = 2.0;
+        let after = larger.scope(|| alike(&mut cache, &page, &rt, &theme, c));
+        assert_ne!(before, after, "the text grew with the reader's setting");
+        assert_eq!(prints(&mut cache).0, 0);
+        let wider = crate::MediaQuery::new(Size::new(500.0, 600.0));
+        wider.scope(|| alike(&mut cache, &page, &rt, &theme, c));
+        assert_eq!(prints(&mut cache).0, 0, "nor under another surface");
+    }
+
+    /// **Constraints from above**: kept fingerprints, new constraints, the rows wrap anew.
+    #[test]
+    fn new_constraints_lay_kept_rows_out_anew() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let page = page_of(10);
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        let wide = Constraints::definite(Size::new(400.0, 4000.0));
+        let narrow = Constraints::definite(Size::new(120.0, 4000.0));
+        let before = alike(&mut cache, &page, &rt, &theme, wide);
+        prints(&mut cache);
+        let after = alike(&mut cache, &page, &rt, &theme, narrow);
+        assert_eq!(prints(&mut cache), (10, 0), "the fingerprints stand");
+        assert_ne!(before, after, "and the rows wrap anew");
+    }
+
+    thread_local! {
+        static TALL: std::cell::RefCell<Option<crate::UseState<f32>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// **A sibling's size**: one component grows by its own state, the rows after it are kept
+    /// and moved, and the layout is the one from scratch.
+    #[test]
+    fn a_sibling_growing_moves_kept_rows() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 4000.0));
+        let grower = crate::component(|cx| {
+            let tall = cx.use_state(|| 20.0f32);
+            TALL.with(|t| *t.borrow_mut() = Some(tall.clone()));
+            Box::new(Container::new().width(50.0).height(tall.get())) as Box<dyn Widget>
+        });
+        let mut page = Flex::column().child(grower);
+        for i in 0..10 {
+            page = page.child(row_component(i));
+        }
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        let before = alike(&mut cache, &page, &rt, &theme, c);
+        prints(&mut cache);
+        TALL.with(|t| t.borrow().as_ref().unwrap().set(65.0));
+        build_frame(&rt, &page, &theme);
+        let after = alike(&mut cache, &page, &rt, &theme, c);
+        let (kept, taken) = prints(&mut cache);
+        assert_eq!(
+            (kept, taken),
+            (10, 1),
+            "the rows kept, the grower taken again"
+        );
+        assert_eq!(after[1].height, 65.0);
+        assert_eq!(after.last().unwrap().y, before.last().unwrap().y + 45.0);
+    }
+
+    /// **What a measured leaf's key reads**, changed from above without a build: a text style in
+    /// flight around kept rows. The rows' fingerprints follow it frame by frame.
+    #[test]
+    fn a_text_style_in_flight_reaches_kept_rows() {
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 4000.0));
+        let styled = |size: f32| {
+            crate::AnimatedDefaultTextStyle::new(
+                0.10,
+                frus_core::Curve::Linear,
+                frus_core::TextStyle::NONE.size(size),
+                page_of(6),
+            )
+        };
+        let mut rt = Runtime::default();
+        // The style is mounted at 12, then the tree that is kept asks for 28.
+        rt.advance_text_styles(&styled(12.0), 1.0);
+        let tree = styled(28.0);
+        build_frame(&rt, &tree, &theme);
+        let mut cache = LayoutCache::default();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            rt.advance_text_styles(&tree, 0.02);
+            build_frame(&rt, &tree, &theme);
+            seen.push(alike(&mut cache, &tree, &rt, &theme, c));
+        }
+        for pair in seen.windows(2) {
+            assert_ne!(
+                pair[0], pair[1],
+                "every step of the movement is a new layout"
+            );
+        }
+    }
+
+    /// **A layout builder's constraints**: a kept component holding one is laid out anew under
+    /// new constraints, and its closure's answer follows them.
+    #[test]
+    fn a_layout_builder_in_a_kept_component_follows_its_constraints() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let half = crate::component(|_cx| {
+            Box::new(
+                Flex::column().child(crate::LayoutBuilder::new(|size: Size| {
+                    Container::new().width(size.width / 2.0).height(30.0)
+                })),
+            ) as Box<dyn Widget>
+        });
+        let page = Flex::column().child(half).child(row_component(0));
+        build_frame(&rt, &page, &theme);
+        let mut cache = LayoutCache::default();
+        let wide = alike(
+            &mut cache,
+            &page,
+            &rt,
+            &theme,
+            Constraints::definite(Size::new(400.0, 600.0)),
+        );
+        prints(&mut cache);
+        build_frame(&rt, &page, &theme);
+        let narrow = alike(
+            &mut cache,
+            &page,
+            &rt,
+            &theme,
+            Constraints::definite(Size::new(200.0, 600.0)),
+        );
+        assert_eq!(prints(&mut cache), (2, 0), "both kept");
+        let widest = |rects: &[Rect]| rects.iter().map(|r| r.width).fold(0.0, f32::max);
+        assert!(wide.iter().any(|r| r.width == 200.0), "{wide:?}");
+        assert!(narrow.iter().any(|r| r.width == 100.0), "{narrow:?}");
+        assert!(widest(&narrow) <= 200.0);
+    }
+
+    /// **A subtree whose layout reads the runtime** — a size in flight — is fingerprinted every
+    /// frame, while the components beside it are kept.
+    #[test]
+    fn a_size_in_flight_is_never_kept() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 600.0));
+        let moving = crate::component(|_cx| {
+            Box::new(Container::new().animated_size(40.0, 40.0, 0.2, frus_core::Curve::Linear))
+                as Box<dyn Widget>
+        });
+        let page = Flex::column().child(moving).child(row_component(0));
+        for _ in 0..3 {
+            build_frame(&rt, &page, &theme);
+            alike(&mut LayoutCache::default(), &page, &rt, &theme, c);
+        }
+        let mut cache = LayoutCache::default();
+        alike(&mut cache, &page, &rt, &theme, c);
+        prints(&mut cache);
+        alike(&mut cache, &page, &rt, &theme, c);
+        assert_eq!(
+            prints(&mut cache),
+            (1, 1),
+            "the row kept, the moving box taken again"
         );
     }
 }

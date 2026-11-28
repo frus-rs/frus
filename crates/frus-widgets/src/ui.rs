@@ -2338,6 +2338,21 @@ pub(crate) fn child_id<Msg>(parent: WidgetId, index: usize, child: &dyn Widget<M
 /// `Container::animated_size`). This is the only place where an animated size enters layout —
 /// used **identically** by [`build_layout`] and by the cache fingerprint (`hash_node`), which
 /// is what keeps them consistent (the cache stays invalid for as long as the size moves).
+/// Whether the layout fingerprint of `widget` reads the runtime besides the widget's own
+/// configuration (milestone 857): everything [`effective_style`] and `scoped_theme` take from
+/// the runtime, and a size following its child. A component whose subtree holds one has its
+/// fingerprint taken again every frame. Every runtime read those two make, or the fingerprint
+/// walk makes, belongs in here.
+pub(crate) fn layout_reads_runtime<Msg>(widget: &dyn Widget<Msg>) -> bool {
+    widget.anim_size().is_some()
+        || widget.anim_padding().is_some()
+        || widget.anim_fractions().is_some()
+        || widget.sheet().is_some()
+        || widget.dismissible().is_some()
+        || widget.animated_size().is_some()
+        || widget.anim_text_style().is_some()
+}
+
 pub(crate) fn effective_style<Msg>(
     widget: &dyn Widget<Msg>,
     id: WidgetId,

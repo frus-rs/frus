@@ -113,8 +113,8 @@ fn one_row_cost(rows: usize) {
     println!(
         "one row of {rows} changes: build {build:.3} ms; build_ui {frame:.3} ms = layout \
          {layout:.3} ms (of which fingerprints {fingerprints:.3} ms) + paint and register \
-         {walk:.3} ms (medians of {TICKS}); last frame: {reused} subtrees given back, \
-         {painted} painted"
+         {walk:.3} ms (of which surveys {surveys:.3} ms) (medians of {TICKS}); last frame: \
+         {reused} subtrees given back, {painted} painted"
     );
     assert!(shows(&driver, &format!("Conversation {changed} ({TICKS})")));
 }
