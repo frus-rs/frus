@@ -1,0 +1,183 @@
+# Milestone 859 — `frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild
+
+What milestone 854 left undone (L-043, L-053): `frus mcp` offered tools only, said nothing while
+a long call waited, and a cancelled `hot_reload` stopped waiting but not the rebuild it had
+asked for; the process-tree kill of 854 was tested on Linux only; and on the overlay side no test
+opened the bar over a text selection with a reader of a scoped model in it, and the cost of
+preparing open overlays every frame was unmeasured.
+
+## 1. Resources, prompts and progress
+
+The server announces the versions it did (2025-11-25 first, down to 2024-11-05); everything
+added here is in each of them (the `title` fields and the progress `message` are 2025 additions
+that older clients ignore). `initialize` now announces `resources` (`subscribe: false`,
+`listChanged: false`) and `prompts` (`listChanged: false`) beside `tools`.
+
+### Resources
+
+Chosen for what an agent cannot get as easily by itself:
+
+| URI | What | Why |
+| --- | --- | --- |
+| `frus://app/widget-tree` | the running app's widgets, as `get_widget_tree` writes them | a client can attach it to the conversation without a tool call |
+| `frus://app/logs` | the last 200 lines of the run's log | same |
+| `frus://app/screenshot` | a PNG blob, 1024 px at most | same |
+| `frus://project` | package, version, platforms it is made for, the frus version locked in `Cargo.lock`, build directory, the `Cargo.toml` | the facts `frus` resolves (lock file of the workspace, target directory), in one read |
+| `frus://guide/<name>` | each of the 31 guides of `docs/guide/` (`README` is the index), and a template `frus://guide/{name}` | the documentation of the frus the agent works with, offline, at the installed version |
+
+The app resources go through the same code as the tools (`call_tool`), so they attach to a run
+the same way, and with no app their read is a JSON-RPC error (-32603) whose message says to
+`launch_app`. An unknown URI is -32002, as the specification asks. A resource read may wait on
+the application, so `resources/read` is served on a thread of its own like a tool's call, and
+can be cancelled the same way.
+
+**The guides are shipped inside the program.** A published crate holds only its own directory,
+so `include_str!("../../docs/guide/..")` would compile in the repository and fail in
+`cargo package` (CI packages `frus-cli`). They are copied into `crates/frus-cli/guides/` and
+listed in `guides.rs`; a test (`the_copies_are_the_guides_of_the_repository`) fails, saying
+what to copy, when a guide changes without its copy or a guide is added. 330 KB of text in a
+program of several megabytes. Rejected: reading them from the frus sources the project depends
+on (a registry crate does not ship `docs/`), or fetching them (`frus` has no HTTP client and an
+agent can fetch a URL itself).
+
+Not a resource: the router's routes. The DevTools protocol does not expose the route table, and
+reading it from the sources would be guessing; the `add_screen` prompt tells the agent where to
+look instead.
+
+### Prompts
+
+| Prompt | Arguments | What it walks the agent through |
+| --- | --- | --- |
+| `diagnose_layout_overflow` | `screen` (optional) | the log's overflow warning and the striped edge (their exact words), the tree and `get_widget` to find the child that runs past, the layout guide, the usual fixes, check with a larger text size |
+| `add_screen` | `name`, `path` (optional; `Order details` makes `/order-details`) | the navigation guide, the app's own layout, a `GoRoute` in its `GoRouter`, a way in, hot reload or restart, check, a test |
+| `fix_build_errors` | | located errors from `get_logs`, first error first, the guides rather than guessed names, `hot_reload` until it builds |
+| `check_ui_change` | `change` | reach the place by what is on screen, check words, sizes, a screenshot, then dark mode and text scale |
+
+`prompts/get` answers one user message; an unknown prompt or a missing required argument is
+-32602.
+
+### Progress
+
+When a request carries `_meta.progressToken` (a string or a number), its thread sends
+`notifications/progress` with that token, a `progress` that grows by one each time, and a
+`message`, never after the request is cancelled and always before its answer:
+
+- `launch_app`: "Building and starting <id>", then the newest line of the run (cargo's
+  `Compiling …`, frus's own messages), at most twice a second, each line once;
+- `hot_reload`, `hot_restart`, `app_status` with `wait_seconds`: the same while they wait;
+- `run_tests`, `analyze`: "Running frus test", then the newest line `frus test` or
+  `frus analyze` wrote (their output is now read line by line instead of to its end).
+
+No total is given: a build does not know how many lines it will write.
+
+## 2. A cancelled `hot_reload` abandons its rebuild
+
+`hot_reload` and `hot_restart` send `frus run` the machine command `app.restart`; without hot
+reload (`--no-hot`, a release, the web, Android without the engine) its loop then rebuilds while
+the application keeps running, and reads no other key until the build is over. So nothing sent
+on standard input could reach it while it built: the cancellation had to be acted on where the
+commands are read.
+
+- **`app.abandon`**, a new machine command, is handled on the thread that reads the commands,
+  at once: it abandons the rebuild a restart asked for, under way or about to begin, and
+  answers whether there was one (`cargo::abandon`).
+- **The rebuild is scoped** (`cargo::rebuilding`): the desktop's, the web's and Android's
+  restart branches run their build inside it. Every build it waits for through
+  `wait_or_cancel` (cargo, cargo-apk, the tools `cargo::run` starts) is stopped when it is
+  abandoned, and it returns `ABANDONED`; the branch says "Reload abandoned: the build was
+  stopped and the running application is left as it was" instead of a failure, and the
+  application is not touched.
+- **A cancellation that arrives before the rebuild begins** (the command was read, the loop
+  has not taken the key yet) is kept: `app.restart` marks a restart as pending, and a rebuild
+  that begins with the abandon already asked for returns at once. One that arrives when no
+  restart is pending changes nothing, so it cannot abandon a later rebuild.
+- `frus mcp` sends `app.abandon` when a `hot_reload` or `hot_restart` of a launched run is
+  cancelled. With hot reload there is nothing to abandon: a save is patched in by itself, and
+  `r` is not a rebuild; a `hot_restart` there restarts the engine, whose build is the new run.
+
+**Building on Linux.** `cargo::stop_tree` interrupts cargo with `SIGINT` outside Windows and
+waits up to five seconds before killing it; the stdio test below checks that the build script a
+cancelled rebuild ran is gone within 30 seconds on Windows and under WSL.
+
+### How it was tested
+
+`a_cancelled_hot_reload_abandons_the_rebuild_and_keeps_the_app` (`tests/mcp_stdio.rs`): a plain
+program launched as a release with `--no-hot` (a release has no DevTools to wait for), whose
+build script sleeps five minutes once a file `slow` exists. The launch is asked for its progress
+and must report "Building and starting" and at least one line more. Then `slow` is written,
+`hot_reload` called, and once the build script has written its process id, the reload is
+cancelled: the build script must be gone within 30 seconds, the reload never answered,
+`app_status` must still say the app runs, and `get_logs` must hold "Reload abandoned".
+
+Before the change (the server and `frus run` of master, the same test), RESULT_BEFORE.
+
+`run_tests_reports_its_progress`: `run_tests` with a token on a throwaway crate whose test
+sleeps two seconds: the first notification is "Running frus test", there are more, their
+`progress` grows, and a later call without a token sends none.
+`resources_and_prompts_are_served`: the list, the template, a guide read as markdown, the
+project, -32002 for an unknown resource, the "launch_app" hint with no app, the prompts listed,
+`add_screen` with its path made from the name, and -32602 for a missing argument. A unit test
+reads back every guide listed and every prompt.
+
+## 3. The process tree on macOS
+
+`kill_tree` (milestone 854) moved to `process.rs`, unchanged in what it runs. Read against the
+BSD sources macOS ships (`shell_cmds/kill/kill.c`, `adv_cmds/pkill/pkill.c`):
+
+- `kill -s NAME`: the BSD `kill` takes `-s` and a signal name (`signame_to_signum`, with or
+  without `SIG`), then **skips one `--`** (`if (argc > 0 && strncmp(*argv, "--", 2) == 0)`),
+  then reads every argument with `strtol`, so `-1234` is the process group 1234. The same
+  command line as procps-ng's, which needs the `--` (milestone 843).
+- `pgrep -P PID`: `-P` sets a criterion of its own, so no pattern is needed (`if (!criteria)
+  usage()`); matches are written one a line (`delim = "\n"`). macOS's leaves out `pgrep` and
+  its ancestors (unless `-a`), which are never in a tree this program started.
+- `SIGSTOP` and `SIGKILL` are sent by name, so their numbers (17 and 9 on macOS, 19 and 9 on
+  Linux) do not matter; a stopped process takes `SIGKILL`.
+
+So nothing in it changes for macOS. What was missing was a test that runs there:
+`a_tree_is_ended_whole_with_a_group_leader_inside` (`process.rs`, Unix only, so CI runs it on
+Linux and macOS) starts a shell, its child, and a grandchild made the leader of its own process
+group (`perl -e 'setpgrp(0, 0); exec …'`, as the hot-reload engine leads one), checks the
+groups, kills the tree, and checks that none of the three is left (a zombie counts as gone).
+
+The stdio tests were run on Windows and under WSL (Linux): WSL_RESULT.
+
+## 4. Overlays: the selection bar, and what preparing them costs
+
+### The selection bar
+
+`the_selection_bar_sees_the_page` (`frus-shell/src/overlay_scope_tests.rs`): a hold on the words
+of a selection area selects one and opens the bar; the bar holds a reader of the cart in scope
+and a button that adds to it. The reader shows the page's cart (0), not the application's (100);
+a change to the cart from outside builds it again, once; the button changes the page's cart,
+which the page shows. The public `SelectionArea::selection_toolbar` takes a list of items
+(words and messages, no widget), so the bar with a component in it is what an application gets
+by implementing `Widget::area_toolbar` itself, which the test does.
+
+### The cost
+
+`frus-widgets/src/ui/overlay_cost_tests.rs` times `build_deferred_at` in `process_overlays`
+(a timer compiled in tests only) against the whole frame (the build walk, then `build_ui`), with
+a dialog open whose panel holds N rows, each a component reading the model in scope, a text and
+a button; 200 frames after 20 of warm-up, nothing changing, release build:
+
+COST_TABLE
+
+DECISION
+
+## Checks
+
+CHECKS
+
+## Not done
+
+- **No resource subscriptions** (`resources/subscribe`, `notifications/resources/updated`):
+  the app's resources are read when asked. An agent polls with `get_logs since` already.
+- **No routes resource**: the DevTools protocol does not give the router's table.
+- **A `hot_restart` with hot reload on is not abandoned**: it restarts the engine, and the old
+  application is gone before the new build begins, so there is nothing to keep.
+- **Several devices**: `frus run -d all` passes `app.restart` to each run but not `app.abandon`.
+  `frus mcp` launches each device as a run of its own, so it does not go through it.
+- **Android's reload** sends the application to the background before installing (to save its
+  states); an abandoned reload leaves it there.
+- **macOS**: the tree test and the stdio tests run on CI's macOS; no Mac was used here.
