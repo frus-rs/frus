@@ -399,13 +399,19 @@ public final class FrusAccessibility extends View {
             }
             // A list says how many items it holds and an item its place (milestone 848):
             // "in list, 12 items", "3 of 12".
-            if (t.collections.length >= 2 * i + 2) {
-                int rows = t.collections[2 * i];
-                if (rows >= 0) {
-                    info.setCollectionInfo(
-                            AccessibilityNodeInfo.CollectionInfo.obtain(rows, 1, false));
+            // A tree is hierarchical and says how many of its items can be selected
+            // (milestone 858): the kind's low bits are the selection mode, 4 marks a tree. A
+            // tree's rows are -1: a virtualised tree has not built most of them.
+            if (t.collections.length >= 3 * i + 3) {
+                int rows = t.collections[3 * i];
+                int kind = t.collections[3 * i + 2];
+                if (rows >= 0 || kind >= 0) {
+                    boolean hierarchical = kind >= 0 && (kind & 4) != 0;
+                    int mode = kind >= 0 ? (kind & 3) : 0;
+                    info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(
+                            rows, 1, hierarchical, mode));
                 }
-                int item = t.collections[2 * i + 1];
+                int item = t.collections[3 * i + 1];
                 if (item >= 0) {
                     info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(
                             item, 1, 0, 1, false));

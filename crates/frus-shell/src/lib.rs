@@ -256,6 +256,9 @@ mod window_system;
 /// The file tree through the shell (milestone 855).
 #[cfg(all(test, desktop))]
 mod file_tree_tests;
+/// The keyboard in a virtualised list through the shell (milestone 858).
+#[cfg(all(test, desktop))]
+mod list_keys_tests;
 /// Shortcuts written with the primary modifier, and the editing defaults overridden, through
 /// the shell (milestone 852).
 #[cfg(all(test, desktop))]

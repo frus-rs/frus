@@ -132,8 +132,9 @@ pub(crate) fn publish(tree: &AndroidTree, events: &[AndroidEvent], announce: Opt
         let ranges = env.new_float_array(3 * n)?;
         let scrolls = env.new_int_array(4 * n)?;
         let embeds = env.new_int_array(n)?;
-        // A list's item count and an item's place, two numbers a row (milestone 848).
-        let collections = env.new_int_array(2 * n)?;
+        // A list's item count, an item's place (milestone 848) and the collection's kind
+        // (milestone 858), three numbers a row.
+        let collections = env.new_int_array(3 * n)?;
         let classes = env.new_object_array(n, "java/lang/String", JObject::null())?;
         let texts = env.new_object_array(n, "java/lang/String", JObject::null())?;
         let descriptions = env.new_object_array(n, "java/lang/String", JObject::null())?;
@@ -149,7 +150,7 @@ pub(crate) fn publish(tree: &AndroidTree, events: &[AndroidEvent], announce: Opt
         let mut range_buf = Vec::with_capacity(3 * count);
         let mut scroll_buf = Vec::with_capacity(4 * count);
         let mut embed_buf = Vec::with_capacity(count);
-        let mut collection_buf = Vec::with_capacity(2 * count);
+        let mut collection_buf = Vec::with_capacity(3 * count);
         for (i, node) in tree.nodes.iter().enumerate() {
             id_buf.push(node.id);
             parent_buf.push(node.parent);
