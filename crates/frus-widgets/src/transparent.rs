@@ -1032,6 +1032,18 @@ macro_rules! forward_gesture_hooks {
             self.inner.on_long_press_at(at)
         }
 
+        fn on_long_press_point(
+            &self,
+        ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+            self.inner.on_long_press_point()
+        }
+
+        fn on_secondary_tap_point(
+            &self,
+        ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+            self.inner.on_secondary_tap_point()
+        }
+
         fn pan_axis(&self) -> Option<$crate::PanAxis> {
             self.inner.pan_axis()
         }

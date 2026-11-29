@@ -143,6 +143,15 @@ impl History {
         true
     }
 
+    /// **The application kept its place** after the browser went back: it closed the overlay
+    /// on top — a menu, a dialog — as the system's Back does, instead of leaving the page
+    /// (milestone 860). The next [`reflect`](Self::reflect) puts the page's entry back after
+    /// the one the browser went to, so the browser's Back closed the overlay and the next one
+    /// leaves the page.
+    pub(crate) fn kept(&mut self) {
+        self.handed = false;
+    }
+
     /// The application says it is at `location`. What, if anything, the browser is to be made
     /// to do about it.
     ///
@@ -545,6 +554,23 @@ mod tests {
             "not `/users/42`, `/`, with the application's page twice"
         );
         assert_eq!(tab.browser.at, 0);
+    }
+
+    /// **The browser's Back closes an open overlay and keeps the page** (milestone 860), as
+    /// the system's Back does: the page's entry is made again, and the next Back leaves it.
+    #[test]
+    fn the_browsers_back_over_an_open_overlay_keeps_the_page() {
+        let mut tab = Tab::open(Some("/users/42"));
+        // A menu is open: the shell closes it instead of handing the location over.
+        let (location, state) = tab.browser.back();
+        assert!(tab.history.popped(location, state));
+        tab.history.kept();
+        tab.sync();
+        assert_eq!(tab.app.0, ["/", "/users/42"], "the page stayed");
+        assert_eq!(tab.browser.locations(), ["/", "/users/42"]);
+        assert_eq!(tab.browser.at, 1, "and its entry is the current one again");
+        tab.press_back();
+        assert_eq!(tab.app.0, ["/"], "the next Back leaves it");
     }
 
     #[test]

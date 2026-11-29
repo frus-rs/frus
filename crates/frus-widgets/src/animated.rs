@@ -51,6 +51,16 @@ macro_rules! forward_to_container {
             fn on_long_press(&self) -> Option<Msg> {
                 Widget::on_long_press(&self.inner)
             }
+            // Where the press landed reaches what wraps it: a context menu opens there
+            // (milestone 860).
+            fn on_long_press_at(&self, at: frus_core::Point) -> Option<Msg> {
+                Widget::on_long_press_at(&self.inner, at)
+            }
+            fn on_long_press_point(
+                &self,
+            ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+                Widget::on_long_press_point(&self.inner)
+            }
             fn repaint_boundary(&self) -> bool {
                 Widget::repaint_boundary(&self.inner)
             }

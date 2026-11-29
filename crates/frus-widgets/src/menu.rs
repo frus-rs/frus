@@ -107,6 +107,14 @@ pub(crate) fn menu_theme(theme: &Theme, kind: PanelKind) -> crate::MenuTheme {
     }
 }
 
+/// **Whether a row of a `kind` panel shows its shortcut's keys** (milestone 860): what the
+/// caller said (`own`), then the panel's theme, then the platform — the desktops show them,
+/// Android and iOS, whose own menus show none, do not. With no theme to ask, they are shown.
+pub(crate) fn shows_shortcuts(own: Option<bool>, theme: Option<&Theme>, kind: PanelKind) -> bool {
+    own.or_else(|| theme.and_then(|t| menu_theme(t, kind).show_shortcuts))
+        .unwrap_or_else(|| theme.is_none_or(|t| t.platform.is_desktop()))
+}
+
 /// **Which theme a panel answers to** once its caller has said nothing.
 ///
 /// Four widgets float a list on a panel, and they do not all read the same theme — nor
@@ -306,6 +314,8 @@ struct Item<Msg> {
     lead_column: bool,
     /// The keys that work this action, shown on the right.
     shortcut: Option<String>,
+    /// Whether the caller said the keys are shown — see [`shows_shortcuts`].
+    show_shortcuts: Option<bool>,
     /// Whether this row opens a submenu: a chevron at the end (milestone 603).
     submenu: bool,
     /// Whether that submenu is open: the row keeps its highlight while the pointer is in
@@ -347,9 +357,16 @@ impl<Msg> Item<Msg> {
         }
     }
 
+    /// The keys shown on the right, if any: none where the platform's menus show none.
+    fn shown_keys(&self, theme: Option<&Theme>) -> Option<&str> {
+        self.shortcut
+            .as_deref()
+            .filter(|_| shows_shortcuts(self.show_shortcuts, theme, self.kind))
+    }
+
     /// The room kept clear on the right for the keys, their gap included.
     fn shortcut_room(&self, theme: Option<&Theme>) -> f32 {
-        let keys = self.shortcut.as_deref().map_or(0.0, |keys| {
+        let keys = self.shown_keys(theme).map_or(0.0, |keys| {
             SHORTCUT_GAP
                 + frus_text::measure_resolved(keys, &label_style(self.text_style, theme, self.kind))
                     .width
@@ -506,7 +523,7 @@ impl<Msg: Clone> Widget<Msg> for Item<Msg> {
         } else {
             0.0
         };
-        if let Some(keys) = &self.shortcut {
+        if let Some(keys) = self.shown_keys(Some(theme)) {
             let measured = frus_text::measure_resolved(keys, &style).width;
             let width = measured + chevron_room;
             // **Muted, never the label's ink.** The keys are a reminder of another way
@@ -521,7 +538,7 @@ impl<Msg: Clone> Widget<Msg> for Item<Msg> {
                     at(bounds.x + bounds.width - pad.right - width, measured),
                     ty,
                 ),
-                keys.clone(),
+                keys.to_string(),
                 &style,
                 tint.fade(o),
             );
@@ -675,6 +692,8 @@ struct RowMeasure {
     lead_column: bool,
     text_style: Option<TextStyle>,
     item_padding: Option<Insets>,
+    /// Whether the caller said the keys are shown — see [`shows_shortcuts`].
+    show_shortcuts: Option<bool>,
 }
 
 impl<Msg> Panel<Msg> {
@@ -752,9 +771,13 @@ impl<Msg> Panel<Msg> {
                 .label
                 .as_deref()
                 .map_or(0.0, |t| frus_text::measure_resolved(t, &style).width);
-            let keys = row.shortcut.as_deref().map_or(0.0, |t| {
-                SHORTCUT_GAP + frus_text::measure_resolved(t, &style).width
-            });
+            let keys = row
+                .shortcut
+                .as_deref()
+                .filter(|_| shows_shortcuts(measure.show_shortcuts, theme, self.kind))
+                .map_or(0.0, |t| {
+                    SHORTCUT_GAP + frus_text::measure_resolved(t, &style).width
+                });
             let chevron = if row.submenu {
                 SHORTCUT_GAP + LEAD
             } else {
@@ -1198,6 +1221,7 @@ impl<Msg: Clone + 'static> PopupMenuButton<Msg> {
                 item_padding: self.item_padding,
                 item_height: self.item_height,
                 divider_height: None,
+                show_shortcuts: None,
                 enabled: self.enabled,
                 kind: PanelKind::Menu,
             },
@@ -1256,6 +1280,8 @@ pub(crate) struct RowLook {
     pub(crate) item_height: Option<f32>,
     /// The caller's height for the rules between groups (milestone 636).
     pub(crate) divider_height: Option<f32>,
+    /// Whether the caller said the rows show their keys (milestone 860).
+    pub(crate) show_shortcuts: Option<bool>,
     pub(crate) enabled: bool,
     /// Whose theme the panel and its rows answer to.
     pub(crate) kind: PanelKind,
@@ -1304,6 +1330,7 @@ pub(crate) fn menu_panel<Msg: Clone + 'static>(
             lead: item.lead,
             lead_column,
             shortcut: item.shortcut.clone(),
+            show_shortcuts: row.show_shortcuts,
             submenu: item.submenu,
             expanded: item.expanded,
             keys: item.keys.clone(),
@@ -1323,6 +1350,7 @@ pub(crate) fn menu_panel<Msg: Clone + 'static>(
             lead_column,
             text_style: row.text_style,
             item_padding: row.item_padding,
+            show_shortcuts: row.show_shortcuts,
         }),
         ..Panel::new(row.kind, row.look, vec![Box::new(list)])
     })
@@ -1818,6 +1846,7 @@ mod tests {
             lead: None,
             lead_column: false,
             shortcut: Some("Ctrl+V".into()),
+            show_shortcuts: None,
             submenu: false,
             expanded: false,
             keys: RowKeys::default(),
@@ -1849,6 +1878,7 @@ mod tests {
             lead: Some(Lead::Check(on)),
             lead_column: true,
             shortcut: None,
+            show_shortcuts: None,
             submenu: false,
             expanded: false,
             keys: RowKeys::default(),

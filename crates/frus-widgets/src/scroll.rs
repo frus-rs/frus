@@ -40,6 +40,87 @@ impl Axis {
     }
 }
 
+/// **The room a scroll area keeps at its ends for the system's bars** (milestone 860).
+///
+/// The application draws edge to edge: under the status bar, under the navigation bar or
+/// the gesture handle. A page's body is *told* about them, not padded for them, so that a
+/// background or a list can run underneath. A scroll area that was given no padding of its
+/// own therefore pads its two ends, inside the viewport, by what the surface says is still
+/// covered along the axis it scrolls ([`MediaQuery::padding`](crate::MediaQuery)), and an
+/// area scrolling down its sides as well (a phone on its side has its bar there): the
+/// content scrolls under the translucent bar, and the last of it can still be scrolled
+/// clear of the bar. What is under it is told the padding was dealt with, so a scroll area
+/// or a [`SafeArea`](crate::SafeArea) inside does not pad for it a second time.
+///
+/// In a scaffold with a bottom bar the body is told nothing is covered below, and nothing
+/// is added. Padding given to the area replaces this, and `safe_area(false)` turns it off.
+pub(crate) struct SafeEnds {
+    /// Whether the ends keep clear of the bars at all.
+    pub(crate) enabled: bool,
+    /// Whether the caller gave a padding, which replaces this one.
+    pub(crate) given: bool,
+    /// What the last walk found covered along the axis, read where the padding is.
+    auto: std::cell::Cell<Insets>,
+}
+
+impl Default for SafeEnds {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            given: false,
+            auto: std::cell::Cell::new(Insets::ZERO),
+        }
+    }
+}
+
+impl SafeEnds {
+    /// The edges an area scrolling along `axis` pads: its two ends, and for a page that
+    /// scrolls down its sides too, which a phone turned on its side covers with the
+    /// navigation bar. A strip scrolling sideways keeps to its ends: it is rarely against
+    /// the top or the bottom of the window.
+    fn edges(axis: Axis) -> crate::Edges {
+        match axis {
+            Axis::Vertical | Axis::Both => crate::Edges::ALL,
+            Axis::Horizontal => crate::Edges::HORIZONTAL,
+        }
+    }
+
+    /// The surface the area's content is laid out under: `inherited`, less what the area
+    /// pads for. Remembers that padding for [`padding`](Self::padding), which the walk asks
+    /// after the surface.
+    pub(crate) fn surface(
+        &self,
+        inherited: crate::MediaQuery,
+        axis: Axis,
+    ) -> Option<crate::MediaQuery> {
+        if !self.enabled || self.given {
+            self.auto.set(Insets::ZERO);
+            return None;
+        }
+        let edges = Self::edges(axis);
+        let covered = edges.select(inherited.padding);
+        let covered = Insets::new(
+            covered.top.max(0.0),
+            covered.right.max(0.0),
+            covered.bottom.max(0.0),
+            covered.left.max(0.0),
+        );
+        self.auto.set(covered);
+        (covered != Insets::ZERO).then(|| inherited.remove_padding(edges))
+    }
+
+    /// The area's padding: the caller's, plus the bars' while it gave none.
+    pub(crate) fn padding(&self, own: Insets) -> Insets {
+        let auto = self.auto.get();
+        Insets::new(
+            own.top + auto.top,
+            own.right + auto.right,
+            own.bottom + auto.bottom,
+            own.left + auto.left,
+        )
+    }
+}
+
 /// A scrollable container.
 pub struct SingleChildScrollView<Msg = crate::callback::Callback> {
     width: Dimension,
@@ -64,6 +145,8 @@ pub struct SingleChildScrollView<Msg = crate::callback::Callback> {
     reverse: bool,
     /// Room around the content, inside the viewport; see [`SingleChildScrollView::padding`].
     padding: Insets,
+    /// The room kept for the system's bars; see [`SingleChildScrollView::safe_area`].
+    safe: SafeEnds,
     /// Told where this area is whenever it moves; see [`SingleChildScrollView::on_scroll`].
     on_scroll: Option<Box<dyn Fn(crate::ScrollPosition) -> Msg>>,
     /// How far it must move before it says so again; see
@@ -97,6 +180,7 @@ impl<Msg> SingleChildScrollView<Msg> {
             thumb_visibility: None,
             reverse: false,
             padding: Insets::ZERO,
+            safe: SafeEnds::default(),
             on_scroll: None,
             grain: 0.0,
             content: Vec::new(),
@@ -216,14 +300,30 @@ impl<Msg> SingleChildScrollView<Msg> {
     /// # let feed = frus_widgets::Container::<()>::new();
     /// SingleChildScrollView::<()>::new().padding_each(0.0, 16.0, 88.0, 16.0).child(feed);
     /// ```
+    ///
+    /// Given, it replaces the room kept for the system's bars ([`safe_area`](Self::safe_area)).
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = Insets::uniform(padding);
+        self.safe.given = true;
         self
     }
 
     /// The same, one side at a time.
     pub fn padding_each(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         self.padding = Insets::new(top, right, bottom, left);
+        self.safe.given = true;
+        self
+    }
+
+    /// **Whether its ends keep clear of the system's bars** (milestone 860); on by default.
+    ///
+    /// The application draws under the status bar and the navigation bar, and a page's body
+    /// is told they are there rather than kept out from under them. An area given no padding
+    /// pads its two ends by what is covered along the axis it scrolls, inside the viewport:
+    /// the content scrolls under the bar, and its end can be scrolled clear of it. Off, the
+    /// end stays under the bar, for one that deals with the bars itself.
+    pub fn safe_area(mut self, keep_clear: bool) -> Self {
+        self.safe.enabled = keep_clear;
         self
     }
 
@@ -374,7 +474,12 @@ impl<Msg: Clone> Widget<Msg> for SingleChildScrollView<Msg> {
     }
 
     fn scroll_padding(&self) -> Insets {
-        self.padding
+        self.safe.padding(self.padding)
+    }
+
+    /// What is under it is told the bars at its ends were dealt with (milestone 860).
+    fn media_override(&self, inherited: crate::MediaQuery) -> Option<crate::MediaQuery> {
+        self.safe.surface(inherited, self.axis)
     }
 
     fn on_scroll(&self, position: crate::ScrollPosition) -> Option<Msg> {
@@ -695,6 +800,68 @@ mod padding_tests {
             36.0,
             "both insets joined the content"
         );
+    }
+
+    /// **The end of an area clears the navigation bar** (milestone 860): under a surface
+    /// whose bottom is covered — the page drawn edge to edge — an area given no padding pads
+    /// its ends by what is covered, so its last line can be scrolled above the bar; one given
+    /// a padding, or told not to, does not; and what is inside is told it was dealt with.
+    #[test]
+    fn the_end_of_an_area_can_be_scrolled_clear_of_the_system_bars() {
+        let phone = crate::MediaQuery::new(Size::new(100.0, 100.0)).with_insets(
+            frus_core::WindowInsets::bars(Insets::new(0.0, 0.0, 48.0, 0.0)),
+        );
+        let region = |scroll: &SingleChildScrollView<()>| {
+            phone.scope(|| {
+                build_ui(
+                    scroll,
+                    Size::new(100.0, 100.0),
+                    &Runtime::default(),
+                    &Theme::default(),
+                )
+                .scroll_regions()[0]
+                    .max_y
+            })
+        };
+        assert_eq!(region(&area(100.0)), 48.0, "the bar's height joins the end");
+        assert_eq!(
+            region(&area(100.0).padding_each(0.0, 0.0, 8.0, 0.0)),
+            8.0,
+            "a padding of its own replaces it"
+        );
+        assert_eq!(region(&area(100.0).safe_area(false)), 0.0, "turned off");
+        // An area inside the first one pads nothing more.
+        let nested = SingleChildScrollView::<()>::new()
+            .width(100.0)
+            .height(100.0)
+            .child(
+                SingleChildScrollView::<()>::new()
+                    .axis(Axis::Horizontal)
+                    .child(
+                        Container::<()>::new()
+                            .width(100.0)
+                            .height(100.0)
+                            .color(MARK),
+                    ),
+            );
+        assert_eq!(region(&nested), 48.0, "once, by the outer area");
+        // Sideways, the bottom is not its end.
+        let across = SingleChildScrollView::<()>::new()
+            .axis(Axis::Horizontal)
+            .width(100.0)
+            .height(100.0)
+            .child(Container::<()>::new().width(100.0).height(50.0).color(MARK));
+        let max_x = phone.scope(|| {
+            build_ui(
+                &across,
+                Size::new(100.0, 100.0),
+                &Runtime::default(),
+                &Theme::default(),
+            )
+            .scroll_regions()[0]
+                .max_x
+        });
+        assert_eq!(max_x, 0.0);
     }
 
     /// A reversed area rests at the end, and the end is one bottom inset up.

@@ -719,11 +719,22 @@ fn hold_candidates<Msg: Clone>(
     );
     // Where the press landed, for a widget that opens something there — a context menu
     // (milestone 809).
+    //
+    // The point is asked of the closure the frame kept (milestone 860) before the tree: a
+    // widget built during layout — inside panels sized from the room, a layout builder, a
+    // list's row — is not in the tree the shell holds, and the menu opened in the window's
+    // corner.
     let long_press = if free {
         ui.long_press_at(at).map(|message| {
-            ui.long_press_target_at(at)
-                .and_then(|id| tree.and_then(|tree| find_widget(tree, id)))
-                .and_then(|widget| widget.on_long_press_at(at))
+            ui.long_press_with_point(at)
+                .or_else(|| {
+                    ui.long_press_target_at(at)
+                        .and_then(|id| {
+                            tree.and_then(|tree| find_widget(tree, id))
+                                .or_else(|| ui.built_widget(id))
+                        })
+                        .and_then(|widget| widget.on_long_press_at(at))
+                })
                 .unwrap_or(message)
         })
     } else {
@@ -8703,7 +8714,20 @@ impl<A: Application> App<A> {
             return;
         }
         for (location, state) in crate::address::take_popped() {
+            let before = self.history.index();
             if self.history.popped(location.clone(), state) {
+                // The browser's Back over an open overlay closes the overlay and keeps the
+                // page, as the system's Back does (milestone 860): its entry is made again.
+                let back = self.history.index() < before;
+                let dismiss = back
+                    .then(|| self.win.ui.as_ref().and_then(|ui| ui.top_dismiss()))
+                    .flatten();
+                if let Some(message) = dismiss {
+                    self.history.kept();
+                    self.dispatch(message);
+                    self.request_redraw();
+                    continue;
+                }
                 let command = self.app.open_location(&location);
                 self.run_command(command);
                 self.win.build_dirty = true;
@@ -12162,9 +12186,18 @@ impl<A: Application> App<A> {
         // the pointer, or — unless a field is there, whose own menu comes first — the nearest
         // one under it that answers, so that a context menu round a coloured surface hears
         // the click the surface stopped (milestone 809).
+        //
+        // The closure the frame kept is asked first (milestone 860): a widget built during
+        // layout is not in the tree the shell holds, and the right-click reached nothing.
         let answers = |id: WidgetId| {
-            frame_widget(&self.win.tree, &self.win.ui, id)
-                .and_then(|widget| widget.on_secondary_tap_at(self.win.cursor))
+            self.win
+                .ui
+                .as_ref()
+                .and_then(|ui| ui.secondary_tap_with_point(id, self.win.cursor))
+                .or_else(|| {
+                    frame_widget(&self.win.tree, &self.win.ui, id)
+                        .and_then(|widget| widget.on_secondary_tap_at(self.win.cursor))
+                })
         };
         let secondary = self.win.ui.as_ref().and_then(|ui| {
             let top = ui.hit(self.win.cursor)?;
@@ -14841,6 +14874,16 @@ pub mod testing {
             self.size = Size::new(width, height);
         }
 
+        /// The system's insets from the next frame on — a phone's status bar and navigation
+        /// bar drawn over the application — as the platform reports them (milestone 860).
+        pub fn set_insets(&mut self, insets: WindowInsets) {
+            if self.shell.win.last_insets != insets {
+                self.shell.win.last_insets = insets;
+                self.shell.win.build_dirty = true;
+                self.shell.app.on_insets(insets);
+            }
+        }
+
         /// As if work a component started came back — or a hot patch landed, which the
         /// window's frame takes the same way: the next frame builds the whole tree.
         pub fn arrive(&mut self) {
@@ -15519,6 +15562,9 @@ pub mod testing {
             // The widgets' own values, as the window's frame steps them: without it a value
             // a drag held would be held for ever here (milestone 638).
             s.win.runtime.advance_values(tree, dt);
+            // The switchers and presences, as the window's frame steps them: without it an
+            // `OpenContainer` closed here stayed open for ever (milestone 860).
+            let switching = s.win.runtime.advance_switchers(tree, dt);
             let at = Instant::now();
             let ui = build_ui(tree, Size::new(width, height), &s.win.runtime, &theme);
             let laid = at.elapsed().as_secs_f32() * 1000.0;
@@ -15570,7 +15616,7 @@ pub mod testing {
             }
             self.ghost = ghost;
             self.costs = (built, laid);
-            self.animating = app_animating || values_moving || scrolling || selecting;
+            self.animating = app_animating || values_moving || scrolling || selecting || switching;
         }
 
         /// Whether the application's own animations — a page transition, a controller a

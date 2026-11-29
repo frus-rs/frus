@@ -95,6 +95,13 @@ run under the system's bars, and is only told about them; wrap the body in `Safe
 content must stay clear. A `SafeArea` consumes the room it pads, so one inside another does not
 pad twice. On the desktop the safe area is empty.
 
+A scroll area keeps clear on its own. A `SingleChildScrollView` or a `ListView` (a `GridView`
+too) given no padding pads its ends, inside the viewport, by what the system covers: the content
+scrolls under the navigation bar, and its last line can still be scrolled above it. A page that
+scrolls down pads its sides as well, for a phone turned on its side with the bar there. What is
+inside is told the room was dealt with, so nothing pads twice. A padding given to the area
+replaces this; `.safe_area(false)` turns it off for an area that deals with the bars itself.
+
 ## The keyboard
 
 When the on-screen keyboard opens, `view_insets.bottom` is its height. A `Scaffold` shortens its

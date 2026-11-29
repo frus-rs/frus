@@ -482,7 +482,14 @@ struct Hit<Msg> {
     /// What a click sends told the modifiers held, when the target says
     /// ([`Widget::on_modified_click`], milestone 855).
     modified: Option<crate::rowkeys::ModifiedClick<Msg>>,
+    /// What a long press (in the long-press registry) or a secondary tap (in the targets)
+    /// at a point sends, kept from the widget (milestone 860): see
+    /// [`Widget::on_long_press_point`].
+    at: Option<PointMessage<Msg>>,
 }
+
+/// What a press at a point sends, kept by the frame (milestone 860).
+type PointMessage<Msg> = std::rc::Rc<dyn Fn(Point) -> Option<Msg>>;
 
 impl<Msg> Hit<Msg> {
     /// `true` when `point` (in screen coordinates) falls inside the target, taking any
@@ -1667,6 +1674,32 @@ impl<Msg: Clone> Ui<Msg> {
             .rev()
             .find(|hit| hit.contains(point))
             .map(|hit| hit.id)
+    }
+
+    /// **What a long press at `point` sends, told the point** (milestone 860): the topmost
+    /// target's [`Widget::on_long_press_point`] closure, kept by this frame, when it has one;
+    /// `None` otherwise (its [`long_press_at`](Self::long_press_at) message needs no point).
+    /// What the shell asks when the hold fires, since a widget built during layout is no
+    /// longer in the tree it holds.
+    pub fn long_press_with_point(&self, point: Point) -> Option<Msg> {
+        self.long_presses
+            .iter()
+            .rev()
+            .find(|hit| hit.contains(point))
+            .and_then(|hit| hit.at.as_ref())
+            .and_then(|at| at(point))
+    }
+
+    /// **What a secondary tap at `point` on target `id` sends, told the point** (milestone
+    /// 860): its [`Widget::on_secondary_tap_point`] closure, kept by this frame, when it has
+    /// one and answers.
+    pub fn secondary_tap_with_point(&self, id: WidgetId, point: Point) -> Option<Msg> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|hit| hit.id == id)
+            .and_then(|hit| hit.at.as_ref())
+            .and_then(|at| at(point))
     }
 
     /// **Long-press** message of the topmost target containing `point`.
@@ -4803,6 +4836,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 msg: None,
                 xform: None,
                 modified: None,
+                at: None,
             });
         }
         if barrier.paint {
@@ -5910,6 +5944,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: None,
                     xform: None,
                     modified: None,
+                    at: None,
                 });
             }
             // A target for a press: something that answers a tap, or a double or a secondary
@@ -5925,6 +5960,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: tap,
                     xform: None,
                     modified: widget.on_modified_click(),
+                    at: widget.on_secondary_tap_point(),
                 });
             }
             // A detector that takes a drag (milestone 582).
@@ -5953,6 +5989,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: Some(msg),
                     xform: None,
                     modified: None,
+                    at: widget.on_long_press_point(),
                 });
             }
             if let Some(action) = widget.edit_action() {
@@ -8557,11 +8594,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     align,
                     self.rtl(),
                 ),
-                // At the point, flipped where there is no room (milestone 809).
+                // At the point, flipped where there is no room (milestone 809), inside the
+                // window less what the system draws over it: the status bar, the navigation
+                // bar, a cutout, the keyboard (milestone 860).
                 Placement::Pointer => crate::contextmenu::place_at_point(
                     Point::new(anchor.x, anchor.y),
                     Size::new(size.width, size.height),
-                    window,
+                    crate::contextmenu::safe_window(window, crate::MediaQuery::of().safe()),
                     self.rtl(),
                 ),
             };
@@ -8579,7 +8618,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     | Placement::Card(..)
                     | Placement::Pointer
             );
+            // A point (a menu at the pointer) is on screen on the window's edge too: a menu
+            // opened in its corner was taken for one whose anchor had left, and was given
+            // neither its press outside nor Back nor Escape (milestone 860).
+            let point_on_screen = placement == Placement::Pointer
+                && (0.0..=self.available.width).contains(&anchor.x)
+                && (0.0..=self.available.height).contains(&anchor.y);
             let anchor_on_screen = !anchored
+                || point_on_screen
                 || (anchor.x < self.available.width
                     && anchor.x + anchor.width > 0.0
                     && anchor.y < self.available.height
@@ -8674,6 +8720,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: Some(msg),
                     xform: None,
                     modified: None,
+                    at: None,
                 });
             }
 

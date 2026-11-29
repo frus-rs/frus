@@ -262,6 +262,8 @@ pub struct ListView<Msg = crate::callback::Callback> {
     reverse: bool,
     /// Room around the items, inside the viewport; see [`ListView::padding`].
     padding: Insets,
+    /// The room kept for the system's bars; see [`ListView::safe_area`].
+    safe: crate::scroll::SafeEnds,
     /// Told where this list is whenever it moves; see [`ListView::on_scroll`].
     on_scroll: Option<Box<dyn Fn(crate::ScrollPosition) -> Msg>>,
     /// How far it must move before it says so again; see [`ListView::notify_every`].
@@ -325,6 +327,7 @@ impl<Msg> ListView<Msg> {
             primary: None,
             reverse: false,
             padding: Insets::ZERO,
+            safe: crate::scroll::SafeEnds::default(),
             on_scroll: None,
             grain: 0.0,
             build: Box::new(move |index| {
@@ -497,14 +500,30 @@ impl<Msg> ListView<Msg> {
     /// # use frus_widgets::{Container, ListView};
     /// ListView::<()>::new(200, 56.0, |_| Container::<()>::new()).padding(16.0);
     /// ```
+    ///
+    /// Given, it replaces the room kept for the system's bars ([`safe_area`](Self::safe_area)).
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = Insets::uniform(padding);
+        self.safe.given = true;
         self
     }
 
     /// The same, one side at a time.
     pub fn padding_each(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         self.padding = Insets::new(top, right, bottom, left);
+        self.safe.given = true;
+        self
+    }
+
+    /// **Whether its ends keep clear of the system's bars** (milestone 860); on by default.
+    ///
+    /// The application draws under the status bar and the navigation bar, and a page's body
+    /// is told they are there rather than kept out from under them. A list given no padding
+    /// pads its two ends by what is covered along the axis it scrolls, inside the viewport:
+    /// the content scrolls under the bar, and its end can be scrolled clear of it. Off, the
+    /// end stays under the bar, for one that deals with the bars itself.
+    pub fn safe_area(mut self, keep_clear: bool) -> Self {
+        self.safe.enabled = keep_clear;
         self
     }
 
@@ -802,7 +821,12 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
     }
 
     fn scroll_padding(&self) -> Insets {
-        self.padding
+        self.safe.padding(self.padding)
+    }
+
+    /// What is under it is told the bars at its ends were dealt with (milestone 860).
+    fn media_override(&self, inherited: crate::MediaQuery) -> Option<crate::MediaQuery> {
+        self.safe.surface(inherited, self.axis)
     }
 
     fn on_scroll(&self, position: crate::ScrollPosition) -> Option<Msg> {

@@ -2135,6 +2135,17 @@ pub trait Widget<Msg = crate::callback::Callback> {
         self.on_long_press()
     }
 
+    /// **What a long press at a point sends, as a closure the frame keeps** (milestone 860):
+    /// the shell asks it when the hold fires, after the frame that built the widget has let
+    /// it go — a widget built during layout (inside a layout builder, a list's row) is not
+    /// in the tree the shell holds, and [`on_long_press_at`](Self::on_long_press_at) cannot
+    /// be asked of it then. A widget that opens something at the point (a context menu)
+    /// answers both. `None`, the default, leaves the point to `on_long_press_at`.
+    #[allow(clippy::type_complexity)]
+    fn on_long_press_point(&self) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        None
+    }
+
     /// Message emitted by a **double tap**: two taps on this widget in quick succession
     /// (within 300 ms and 100 px of each other, the reference's numbers). While one is
     /// possible, a first tap's [`on_click`](Self::on_click) waits out those 300 ms, so that
@@ -2154,6 +2165,15 @@ pub trait Widget<Msg = crate::callback::Callback> {
     /// [`on_secondary_tap`](Self::on_secondary_tap) answers; by default, that answer.
     fn on_secondary_tap_at(&self, _at: frus_core::Point) -> Option<Msg> {
         self.on_secondary_tap()
+    }
+
+    /// What a secondary tap at a point sends, as a closure the frame keeps (milestone 860);
+    /// see [`on_long_press_point`](Self::on_long_press_point).
+    #[allow(clippy::type_complexity)]
+    fn on_secondary_tap_point(
+        &self,
+    ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        None
     }
 
     /// Whether this widget **hears the pointer's raw events** (milestone 586): a press inside
@@ -2926,6 +2946,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     fn on_long_press_at(&self, at: frus_core::Point) -> Option<Msg> {
         (**self).on_long_press_at(at)
     }
+    fn on_long_press_point(&self) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        (**self).on_long_press_point()
+    }
     fn on_double_tap(&self) -> Option<Msg> {
         (**self).on_double_tap()
     }
@@ -2934,6 +2957,11 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn on_secondary_tap_at(&self, at: frus_core::Point) -> Option<Msg> {
         (**self).on_secondary_tap_at(at)
+    }
+    fn on_secondary_tap_point(
+        &self,
+    ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        (**self).on_secondary_tap_point()
     }
     fn pan_axis(&self) -> Option<crate::PanAxis> {
         (**self).pan_axis()

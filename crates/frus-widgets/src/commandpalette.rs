@@ -270,6 +270,10 @@ pub struct CommandPaletteTheme {
     pub shortcut_color: Option<Color>,
     /// The scrim over the page. Unset, the scheme's scrim at half strength.
     pub scrim: Option<Color>,
+    /// **Whether a result shows its keys** on its right (milestone 860). Unset, the platform
+    /// decides: shown on the desktops, left out on Android and iOS, whose readers have no keys
+    /// to press. An application that knows a keyboard is plugged in says `Some(true)`.
+    pub show_shortcuts: Option<bool>,
 }
 
 impl CommandPaletteTheme {
@@ -1228,7 +1232,10 @@ impl<Msg: Clone> Widget<Msg> for ResultRow<Msg> {
         let runs = self.runs(&style, ink.fade(o), mark.fade(o));
         let width = frus_text::measure_runs(&runs).width;
         scene.rich_text(Point::new(at(x, width), ty), runs);
-        if let Some(keys) = &self.shortcut {
+        let shown = t
+            .show_shortcuts
+            .unwrap_or_else(|| theme.platform.is_desktop());
+        if let Some(keys) = self.shortcut.as_ref().filter(|_| shown) {
             let measured = frus_text::measure_resolved(keys, &style).width;
             let colour = s.shortcut_color.or(t.shortcut_color).unwrap_or(theme.muted);
             let kx = bounds.x + bounds.width - PAD_X - measured;

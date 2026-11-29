@@ -64,6 +64,9 @@ mod android_system_bars;
 mod android_text_services;
 mod app;
 mod application;
+/// Back, Escape and the back swipe close the topmost overlay (milestone 860).
+#[cfg(test)]
+mod back_closes_overlays_tests;
 // Signing in through the system's browser (feature `auth`, milestone 795).
 #[cfg(feature = "auth")]
 mod auth;

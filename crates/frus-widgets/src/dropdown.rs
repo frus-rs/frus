@@ -579,6 +579,13 @@ impl<Msg: Clone> Widget<Msg> for DropdownButton<Msg> {
             .get(1)
             .map(|menu| (menu.as_ref(), Placement::Below))
     }
+
+    /// A press outside the open list, Escape and the system's Back shut it, sending the
+    /// toggle — as the list a dropdown opens is shut everywhere else (milestone 860). Before,
+    /// Back went past the open list and left the page.
+    fn overlay_dismiss(&self) -> Option<Msg> {
+        (self.open && self.enabled).then(|| self.on_toggle.clone())
+    }
 }
 
 #[cfg(test)]
