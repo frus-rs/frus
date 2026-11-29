@@ -21,7 +21,7 @@ use crate::dragdrop::{DragSource, DropZone};
 use crate::hero::{lerp_rect, HeroSpot};
 use crate::interaction::{Status, WidgetId};
 use crate::pageview::PageSnap;
-use crate::paintcache::{Lock, Slot};
+use crate::paintcache::{Lock, Slot, Watched};
 use crate::physics::{ScrollMetrics, ScrollPhysics};
 use crate::portal::Placement;
 use crate::positioned::Positioning;
@@ -610,6 +610,10 @@ struct Snapshot {
     /// The stops that answer keys themselves (milestone 855): a subtree holding one is never
     /// replayed, since the closures are not part of what a boundary keeps.
     row_keys: usize,
+    /// The stops in the rows of lists (milestone 858): a subtree holding one is never
+    /// replayed, since a replay builds no row, and the shell finds a row's widgets among
+    /// what the frame built.
+    list_stops: usize,
     focus_scope_start: Option<usize>,
     /// Registries a replay does not give back (milestone 856): a subtree that added to one
     /// of them is painted every frame.
@@ -699,6 +703,14 @@ struct XformBase {
     reorderables: usize,
     semantics: usize,
     platform_views: usize,
+}
+
+/// What a survey saw besides the statuses (milestone 857): the widgets it went through, and
+/// whether one of them paints from outside the tree.
+#[derive(Default)]
+struct Seen {
+    ids: Vec<WidgetId>,
+    external: bool,
 }
 
 /// Whether a node is "plain": it takes the default walk branch (children in prefix order) —
@@ -1050,6 +1062,90 @@ pub struct Ui<Msg = crate::callback::Callback> {
     )>,
     /// The focus stops that answer keys themselves ([`Widget::on_row_key`], milestone 855).
     row_keys: Vec<(WidgetId, crate::rowkeys::RowKeyHandler<Msg>)>,
+    /// The focus stops in the rows of virtualised lists, each with its row and its place
+    /// among the row's stops (milestone 858).
+    list_stops: Vec<ListStop>,
+    /// The stops of lists that take a desktop list's keys
+    /// ([`ListView::keyboard_navigation`](crate::ListView::keyboard_navigation)) and answer
+    /// none themselves (milestone 858).
+    nav_stops: Vec<(WidgetId, NavStop)>,
+    /// The rows of virtualised lists the focused stop is in, outermost first, each with its
+    /// key when it has one (milestone 858).
+    focused_rows: Vec<(WidgetId, usize, Option<u64>)>,
+    /// The widgets the frame built as it walked, kept until the next frame (milestone 858).
+    /// Last, so that it is dropped after everything that names it.
+    frame_built: FrameBuilt<Msg>,
+}
+
+/// A focus stop in a row of a virtualised list (milestone 858): the list, the row's index,
+/// the stop's place among the stops of its row, and its identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ListStop {
+    list: WidgetId,
+    index: usize,
+    ordinal: usize,
+    id: WidgetId,
+}
+
+/// What a stop of a list that takes a desktop list's keys needs to answer them (milestone
+/// 858).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NavStop {
+    list: WidgetId,
+    index: usize,
+    ordinal: usize,
+    count: usize,
+    across: bool,
+    reverse: bool,
+}
+
+/// The row of a list being walked (milestone 858).
+#[derive(Clone, Copy, Debug)]
+struct RowCtx {
+    list: WidgetId,
+    index: usize,
+    /// The row's key, when it has one.
+    key: Option<u64>,
+    /// The focus stops met in the row so far.
+    stops: usize,
+    /// `(count, across, reverse)` of a list that takes a desktop list's keys.
+    nav: Option<(usize, bool, bool)>,
+}
+
+/// The widgets a frame built as it walked — a list's rows, a paged view's pages, what a
+/// builder made from its box — and where each subtree starts (milestone 858).
+///
+/// They used to be dropped with the walk, so the shell, which looks a widget up to ask it
+/// about a key or a double click, found none of a list's rows, and those rows answered
+/// nothing but a plain click. The frame now keeps them until it is replaced.
+struct FrameBuilt<Msg> {
+    /// Each subtree's identity and its root, in the arena below.
+    roots: Vec<(WidgetId, *const dyn Widget<Msg>)>,
+    /// What owns them. An arena never moves what it holds, and nothing is added to it once
+    /// the walk is over, so the pointers above stay good for as long as it lives.
+    arena: Option<Built<Msg>>,
+}
+
+impl<Msg> Default for FrameBuilt<Msg> {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            arena: None,
+        }
+    }
+}
+
+/// A row of a list for the focus to go to once it is built (milestone 858): the list, the
+/// row's index, and the place among the row's focus stops of the one to focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowSlot {
+    /// The list.
+    pub list: WidgetId,
+    /// The row's index in it.
+    pub index: usize,
+    /// Which of the row's focus stops, counted from `0` in the order they are walked; the
+    /// row's last when it has fewer.
+    pub ordinal: usize,
 }
 
 /// What [`Ui::row_key`] found a focus stop answers to a key (milestone 855).
@@ -1058,6 +1154,9 @@ pub struct RowKeyOutcome<Msg> {
     pub messages: Vec<Msg>,
     /// The focus stop the focus moves to: a row of the same list, built or not.
     pub focus: Option<WidgetId>,
+    /// A row not built yet, whose stop takes the focus once a frame builds it
+    /// ([`Ui::list_stop`], milestone 858).
+    pub pending: Option<RowSlot>,
     /// The scrolls that bring that row into view, nearest region first.
     pub scrolls: Vec<(WidgetId, (f32, f32))>,
 }
@@ -1328,32 +1427,168 @@ impl<Msg: Clone> Ui<Msg> {
     /// What the focus stop `focused` answers to `key` itself ([`Widget::on_row_key`],
     /// milestone 855), and, when the answer moves the focus to another row of its list, the
     /// identity that row has (built or not) and the scrolls that bring it into view.
+    ///
+    /// A stop of a list that [takes a desktop list's keys](crate::ListView::keyboard_navigation)
+    /// and answers none itself is answered by its list (milestone 858). The key's
+    /// [`page`](crate::RowKey::page) is filled in from the list the stop is in.
     pub fn row_key(
         &self,
         focused: WidgetId,
         key: crate::RowKey,
         runtime: &crate::Runtime,
     ) -> Option<RowKeyOutcome<Msg>> {
-        let (_, handler) = self.row_keys.iter().rev().find(|(id, _)| *id == focused)?;
+        let list = self
+            .focusables
+            .iter()
+            .find(|f| f.id == focused)
+            .and_then(|f| f.scroll);
+        let mut key = key;
+        if let Some(list) = list {
+            key.page = self.list_page(list, runtime);
+        }
+        let Some((_, handler)) = self.row_keys.iter().rev().find(|(id, _)| *id == focused) else {
+            let (_, nav) = self.nav_stops.iter().rev().find(|(id, _)| *id == focused)?;
+            return self.list_key(nav, key, runtime);
+        };
         let answer = handler(key)?;
         let mut outcome = RowKeyOutcome {
             messages: answer.messages,
             focus: None,
+            pending: None,
             scrolls: Vec::new(),
         };
         if let Some(target) = answer.focus {
             // The row's identity is its list's, keyed: the list builds it there.
-            let list = self
-                .focusables
-                .iter()
-                .find(|f| f.id == focused)
-                .and_then(|f| f.scroll);
             if let Some(list) = list {
                 outcome.focus = Some(list.keyed(target.key));
                 outcome.scrolls = self.reveal_list_item(list, target.index, runtime);
             }
         }
         Some(outcome)
+    }
+
+    /// How many rows of the virtualised list `list` its window holds, at least one: what
+    /// Page Up and Page Down move by (milestone 858). `0` for what is not a list.
+    pub fn list_page(&self, list: WidgetId, runtime: &crate::Runtime) -> usize {
+        let Some(shape) = runtime.list_shapes.borrow().get(&list).copied() else {
+            return 0;
+        };
+        if shape.item_extent <= 0.0 {
+            return 1;
+        }
+        ((shape.window / shape.item_extent).floor() as usize).max(1)
+    }
+
+    /// The key `key` answered for the stop `nav` of a list that takes a desktop list's keys
+    /// (milestone 858): the arrows along the list, Home, End, Page Up and Page Down, each to
+    /// the same stop of another row, the keys kept at the ends.
+    fn list_key(
+        &self,
+        nav: &NavStop,
+        key: crate::RowKey,
+        runtime: &crate::Runtime,
+    ) -> Option<RowKeyOutcome<Msg>> {
+        use crate::ShortcutKey as K;
+        let stroke = key.stroke;
+        if stroke.shift || stroke.ctrl || stroke.alt || stroke.meta || nav.count == 0 {
+            return None;
+        }
+        let last = nav.count - 1;
+        // Rows in the order the screen shows them: a reversed list starts at the far end.
+        let on = |index: usize, by: usize| {
+            if nav.reverse {
+                index.saturating_sub(by)
+            } else {
+                index.saturating_add(by).min(last)
+            }
+        };
+        let back = |index: usize, by: usize| {
+            if nav.reverse {
+                index.saturating_add(by).min(last)
+            } else {
+                index.saturating_sub(by)
+            }
+        };
+        let (before, after) = if nav.across {
+            (K::Left, K::Right)
+        } else {
+            (K::Up, K::Down)
+        };
+        let page = key.page.saturating_sub(1).max(1);
+        let index = nav.index.min(last);
+        let to = match stroke.key {
+            k if k == before => back(index, 1),
+            k if k == after => on(index, 1),
+            K::PageUp => back(index, page),
+            K::PageDown => on(index, page),
+            K::Home => back(index, nav.count),
+            K::End => on(index, nav.count),
+            _ => return None,
+        };
+        let mut outcome = RowKeyOutcome {
+            messages: Vec::new(),
+            focus: None,
+            pending: None,
+            scrolls: Vec::new(),
+        };
+        if to == nav.index {
+            // At an end: the key is the list's still, and nothing moves.
+            return Some(outcome);
+        }
+        let slot = RowSlot {
+            list: nav.list,
+            index: to,
+            ordinal: nav.ordinal,
+        };
+        match self.list_stop(slot) {
+            Some(id) => outcome.focus = Some(id),
+            None => outcome.pending = Some(slot),
+        }
+        outcome.scrolls = self.reveal_list_item(nav.list, to, runtime);
+        Some(outcome)
+    }
+
+    /// The focus stop of row `slot.index` of list `slot.list` this frame built, the
+    /// `slot.ordinal`-th of the row's stops or its last when it has fewer (milestone 858):
+    /// where the focus goes once a row a key sent it to is built.
+    pub fn list_stop(&self, slot: RowSlot) -> Option<WidgetId> {
+        let mut found = None;
+        for stop in &self.list_stops {
+            if stop.list == slot.list && stop.index == slot.index {
+                if stop.ordinal == slot.ordinal {
+                    return Some(stop.id);
+                }
+                if stop.ordinal < slot.ordinal {
+                    found = Some(stop.id);
+                }
+            }
+        }
+        found
+    }
+
+    /// The rows of virtualised lists the focused stop was in this frame, outermost first, as
+    /// `(list, index)` (milestone 858). The next frame builds them whether they are in view
+    /// or not, so that a focused row scrolled away still answers its keys.
+    pub fn focused_rows(&self) -> impl Iterator<Item = (WidgetId, usize)> + '_ {
+        self.focused_rows.iter().map(|row| (row.0, row.1))
+    }
+
+    /// The widget with identity `id` among those this frame **built as it walked** — a
+    /// list's rows and what is inside them, a paged view's pages, what a builder made from
+    /// its box — which the retained tree does not hold (milestone 858). With
+    /// [`find_widget`] over the tree, this finds any widget the frame showed.
+    pub fn built_widget(&self, id: WidgetId) -> Option<&dyn Widget<Msg>> {
+        self.frame_built
+            .roots
+            .iter()
+            .rev()
+            .find_map(|(root, widget)| {
+                // SAFETY: the pointer is to a widget the arena in `frame_built` holds, which lives
+                // as long as `self`, never moves what it holds and is never added to after the
+                // walk; the reference returned borrows `self`.
+                let widget: &dyn Widget<Msg> = unsafe { &**widget };
+                find_widget_under(widget, *root, id)
+            })
     }
 
     /// The scrolls that bring item `index` of the virtualised list `list` into view, built or
@@ -2398,6 +2633,21 @@ pub(crate) fn child_id<Msg>(parent: WidgetId, index: usize, child: &dyn Widget<M
         Some(key) => parent.keyed(key),
         None => parent.child(index),
     }
+}
+
+/// Whether the layout fingerprint of `widget` reads the runtime besides the widget's own
+/// configuration (milestone 857): everything [`effective_style`] and `scoped_theme` take from
+/// the runtime, and a size following its child. A component whose subtree holds one has its
+/// fingerprint taken again every frame. Every runtime read those two make, or the fingerprint
+/// walk makes, belongs in here.
+pub(crate) fn layout_reads_runtime<Msg>(widget: &dyn Widget<Msg>) -> bool {
+    widget.anim_size().is_some()
+        || widget.anim_padding().is_some()
+        || widget.anim_fractions().is_some()
+        || widget.sheet().is_some()
+        || widget.dismissible().is_some()
+        || widget.animated_size().is_some()
+        || widget.anim_text_style().is_some()
 }
 
 /// A widget's **effective** style for layout: its `style()`, whose size is **replaced by the
@@ -3591,6 +3841,17 @@ struct Builder<'a, Msg> {
     )>,
     /// The focus stops that answer keys themselves (milestone 855).
     row_keys: Vec<(WidgetId, crate::rowkeys::RowKeyHandler<Msg>)>,
+    /// The rows of virtualised lists the walk is inside, outermost first (milestone 858).
+    row_path: Vec<RowCtx>,
+    /// See [`Ui::list_stops`].
+    list_stops: Vec<ListStop>,
+    /// See [`Ui::nav_stops`].
+    nav_stops: Vec<(WidgetId, NavStop)>,
+    /// See [`Ui::focused_rows`].
+    focused_rows: Vec<(WidgetId, usize, Option<u64>)>,
+    /// The subtrees the walk built and kept ([`Builder::keep`]), each with its identity
+    /// (milestone 858).
+    kept_roots: std::cell::RefCell<Vec<(WidgetId, *const dyn Widget<Msg>)>>,
     scrollables: Vec<Scrollable>,
     scrollbars: Vec<Scrollbar>,
     draggables: Vec<(WidgetId, Rect)>,
@@ -3850,13 +4111,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         widget: &dyn Widget<Msg>,
         id: WidgetId,
         h: &mut H,
+        seen: &mut Seen,
     ) -> Option<usize> {
         if !plain_node(widget) {
             return None;
         }
+        seen.ids.push(id);
         hash_status(&self.full_status(widget, id), h);
         // What the paint reads from outside the tree: an external texture's frame.
-        widget.paint_source().hash(h);
+        let source = widget.paint_source();
+        seen.external |= source.is_some();
+        source.hash(h);
         // Live ink is part of what the boundary paints, and it moves every frame while a
         // splash is alive. Without it here the cached primitives would be replayed and
         // the ripple would stand still — and once the ink dries the hash goes back to
@@ -3881,9 +4146,50 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         let mut count = 1;
         for (i, child) in widget.children().iter().enumerate() {
-            count += self.survey(child.as_ref(), child_id(id, i, child.as_ref()), h)?;
+            count += self.survey(child.as_ref(), child_id(id, i, child.as_ref()), h, seen)?;
         }
         Some(count)
+    }
+
+    /// The statuses of a kept boundary's nodes and the rectangles it takes, when they can be
+    /// known without a survey (milestone 857): its entry is under the same lock, so its subtree
+    /// is the same widgets, and none of them is in the log of changed states since their
+    /// statuses were last known. A debug build surveys it anyway and checks.
+    fn known_statuses(
+        &self,
+        widget: &dyn Widget<Msg>,
+        id: WidgetId,
+        lock: Lock,
+    ) -> Option<(u64, usize)> {
+        let found = {
+            let watch = self.runtime.status_watch.borrow();
+            let mut cache = self.runtime.paint_cache.borrow_mut();
+            let slot = cache.slot(id)?;
+            if slot.lock != lock || slot.data.is_none() {
+                return None;
+            }
+            let known = slot.statuses.as_ref()?;
+            if !watch.untouched_since(known.verified.get(), &known.ids) {
+                return None;
+            }
+            known.verified.set(watch.pass());
+            (known.status, slot.rect_count)
+        };
+        #[cfg(debug_assertions)]
+        {
+            let mut sh = std::collections::hash_map::DefaultHasher::new();
+            let count = self.survey(widget, id, &mut sh, &mut Seen::default());
+            assert_eq!(
+                (count, sh.finish()),
+                (Some(found.1), found.0),
+                "the statuses kept for `{}` ({id:?}) are stale: a node's state changed and the \
+                 log of changed states did not name it (see `Runtime::status_parts`)",
+                widget.debug_name()
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = widget;
+        Some(found)
     }
 
     /// Adds to `h` what the walk carries into a boundary from above it and what it registers
@@ -4023,6 +4329,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             overlays: self.overlays.len(),
             hover_watches: self.hover_watches.len(),
             row_keys: self.row_keys.len(),
+            list_stops: self.list_stops.len(),
             focus_scope_start: self.focus_scope_start,
             unkept: self.unkept_lengths(),
             title_bar_row: self.title_bar_row,
@@ -4071,6 +4378,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             || self.unkept_lengths() != snap.unkept
             || self.title_bar_row != snap.title_bar_row
             || self.row_keys.len() != snap.row_keys
+            || self.list_stops.len() != snap.list_stops
         {
             return None;
         }
@@ -5124,10 +5432,28 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         index: &mut usize,
         lock: Lock,
     ) -> bool {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let Some(count) = self.survey(widget, id, &mut h) else {
+        // The statuses of its nodes: known without asking them when the log of changed states
+        // names none of its widgets since they were last known (milestone 857), and otherwise
+        // surveyed node by node.
+        let surveyed = crate::relayout::clock();
+        let (status, count, seen) = match self.known_statuses(widget, id, lock) {
+            Some((status, count)) => (status, Some(count), None),
+            None => {
+                let mut sh = std::collections::hash_map::DefaultHasher::new();
+                let mut seen = Seen::default();
+                let count = self.survey(widget, id, &mut sh, &mut seen);
+                (sh.finish(), count, Some(seen))
+            }
+        };
+        self.runtime
+            .paint_cache
+            .borrow_mut()
+            .spent_surveying(crate::relayout::since(surveyed));
+        let Some(count) = count else {
             return false;
         };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        status.hash(&mut h);
         let start = *index;
         let Some(sub) = rects.get(start..start + count) else {
             return false;
@@ -5146,13 +5472,22 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         let media = crate::MediaQuery::of();
 
         // Kept under the same lock and fingerprint: given back where it can be.
-        let (kept, oversize, streak) = {
+        let pass = self.runtime.status_watch.borrow().pass();
+        let (kept, oversize, streak, statuses) = {
             let mut cache = self.runtime.paint_cache.borrow_mut();
             match cache.slot(id) {
                 Some(slot) => {
                     let same = slot.lock == lock
                         && slot.fingerprint == fingerprint
                         && slot.rect_count == count;
+                    // What its widgets' statuses came to is what they come to now.
+                    let statuses = slot
+                        .statuses
+                        .clone()
+                        .filter(|known| slot.lock == lock && known.status == status);
+                    if let Some(known) = &statuses {
+                        known.verified.set(pass);
+                    }
                     (
                         slot.data
                             .as_ref()
@@ -5167,9 +5502,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         } else {
                             slot.streak.saturating_add(1)
                         },
+                        statuses,
                     )
                 }
-                None => (None, false, 0),
+                None => (None, false, 0, None),
             }
         };
         if let Some(data) = kept {
@@ -5209,6 +5545,23 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             (Some(a), Some(b)) => Some(a.union(b)),
             (a, b) => a.or(b),
         };
+        // The widgets it holds, for the next frames to tell its statuses stood: kept only with
+        // what it painted, and never for a subtree whose paint reads from outside the tree.
+        let statuses = match (&data, seen) {
+            (None, _) => None,
+            (Some(_), Some(seen)) if !seen.external => {
+                let mut ids: Vec<u64> = seen.ids.iter().map(|id| id.as_u64()).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                Some(std::rc::Rc::new(Watched {
+                    ids,
+                    status,
+                    verified: std::cell::Cell::new(pass),
+                }))
+            }
+            (Some(_), Some(_)) => None,
+            (Some(_), None) => statuses,
+        };
         let mut cache = self.runtime.paint_cache.borrow_mut();
         cache.note_miss(id, origin);
         if !oversize {
@@ -5224,6 +5577,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     size,
                     oversize: false,
                     streak,
+                    statuses,
                 },
             );
         }
@@ -5586,8 +5940,45 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             && !self.focus_excluded
             && (self.scroll_host.is_some() || (visible.width > 0.0 && visible.height > 0.0))
         {
-            if let Some(keys) = widget.on_row_key() {
-                self.row_keys.push((id, keys));
+            let answers_keys = match widget.on_row_key() {
+                Some(keys) => {
+                    self.row_keys.push((id, keys));
+                    true
+                }
+                None => false,
+            };
+            // A stop in a row of a virtualised list: where it is, for the keys that send the
+            // focus to a row not built yet; the keys of a desktop list, when its list takes
+            // them (milestone 858).
+            if let Some(row) = self.row_path.last_mut() {
+                let ordinal = row.stops;
+                row.stops += 1;
+                self.list_stops.push(ListStop {
+                    list: row.list,
+                    index: row.index,
+                    ordinal,
+                    id,
+                });
+                if let Some((count, across, reverse)) = row.nav.filter(|_| !answers_keys) {
+                    self.nav_stops.push((
+                        id,
+                        NavStop {
+                            list: row.list,
+                            index: row.index,
+                            ordinal,
+                            count,
+                            across,
+                            reverse,
+                        },
+                    ));
+                }
+            }
+            if self.runtime.input.focused == Some(id) {
+                self.focused_rows = self
+                    .row_path
+                    .iter()
+                    .map(|row| (row.list, row.index, row.key))
+                    .collect();
             }
             self.focusables.push(Focusable {
                 id,
@@ -6374,7 +6765,25 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     offset
                 };
                 let (mut i, mut start) = known.first_at((offset - lead).max(0.0), guess);
-                while i < vlist.count && start < offset - lead + extent {
+                let window_first = i;
+                // The row the focus is in is built too when it is out of the window, after it
+                // (milestone 858): it keeps the focus, and its keys, while the wheel takes it
+                // out of view, as a desktop list's focused row does.
+                let mut focused_row = self
+                    .focused_row_of(id, vlist.find_child_index)
+                    .filter(|&f| f < vlist.count);
+                let mut out_of_view = false;
+                loop {
+                    if !(i < vlist.count && start < offset - lead + extent) {
+                        match focused_row.take().filter(|&f| f < window_first || f >= i) {
+                            Some(f) => {
+                                i = f;
+                                start = known.start_of(f, guess);
+                                out_of_view = true;
+                            }
+                            None => break,
+                        }
+                    }
                     let (item, item_rects, length) = match laid.remove(&i) {
                         Some(done) => done,
                         None => {
@@ -6406,7 +6815,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     let key = item.key();
                     // The first keyed row in view is the one a list that holds its position
                     // keeps in place next frame (milestone 815).
-                    if vlist.hold_position && known.anchor.is_none() {
+                    if vlist.hold_position && known.anchor.is_none() && !out_of_view {
                         known.anchor = key.map(|key| crate::list::RowAnchor {
                             key,
                             index: i,
@@ -6414,11 +6823,18 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         });
                     }
                     let row = child_id(id, i, item.as_ref());
-                    let item = self.keep(item);
+                    let item = self.keep(item, row);
                     let mut item_index = 0;
                     let item_base = self.semantics.len();
                     {
                         let _row = runtime.states.enter_row(row, false);
+                        self.row_path.push(RowCtx {
+                            list: id,
+                            index: i,
+                            key,
+                            stops: 0,
+                            nav: vlist.navigation.then_some((vlist.count, across, reverse)),
+                        });
                         self.walk(
                             item,
                             row,
@@ -6427,6 +6843,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             &item_rects,
                             &mut item_index,
                         );
+                        self.row_path.pop();
                     }
                     if list_node {
                         let size = item_rects
@@ -6444,6 +6861,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     walked.push(crate::list::KeptRow { row, key, index: i });
                     start += length;
                     i += 1;
+                    if out_of_view {
+                        break;
+                    }
                 }
                 if changed {
                     self.wants_animation = true;
@@ -6458,7 +6878,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     as usize)
                     .min(vlist.count);
                 let origin = if across { viewport.x } else { viewport.y };
-                for i in first..last {
+                // The row the focus is in is built too when it is out of the window
+                // (milestone 858), as with rows of any extent above.
+                let focused_row = self
+                    .focused_row_of(id, vlist.find_child_index)
+                    .filter(|&f| f < vlist.count && !(first..last).contains(&f));
+                for i in (first..last).chain(focused_row) {
                     let item = (vlist.build)(i);
                     let along = if reverse {
                         origin + extent - lead - (i + 1) as f32 * vlist.item_extent + offset
@@ -6495,9 +6920,16 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         }),
                     );
 
-                    let item = self.keep(item);
+                    let item = self.keep(item, row);
                     let mut item_index = 0;
                     let item_base = self.semantics.len();
+                    self.row_path.push(RowCtx {
+                        list: id,
+                        index: i,
+                        key,
+                        stops: 0,
+                        nav: vlist.navigation.then_some((vlist.count, across, reverse)),
+                    });
                     self.walk(
                         item,
                         row,
@@ -6506,6 +6938,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         &item_rects,
                         &mut item_index,
                     );
+                    self.row_path.pop();
                     if list_node {
                         let size = item_rects
                             .first()
@@ -6705,7 +7138,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     // of each primitive having to know it is on a wheel.
                     let before = self.scene.primitives().len();
                     let base = self.xform_base();
-                    let page = self.keep(page);
+                    let page = self.keep(page, id.child(index));
                     self.walk(
                         page,
                         id.child(index),
@@ -6913,7 +7346,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Constraints::filled(Size::new(bounds.width, bounds.height)),
             );
 
-            let child = self.keep(child);
+            let child = self.keep(child, id.child(0));
             let mut child_index = 0;
             self.walk(
                 child,
@@ -6964,7 +7397,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // rule a `layout_builder`'s content is given.
                 Constraints::filled(Size::new(bounds.width, bounds.height)),
             );
-            let over = self.keep(over);
+            let over = self.keep(over, over_id);
             let mut over_index = 0;
             self.walk(
                 over,
@@ -7666,12 +8099,35 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
     }
 
+    /// The row of list `list` the focus was in last frame, when something has the focus
+    /// (milestone 858): where the row with that key is now when the list can say
+    /// ([`ListView::find_child_index`](crate::ListView::find_child_index)) — rows added or
+    /// removed above it move it — or the index it was at.
+    fn focused_row_of(
+        &self,
+        list: WidgetId,
+        find: Option<&dyn Fn(crate::ChildKey) -> Option<usize>>,
+    ) -> Option<usize> {
+        self.runtime.input.focused?;
+        let rows = self.runtime.focus_rows.borrow();
+        let row = rows.iter().find(|row| row.0 == list)?;
+        match (row.2, find) {
+            (Some(key), Some(find)) => find(crate::ChildKey(key)),
+            _ => Some(row.1),
+        }
+    }
+
     /// Keeps a widget this frame has just built for the rest of the walk, and hands back
     /// the reference the walk takes (milestone 592).
-    fn keep(&self, widget: Box<dyn Widget<Msg>>) -> &'a dyn Widget<Msg> {
+    fn keep(&self, widget: Box<dyn Widget<Msg>>, id: WidgetId) -> &'a dyn Widget<Msg> {
         let built: &'a Built<Msg> = self.built;
         let kept: &'a mut Box<dyn Widget<Msg>> = built.alloc(widget);
-        &**kept
+        let kept: &'a (dyn Widget<Msg> + 'static) = &**kept;
+        // The frame keeps it, so that the shell can find what is in it (milestone 858).
+        self.kept_roots
+            .borrow_mut()
+            .push((id, kept as *const dyn Widget<Msg>));
+        kept
     }
 
     /// Lays out a full-window screen and renders it offset by `off_x`.
@@ -8695,7 +9151,10 @@ fn build_ui_impl<Msg: Clone + 'static>(
 ) -> (Ui<Msg>, Option<Vec<crate::inspector::InspectorNode>>) {
     // Made first, so that it outlives the walk that borrows from it.
     let built = Built::new();
-    build_ui_walk(root, available, runtime, theme, inspect, &built)
+    let (mut ui, inspected) = build_ui_walk(root, available, runtime, theme, inspect, &built);
+    // The frame keeps what it built until it is replaced (milestone 858).
+    ui.frame_built.arena = Some(built);
+    (ui, inspected)
 }
 
 fn build_ui_walk<'a, Msg: Clone + 'static>(
@@ -8710,6 +9169,8 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
     assert_surface_is_whole();
     // No scaffold has shown the application's snack bar yet in this frame (milestone 766).
     crate::messenger::reset_hosted();
+    // Which widgets' interaction state changed since the last pass (milestone 857).
+    runtime.status_watch.borrow_mut().observe(runtime);
 
     let (mut rects, overflows) = runtime.layout_cache.borrow_mut().rects(
         WidgetId::ROOT,
@@ -8786,6 +9247,11 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         scopes: Vec::new(),
         listeners: Vec::new(),
         row_keys: Vec::new(),
+        row_path: Vec::new(),
+        list_stops: Vec::new(),
+        nav_stops: Vec::new(),
+        focused_rows: Vec::new(),
+        kept_roots: std::cell::RefCell::new(Vec::new()),
         overflows: std::cell::RefCell::new(Vec::new()),
         pending_overflows: std::cell::RefCell::new(std::collections::HashMap::new()),
         built,
@@ -8886,7 +9352,16 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         scopes: builder.scopes,
         listeners: builder.listeners,
         row_keys: builder.row_keys,
+        list_stops: builder.list_stops,
+        nav_stops: builder.nav_stops,
+        focused_rows: builder.focused_rows,
+        frame_built: FrameBuilt {
+            roots: builder.kept_roots.into_inner(),
+            arena: None,
+        },
     };
+    // The rows the focused stop is in are built by the next frame, in view or not.
+    *runtime.focus_rows.borrow_mut() = ui.focused_rows.clone();
     (ui, builder.inspector)
 }
 
@@ -9276,6 +9751,26 @@ pub fn find_widget<Msg>(root: &dyn Widget<Msg>, target: WidgetId) -> Option<&dyn
         None
     }
     walk(root, WidgetId::ROOT, target)
+}
+
+/// The widget under `widget`, whose identity is `id`, that has the identity `target`
+/// (milestone 858): [`find_widget`] from a subtree the frame built.
+fn find_widget_under<Msg>(
+    widget: &dyn Widget<Msg>,
+    id: WidgetId,
+    target: WidgetId,
+) -> Option<&dyn Widget<Msg>> {
+    if id == target {
+        return Some(widget);
+    }
+    for (index, child) in widget.children().iter().enumerate() {
+        if let Some(found) =
+            find_widget_under(child.as_ref(), child_id(id, index, child.as_ref()), target)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Folds a filter into the single filtered layer its subtree turned out to be, so two

@@ -235,6 +235,7 @@ mod spacer;
 mod sparkline;
 mod spinner;
 mod stack;
+mod statuswatch;
 mod stepper;
 mod steps;
 // Milestone 815: a conversation, and a questionnaire one step at a time.
@@ -766,7 +767,8 @@ pub use twopane::TwoPane;
 pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
     find_sheet_by_key, find_widget, focus_changes, reorder_siblings, reorderable_owners,
-    subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, Scrollable, Scrollbar, Ui,
+    subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, Scrollable,
+    Scrollbar, Ui,
 };
 pub use undo::{EditKind, EditSnapshot, UndoHistory, RUN_PAUSE};
 pub use visualdensity::VisualDensity;

@@ -86,24 +86,26 @@ fn one_row_cost(rows: usize) {
     let changed = rows / 2;
     // build, the walk of `build_ui` as a whole, its layouts, their fingerprints, the walk
     // that paints and registers (what is left)
-    let mut phases: [Vec<f32>; 5] = Default::default();
+    let mut phases: [Vec<f32>; 6] = Default::default();
     const TICKS: usize = 100;
     for _ in 0..TICKS {
         driver.update(bump(changed));
         driver.frame(1.0 / 60.0);
         let (build, frame) = driver.costs();
         let (layout, fingerprints) = driver.layout_time();
+        let surveys = driver.survey_time();
         for (phase, value) in phases.iter_mut().zip([
             build.unwrap_or(0.0),
             frame,
             layout,
             fingerprints,
             frame - layout,
+            surveys,
         ]) {
             phase.push(value);
         }
     }
-    let [build, frame, layout, fingerprints, walk] = phases.map(|mut v| {
+    let [build, frame, layout, fingerprints, walk, surveys] = phases.map(|mut v| {
         v.sort_by(|a, b| a.total_cmp(b));
         v[v.len() / 2]
     });
@@ -111,8 +113,8 @@ fn one_row_cost(rows: usize) {
     println!(
         "one row of {rows} changes: build {build:.3} ms; build_ui {frame:.3} ms = layout \
          {layout:.3} ms (of which fingerprints {fingerprints:.3} ms) + paint and register \
-         {walk:.3} ms (medians of {TICKS}); last frame: {reused} subtrees given back, \
-         {painted} painted"
+         {walk:.3} ms (of which surveys {surveys:.3} ms) (medians of {TICKS}); last frame: \
+         {reused} subtrees given back, {painted} painted"
     );
     assert!(shows(&driver, &format!("Conversation {changed} ({TICKS})")));
 }

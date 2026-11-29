@@ -136,6 +136,8 @@ mod notification_web;
 mod open_url;
 // Calling the platform yourself: JNI on Android, web-sys on the web (milestone 839).
 #[cfg(test)]
+mod fingerprint_tests;
+#[cfg(test)]
 mod modal_scroll_tests;
 #[cfg(test)]
 mod overlay_scope_tests;
@@ -258,6 +260,9 @@ mod window_system;
 /// The file tree through the shell (milestone 855).
 #[cfg(all(test, desktop))]
 mod file_tree_tests;
+/// The keyboard in a virtualised list through the shell (milestone 858).
+#[cfg(all(test, desktop))]
+mod list_keys_tests;
 /// Shortcuts written with the primary modifier, and the editing defaults overridden, through
 /// the shell (milestone 852).
 #[cfg(all(test, desktop))]

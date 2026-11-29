@@ -656,6 +656,38 @@ fn frame_needs_build(dirty: bool, animating: bool, was_animating: bool, otherwis
     dirty || animating || was_animating || otherwise
 }
 
+/// The widget with identity `id`: in the retained tree `tree`, or among what the frame `ui`
+/// built as it walked — a list's rows and what is in them, which the tree does not hold
+/// (milestone 858). Every lookup of a widget by identity goes through it.
+fn frame_widget<'f, Msg: Clone>(
+    tree: &'f Option<Box<dyn Widget<Msg>>>,
+    ui: &'f Option<Ui<Msg>>,
+    id: WidgetId,
+) -> Option<&'f dyn Widget<Msg>> {
+    let tree = tree.as_deref()?;
+    find_widget(tree, id).or_else(|| ui.as_ref()?.built_widget(id))
+}
+
+/// Gives the focus to the row a key sent it to, once the frame just built has built it
+/// (milestone 858): whether it moved.
+fn adopt_row_focus<Msg: Clone>(
+    pending: &mut Option<frus_widgets::RowSlot>,
+    ui: Option<&Ui<Msg>>,
+    runtime: &mut Runtime,
+) -> bool {
+    let Some(slot) = pending.take() else {
+        return false;
+    };
+    match ui.and_then(|ui| ui.list_stop(slot)) {
+        Some(id) => {
+            runtime.input.focused = Some(id);
+            runtime.region = None;
+            true
+        }
+        None => false,
+    }
+}
+
 /// What a press is still a candidate for once it has chosen its drag: the long press a
 /// widget under the finger asks for, and the item it would lift on a hold.
 ///
@@ -1435,6 +1467,12 @@ struct WindowState<A: Application> {
     /// Pending focus requests — the keys `Command::focus` produced — resolved against
     /// the **freshly built** tree on the next frame.
     pending_focus: Vec<u64>,
+    /// A row a key sent the focus to that was not built yet: its stop takes the focus once
+    /// the next frame builds it (milestone 858).
+    pending_row_focus: Option<frus_widgets::RowSlot>,
+    /// The last click that reached a target: which, when, where, and how many clicks in a
+    /// row it was (milestone 858).
+    last_target_click: Option<(WidgetId, f32, Point, u32)>,
     /// Pending **scroll** requests — the `(key, ScrollTo)` pairs `Command::scroll`
     /// produced — resolved against the frame that follows, and dropped whether or not
     /// the key named anything (see `Command::scroll`).
@@ -1580,6 +1618,8 @@ impl<A: Application> WindowState<A> {
             captured: Vec::new(),
             leaving_counter: 0,
             pending_focus: Vec::new(),
+            pending_row_focus: None,
+            last_target_click: None,
             pending_scroll: Vec::new(),
             retry_scroll: Vec::new(),
             pending_sheet: Vec::new(),
@@ -1819,11 +1859,7 @@ impl<A: Application> App<A> {
     /// (milestone 810): the message the widget gives for it, dispatched as a press's would be.
     #[cfg(any(desktop, android))]
     fn custom_action_for_assistive_tech(&mut self, id: WidgetId, index: usize) {
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let message = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.on_custom_action(index));
         if let Some(message) = message {
             self.dispatch(message);
@@ -1836,11 +1872,7 @@ impl<A: Application> App<A> {
     /// a field that refuses typing refuses this too — with the caret after what arrived.
     #[cfg(any(desktop, android, test, feature = "testing", debug_assertions))]
     fn set_value_for_assistive_tech(&mut self, id: WidgetId, value: String) {
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let message = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.replace_value(value.clone()));
         let Some(message) = message else {
             return;
@@ -1914,11 +1946,7 @@ impl<A: Application> App<A> {
         }
         // The focused field that takes typing, whether or not this frame laid it out.
         let typing = self.win.runtime.input.focused.filter(|&id| {
-            self.win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
-                .is_some_and(wants_keyboard)
+            frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(wants_keyboard)
         });
         // Worked out first: the field below borrows the tree and the layout, and the editor
         // after it is borrowed to change.
@@ -1933,7 +1961,7 @@ impl<A: Application> App<A> {
             self.caret_line(id, rect)
         });
         let field = typing.and_then(|id| {
-            let widget = find_widget(self.win.tree.as_ref()?.as_ref(), id)?;
+            let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
             let (_, rect, semantics) = self
                 .win
                 .ui
@@ -1983,7 +2011,7 @@ impl<A: Application> App<A> {
     fn caret_line(&self, id: WidgetId, rect: &frus_widgets::Rect) -> Option<(f32, f32)> {
         let viewport = self.win.ui.as_ref()?.scrollable_viewport(id)?;
         let edit = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
-        let widget = find_widget(self.win.tree.as_ref()?.as_ref(), id)?;
+        let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
         let (_, visible, caret_top, caret_height) =
             widget.text_metrics(viewport.width, edit.position())?;
         let scrolled = self
@@ -2011,11 +2039,7 @@ impl<A: Application> App<A> {
             self.app.density()
         };
         let focused = self.win.runtime.input.focused.filter(|&id| {
-            self.win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
-                .is_some_and(wants_keyboard)
+            frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(wants_keyboard)
         });
         let focused = focused.map(|id| {
             let height = self.win.ui.as_ref().and_then(|ui| {
@@ -2073,12 +2097,8 @@ impl<A: Application> App<A> {
                 .is_some_and(|edit| edit.composing.is_some());
             // Through the field's own typing, so its filter and its limit apply (milestone
             // 749).
-            let Some((message, edit)) = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
-                .map(|widget| {
+            let Some((message, edit)) =
+                frame_widget(&self.win.tree, &self.win.ui, id).map(|widget| {
                     crate::web_editing::browser_change(widget, &value, browser, was_composing)
                 })
             else {
@@ -2142,12 +2162,8 @@ impl<A: Application> App<A> {
                 word: false,
             }
         };
-        let response = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-            .map(|widget| widget.on_key(&key));
+        let response =
+            frame_widget(&self.win.tree, &self.win.ui, id).map(|widget| widget.on_key(&key));
         if let Some(KeyResponse::Handled(Some(message))) = response {
             self.dispatch(message);
             self.request_redraw();
@@ -2352,11 +2368,7 @@ impl<A: Application> App<A> {
             } else if event.is_error() {
                 log::warn!("native view {view}: {}", event.data);
             }
-            let message = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), widget))
+            let message = frame_widget(&self.win.tree, &self.win.ui, widget)
                 .and_then(|widget| widget.on_platform_view_event(&event));
             if let Some(message) = message {
                 self.dispatch(message);
@@ -2568,11 +2580,7 @@ impl<A: Application> App<A> {
             } else if event.is_error() {
                 log::warn!("native view {view}: {}", event.data);
             }
-            let message = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), widget))
+            let message = frame_widget(&self.win.tree, &self.win.ui, widget)
                 .and_then(|widget| widget.on_platform_view_event(&event));
             if let Some(message) = message {
                 self.dispatch(message);
@@ -2796,12 +2804,8 @@ impl<A: Application> App<A> {
                 A11yAction::Click(id) => {
                     // A field is pressed to be typed into: it takes the focus, and the keyboard
                     // follows, as a tap on it does.
-                    let field = self
-                        .win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
-                        .is_some_and(wants_keyboard);
+                    let field =
+                        frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(wants_keyboard);
                     if field {
                         self.focus_for_assistive_tech(id);
                     } else {
@@ -2820,11 +2824,7 @@ impl<A: Application> App<A> {
                 A11yAction::Scroll(id, forward) => self.scroll_page_for_assistive_tech(id, forward),
                 A11yAction::Adjust(id, forward) => self.adjust_for_assistive_tech(id, forward),
                 A11yAction::SetFraction(id, fraction) => {
-                    let message = self
-                        .win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
+                    let message = frame_widget(&self.win.tree, &self.win.ui, id)
                         .and_then(|widget| widget.on_drag(fraction));
                     if let Some(message) = message {
                         self.dispatch(message);
@@ -2968,12 +2968,7 @@ impl<A: Application> App<A> {
                 .runtime
                 .input
                 .focused
-                .and_then(|id| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
-                })
+                .and_then(|id| frame_widget(&self.win.tree, &self.win.ui, id))
                 .is_some_and(wants_keyboard);
             if let Some(simulated) = self.win.simulated.as_mut() {
                 if simulated.keyboard != editing {
@@ -2991,12 +2986,7 @@ impl<A: Application> App<A> {
                 .runtime
                 .input
                 .focused
-                .and_then(|id| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
-                })
+                .and_then(|id| frame_widget(&self.win.tree, &self.win.ui, id))
                 .is_some_and(wants_keyboard);
             if editing != self.soft_input_shown {
                 self.soft_input_shown = editing;
@@ -3038,12 +3028,7 @@ impl<A: Application> App<A> {
             .runtime
             .input
             .focused
-            .and_then(|id| {
-                self.win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), id))
-            })
+            .and_then(|id| frame_widget(&self.win.tree, &self.win.ui, id))
             .map(|widget| widget.ime())
             .unwrap_or_default()
     }
@@ -3093,12 +3078,7 @@ impl<A: Application> App<A> {
                 .runtime
                 .input
                 .focused
-                .and_then(|id| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
-                })
+                .and_then(|id| frame_widget(&self.win.tree, &self.win.ui, id))
                 .is_some_and(wants_keyboard);
             if !typing {
                 return;
@@ -3141,11 +3121,7 @@ impl<A: Application> App<A> {
                 .unwrap_or_default();
             // Planned against the field as it stands before this operation: its text,
             // its caret and the composition it underlines (milestone 510).
-            let text = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), focused))
+            let text = frame_widget(&self.win.tree, &self.win.ui, focused)
                 .and_then(|widget| widget.text_value().map(str::to_owned))
                 .unwrap_or_default();
             for step in crate::ime::plan(&event, &edit, &text) {
@@ -3253,11 +3229,7 @@ impl<A: Application> App<A> {
             return;
         }
         for (widget, value) in crate::autofill::route(&self.autofill_reported, fills) {
-            let message = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), widget))
+            let message = frame_widget(&self.win.tree, &self.win.ui, widget)
                 .and_then(|w| w.replace_value(value.clone()));
             if let Some(message) = message {
                 self.win.runtime.edits.insert(
@@ -3287,10 +3259,7 @@ impl<A: Application> App<A> {
             return;
         }
         let focused = self.win.runtime.input.focused.and_then(|id| {
-            self.win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            frame_widget(&self.win.tree, &self.win.ui, id)
                 .filter(|widget| widget.ime().spell_check)
                 .and_then(|widget| widget.text_value().map(|text| (id, text.to_owned())))
         });
@@ -3332,11 +3301,7 @@ impl<A: Application> App<A> {
     /// — the context the IME reads for its suggestions.
     #[cfg(android)]
     fn push_ime_context(&self, id: WidgetId) {
-        let value = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let value = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value().map(|s| s.to_string()));
         if let Some(text) = value {
             let edit = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
@@ -5166,6 +5131,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
 
                 // Keep the interface, for hit testing. The tree is already retained.
                 self.win.ui = Some(ui);
+                // A row a key sent the focus to, built now (milestone 858).
+                let row_focus = adopt_row_focus(
+                    &mut self.win.pending_row_focus,
+                    self.win.ui.as_ref(),
+                    &mut self.win.runtime,
+                );
                 // The keyboard took room from the bottom of the window: what the reader is
                 // typing in is brought back above it, by the least scroll that does it, and
                 // by the same glide Tab uses. This frame's layout is the shortened one, so
@@ -5224,7 +5195,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 if rehovered {
                     self.win.build_dirty = true;
                 }
-                let wants_animation = wants_animation || rehovered || revealed;
+                let wants_animation = wants_animation || rehovered || revealed || row_focus;
 
                 // The paged views that have just turned a page, read off **this**
                 // frame's regions: a page change is worth reporting the moment it
@@ -6486,11 +6457,7 @@ impl<A: Application> App<A> {
             .as_ref()
             .and_then(|ui| ui.interactive_at(self.win.cursor))
         {
-            let (min, max) = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            let (min, max) = frame_widget(&self.win.tree, &self.win.ui, id)
                 .and_then(|w| w.interactive())
                 .unwrap_or((0.5, 4.0));
             // Wheel up (`dy > 0`) zooms in, in gentle steps of about 1.1× a notch.
@@ -6746,10 +6713,7 @@ impl<A: Application> App<A> {
             self.win.runtime.drag_over = None;
         }
         let message = drag.over.and_then(|id| {
-            self.win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            frame_widget(&self.win.tree, &self.win.ui, id)
                 .and_then(|widget| widget.on_files_dropped(drag.paths.clone()))
         });
         if message.is_none() {
@@ -7085,7 +7049,7 @@ impl<A: Application> App<A> {
     fn caret_signature(&self) -> Option<crate::caret::Signature> {
         use std::hash::{Hash, Hasher};
         let field = self.win.runtime.input.focused?;
-        let widget = find_widget(self.win.tree.as_ref()?.as_ref(), field)?;
+        let widget = frame_widget(&self.win.tree, &self.win.ui, field)?;
         let text = widget.text_value()?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut hasher);
@@ -7229,10 +7193,7 @@ impl<A: Application> App<A> {
                     local: Point::new(at.x - rect.x, at.y - rect.y),
                     touch,
                 };
-                self.win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), id))
+                frame_widget(&self.win.tree, &self.win.ui, id)
                     .map(|widget| widget.on_pointer_event(event))
                     .unwrap_or_default()
             })
@@ -7290,10 +7251,7 @@ impl<A: Application> App<A> {
         let messages: Vec<_> = events
             .into_iter()
             .filter_map(|(id, event)| {
-                self.win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), id))
+                frame_widget(&self.win.tree, &self.win.ui, id)
                     .and_then(|widget| widget.on_hover_event(event))
             })
             .collect();
@@ -7312,7 +7270,7 @@ impl<A: Application> App<A> {
             .or_else(|| {
                 let point = self.win.hover.at()?;
                 let (id, _) = self.win.ui.as_ref()?.focus_hit(point)?;
-                let widget = find_widget(self.win.tree.as_ref()?.as_ref(), id)?;
+                let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
                 is_text_field(widget).then_some(UiCursor::Text)
             })
             .or_else(|| {
@@ -7334,7 +7292,7 @@ impl<A: Application> App<A> {
     fn update_cursor_icon(&mut self, hovered: Option<WidgetId>) {
         let requested = hovered.and_then(|id| {
             let rect = self.win.ui.as_ref()?.widget_rect(id)?;
-            let widget = find_widget(self.win.tree.as_ref()?.as_ref(), id)?;
+            let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
             widget.cursor_icon(
                 self.win.cursor.x - rect.x,
                 self.win.cursor.y - rect.y,
@@ -7490,11 +7448,7 @@ impl<A: Application> App<A> {
             .and_then(|ui| ui.draggable_at(self.win.cursor))
         {
             let (x, rtl) = (self.win.cursor.x, self.is_rtl());
-            let track = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            let track = frame_widget(&self.win.tree, &self.win.ui, id)
                 .map_or(frus_widgets::DragTrack::WHOLE, |widget| widget.drag_track());
             let active = track.engages(rect, x, rtl);
             let thumbs = matches!(track.mode, frus_widgets::DragMode::Thumbs { .. });
@@ -7582,10 +7536,7 @@ impl<A: Application> App<A> {
             let inside = focus.is_some_and(|(id, _)| id == held);
             let outside = (!inside)
                 .then(|| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), held))
+                    frame_widget(&self.win.tree, &self.win.ui, held)
                         .and_then(|widget| widget.on_tap_outside())
                 })
                 .flatten();
@@ -7732,11 +7683,7 @@ impl<A: Application> App<A> {
                 .and_then(|ui| ui.drag_source_at(self.win.cursor))
                 .filter(|source| {
                     // One that asked for a hold waits for the deadline instead.
-                    !self
-                        .win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), source.id))
+                    !frame_widget(&self.win.tree, &self.win.ui, source.id)
                         .is_some_and(|widget| widget.drag_needs_long_press())
                 })
             {
@@ -7847,11 +7794,7 @@ impl<A: Application> App<A> {
             // Only **text fields** (`cursor_at` → `Some`) start a selection; the other
             // focusables — buttons, checkboxes — keep focus but must NOT capture the
             // click, which would otherwise be swallowed on release as the end of a drag.
-            let cursor = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            let cursor = frame_widget(&self.win.tree, &self.win.ui, id)
                 .and_then(|widget| widget.cursor_at(local_x, local_y, rect.width, scroll_cursor));
             if let Some(at) = cursor {
                 // Placing the caret with the mouse forgets the vertical goal column.
@@ -7889,11 +7832,7 @@ impl<A: Application> App<A> {
                 });
                 self.win.last_click = Some((now, here, id));
                 if double {
-                    if let Some((start, end)) = self
-                        .win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
+                    if let Some((start, end)) = frame_widget(&self.win.tree, &self.win.ui, id)
                         .and_then(|widget| widget.word_at(at.offset))
                     {
                         self.win.runtime.edits.insert(
@@ -7936,15 +7875,11 @@ impl<A: Application> App<A> {
         };
         let local_y =
             self.win.cursor.y - rect.y + self.win.runtime.scroll.get(&id).map_or(0.0, |s| s.1);
-        self.win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-            .is_some_and(|widget| {
-                widget
-                    .cursor_at(self.win.cursor.x - rect.x, local_y, rect.width, 0)
-                    .is_some()
-            })
+        frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(|widget| {
+            widget
+                .cursor_at(self.win.cursor.x - rect.x, local_y, rect.width, 0)
+                .is_some()
+        })
     }
 
     /// A pointer release, mouse or finger: it ends a drag, or commits a click or tap
@@ -7954,7 +7889,7 @@ impl<A: Application> App<A> {
     /// corner.
     fn positional_click_on(&self, id: WidgetId) -> Option<A::Message> {
         let rect = self.win.ui.as_ref()?.widget_rect(id)?;
-        let widget = find_widget(self.win.tree.as_ref()?.as_ref(), id)?;
+        let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
         widget.positional_click(
             self.win.cursor.x - rect.x,
             self.win.cursor.y - rect.y,
@@ -8203,17 +8138,10 @@ impl<A: Application> App<A> {
             self.win.runtime.drag_over = None;
             let accepted = over.is_some();
             let dropped = over.and_then(|id| {
-                self.win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), id))
+                frame_widget(&self.win.tree, &self.win.ui, id)
                     .and_then(|widget| widget.on_drop(source.payload))
             });
-            let ended_msg = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), source.id))
+            let ended_msg = frame_widget(&self.win.tree, &self.win.ui, source.id)
                 .and_then(|widget| widget.on_dropped(accepted));
             for message in dropped.into_iter().chain(ended_msg) {
                 self.dispatch(message);
@@ -8392,8 +8320,22 @@ impl<A: Application> App<A> {
                 // priority over `on_click`.
                 let positional = self.positional_click_on(released);
                 // With Shift or the platform's own modifier held, what the target says
-                // to them (milestone 855).
-                let modifiers = self.click_modifiers();
+                // to them (milestone 855), and which click of a run it is (milestone 858).
+                let now = self.click_clock();
+                let count = match self.win.last_target_click {
+                    Some((id, then, there, n))
+                        if id == pressed
+                            && self.is_double_click(then, there, now, self.win.cursor) =>
+                    {
+                        n + 1
+                    }
+                    _ => 1,
+                };
+                self.win.last_target_click = Some((pressed, now, self.win.cursor, count));
+                let modifiers = frus_widgets::ClickModifiers {
+                    count,
+                    ..self.click_modifiers()
+                };
                 let message = positional.or_else(|| {
                     self.win
                         .ui
@@ -8402,11 +8344,7 @@ impl<A: Application> App<A> {
                 });
                 // The spoken announcement of the effect — a sort, a selection — read off
                 // the clicked widget before `dispatch` rebuilds the tree.
-                let announce = self
-                    .win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), pressed))
+                let announce = frame_widget(&self.win.tree, &self.win.ui, pressed)
                     .and_then(|widget| widget.announce());
                 (message, announce)
             }
@@ -8449,11 +8387,7 @@ impl<A: Application> App<A> {
     /// either the second of one, and the double tap's message is sent in its place, or a
     /// first, which waits for [`DOUBLE_TAP_TIMEOUT`] before it is a tap (milestone 581).
     fn double_tap(&mut self, id: WidgetId, message: Option<A::Message>) -> Option<A::Message> {
-        let Some(double) = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let Some(double) = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.on_double_tap())
         else {
             return message;
@@ -9143,14 +9077,9 @@ impl<A: Application> App<A> {
                     .get(id)
                     .map(|e| e.cursor)
                     .unwrap_or(0);
-                let cursor = self
-                    .win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), *id))
-                    .and_then(|widget| {
-                        widget.cursor_at(local_x, local_y, rect.width, scroll_cursor)
-                    });
+                let cursor = frame_widget(&self.win.tree, &self.win.ui, *id).and_then(|widget| {
+                    widget.cursor_at(local_x, local_y, rect.width, scroll_cursor)
+                });
                 if let Some(at) = cursor {
                     let edit = self.win.runtime.edits.entry(*id).or_default();
                     if edit.anchor.is_none() {
@@ -9173,11 +9102,7 @@ impl<A: Application> App<A> {
                     + grab.y
                     + self.win.runtime.scroll.get(id).map(|s| s.1).unwrap_or(0.0);
                 let edit = self.win.runtime.edits.get(id).copied().unwrap_or_default();
-                let moved = self
-                    .win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), *id))
+                let moved = frame_widget(&self.win.tree, &self.win.ui, *id)
                     .and_then(|widget| widget.cursor_at(local_x, local_y, rect.width, edit.cursor))
                     .and_then(|to| crate::selection::drag(edit, *handle, to.offset));
                 if let Some(moved) = moved {
@@ -9312,10 +9237,7 @@ impl<A: Application> App<A> {
                     .as_ref()
                     .and_then(|ui| ui.drop_zone_at(self.win.cursor))
                     .filter(|zone| {
-                        self.win
-                            .tree
-                            .as_ref()
-                            .and_then(|tree| find_widget(tree.as_ref(), zone.id))
+                        frame_widget(&self.win.tree, &self.win.ui, zone.id)
                             .is_some_and(|widget| widget.accepts_drag(payload))
                     })
                     .map(|zone| zone.id);
@@ -9654,12 +9576,8 @@ impl<A: Application> App<A> {
         if !self.win.runtime.refresh_release(host) {
             return;
         }
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), host))
-            .and_then(|widget| widget.on_refresh());
+        let message =
+            frame_widget(&self.win.tree, &self.win.ui, host).and_then(|widget| widget.on_refresh());
         if let Some(message) = message {
             self.dispatch(message);
         }
@@ -9806,11 +9724,7 @@ impl<A: Application> App<A> {
     /// the Kanban cards and drop zones, which are not clickable.
     fn reorderable_at(&self, point: Point) -> Option<(WidgetId, usize, bool)> {
         let id = self.win.ui.as_ref()?.reorderable_at(point)?;
-        let widget = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))?;
+        let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
         // A target-**only** widget, a drop zone: reorderable but not grabbable, so no
         // drag starts on it. Dropping still aims at it, through `ui.reorderable_at`.
         if !widget.reorder_draggable() {
@@ -10359,11 +10273,7 @@ impl<A: Application> App<A> {
         else {
             return;
         };
-        let widget = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), source.id));
+        let widget = frame_widget(&self.win.tree, &self.win.ui, source.id);
         // A rich item paints its background itself and its content through children,
         // under other owners, so the whole subtree is captured — the same reason the
         // reorder ghost does.
@@ -10458,7 +10368,7 @@ impl<A: Application> App<A> {
     /// The innermost detector that takes a drag under the pointer, with the way it drags.
     fn pan_target(&self) -> Option<(WidgetId, frus_widgets::PanAxis)> {
         let (id, _) = self.win.ui.as_ref()?.pan_at(self.win.cursor)?;
-        let axis = find_widget(self.win.tree.as_ref()?.as_ref(), id)?.pan_axis()?;
+        let axis = frame_widget(&self.win.tree, &self.win.ui, id)?.pan_axis()?;
         Some((id, axis))
     }
 
@@ -10477,12 +10387,7 @@ impl<A: Application> App<A> {
     fn send_pan(&mut self, id: WidgetId, event: frus_widgets::PanEvent) {
         let rtl = self.is_rtl();
         let value = self.win.runtime.value(id);
-        let (message, moved, released) = match self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-        {
+        let (message, moved, released) = match frame_widget(&self.win.tree, &self.win.ui, id) {
             Some(widget) => {
                 // A widget whose own value the drag moves — a switch's thumb (milestone
                 // 638): held where the finger puts it, and asked what letting go there
@@ -10521,12 +10426,8 @@ impl<A: Application> App<A> {
     /// last `on_drag` about where the value finished would be a slider that settles
     /// somewhere its own final message never mentioned.
     fn dispatch_drag_edge(&mut self, id: WidgetId, edge: Edge, fraction: f32) {
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-            .and_then(|widget| match edge {
+        let message =
+            frame_widget(&self.win.tree, &self.win.ui, id).and_then(|widget| match edge {
                 Edge::Start => widget.on_drag_start(fraction),
                 Edge::End => widget.on_drag_end(fraction),
             });
@@ -10547,11 +10448,7 @@ impl<A: Application> App<A> {
             // The widget paints the thumb it took raised and on top.
             self.win.runtime.input.thumb = Some((id, thumb));
         }
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let message = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.on_thumb_drag(thumb, moment, fraction));
         if let Some(message) = message {
             self.dispatch(message);
@@ -10561,16 +10458,11 @@ impl<A: Application> App<A> {
     /// One moment of a value drag: `dx` for a handle that accumulates, else the `value`
     /// the drag's track says this moment stands for — `None` when it changes nothing.
     fn apply_widget_drag(&mut self, id: WidgetId, dx: f32, value: Option<f32>) {
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-            .and_then(|widget| {
-                widget
-                    .on_drag_delta(dx)
-                    .or_else(|| value.and_then(|v| widget.on_drag(v)))
-            });
+        let message = frame_widget(&self.win.tree, &self.win.ui, id).and_then(|widget| {
+            widget
+                .on_drag_delta(dx)
+                .or_else(|| value.and_then(|v| widget.on_drag(v)))
+        });
         if let Some(message) = message {
             self.dispatch(message);
         }
@@ -10686,6 +10578,8 @@ impl<A: Application> App<A> {
                 stroke,
                 keyboard: self.keyboard(),
                 at: self.click_clock(),
+                // The frame fills it in from the list the row is in.
+                page: 0,
             };
             let outcome = if repeat_activation {
                 None
@@ -10696,9 +10590,14 @@ impl<A: Application> App<A> {
                     .and_then(|ui| ui.row_key(focused, key, &self.win.runtime))
             };
             if let Some(outcome) = outcome {
-                if let Some(next) = outcome.focus {
-                    self.win.runtime.input.focused = Some(next);
-                    self.win.runtime.region = None;
+                // A row not built yet takes the focus when the next frame builds it
+                // (milestone 858); until then the row that has it keeps it.
+                self.win.pending_row_focus = outcome.pending;
+                if outcome.focus.is_some() || outcome.pending.is_some() {
+                    if let Some(next) = outcome.focus {
+                        self.win.runtime.input.focused = Some(next);
+                        self.win.runtime.region = None;
+                    }
                     // At once, as a tree view's keys move it: a glide down ten thousand rows
                     // to End would hold the focus on a row not built for its whole length.
                     for (area, offset) in outcome.scrolls {
@@ -10766,12 +10665,8 @@ impl<A: Application> App<A> {
         // by one, or the focus out of the field.
         if self.apple_keys && self.meta {
             if let Some(key) = apple_arrow_jump(&event.logical_key, self.shift) {
-                let is_text = self
-                    .win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), focused))
-                    .is_some_and(is_text_field);
+                let is_text =
+                    frame_widget(&self.win.tree, &self.win.ui, focused).is_some_and(is_text_field);
                 if is_text {
                     self.win.goal_x = None;
                     self.apply_key(focused, key);
@@ -10819,11 +10714,7 @@ impl<A: Application> App<A> {
                         word: self.word(),
                     }
                 };
-                let widget = self
-                    .win
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| find_widget(tree.as_ref(), focused));
+                let widget = frame_widget(&self.win.tree, &self.win.ui, focused);
                 // A reorderable header moves its column by one; we capture its
                 // position to announce it, the keyboard being how screen-reader
                 // users reorder.
@@ -10846,12 +10737,8 @@ impl<A: Application> App<A> {
                 }
             }
 
-            let is_text = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), focused))
-                .is_some_and(is_text_field);
+            let is_text =
+                frame_widget(&self.win.tree, &self.win.ui, focused).is_some_and(is_text_field);
             let navigates =
                 !is_text || matches!(direction, FocusDirection::Up | FocusDirection::Down);
             if navigates {
@@ -10888,11 +10775,7 @@ impl<A: Application> App<A> {
                     doc: self.primary(),
                 }
             };
-            let handled = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), focused))
+            let handled = frame_widget(&self.win.tree, &self.win.ui, focused)
                 .map(|widget| widget.on_key(&key));
             if let Some(KeyResponse::Handled(message)) = handled {
                 if let Some(message) = message {
@@ -10910,11 +10793,7 @@ impl<A: Application> App<A> {
             event.logical_key,
             WinitKey::Named(NamedKey::Enter) | WinitKey::Named(NamedKey::Space)
         ) {
-            let widget = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), focused))
+            let widget = frame_widget(&self.win.tree, &self.win.ui, focused)
                 .filter(|widget| widget.focusable());
             let message = widget.and_then(|widget| widget.on_click());
             if let Some(message) = message {
@@ -10956,11 +10835,7 @@ impl<A: Application> App<A> {
         // pointer to hold or right-click with (milestone 568). Only a text field has
         // one, and it is opened on the field that has the focus.
         if opens_selection_bar(&event.logical_key, self.shift)
-            && self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), focused))
+            && frame_widget(&self.win.tree, &self.win.ui, focused)
                 .is_some_and(|widget| widget.text_value().is_some())
         {
             self.show_selection_toolbar(focused);
@@ -11123,12 +10998,7 @@ impl<A: Application> App<A> {
                 .runtime
                 .input
                 .focused
-                .and_then(|id| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
-                })
+                .and_then(|id| frame_widget(&self.win.tree, &self.win.ui, id))
                 .is_some_and(wants_keyboard)
     }
 
@@ -11271,11 +11141,7 @@ impl<A: Application> App<A> {
             .get(&id)
             .map(|e| e.position())
             .unwrap_or_default();
-        let moved = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let moved = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.caret_vertical(width, cursor, down, page, self.win.goal_x));
         let Some((new_cursor, goal)) = moved else {
             return false;
@@ -11308,11 +11174,7 @@ impl<A: Application> App<A> {
             .get(&id)
             .map(|e| e.cursor)
             .unwrap_or(0);
-        let word = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let word = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.word_at(cursor))
             .filter(|(start, end)| start < end);
         let Some((start, end)) = word else {
@@ -11347,7 +11209,7 @@ impl<A: Application> App<A> {
         let rect = self.win.ui.as_ref()?.widget_rect(id)?;
         let edit = self.win.runtime.edits.get(&id).copied()?;
         let scroll_y = self.win.runtime.scroll.get(&id).map(|s| s.1).unwrap_or(0.0);
-        let handles = find_widget(self.win.tree.as_ref()?.as_ref(), id)?
+        let handles = frame_widget(&self.win.tree, &self.win.ui, id)?
             .selection_handles(rect.width, &edit, scroll_y)?;
         let local = Point::new(self.win.cursor.x - rect.x, self.win.cursor.y - rect.y);
         let handle = crate::selection::grab(&handles, local)?;
@@ -11371,11 +11233,7 @@ impl<A: Application> App<A> {
         self.win.runtime.selection_toolbar = None;
         let was = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
         let mut edit = was;
-        let widget = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id));
+        let widget = frame_widget(&self.win.tree, &self.win.ui, id);
         // What the field held before the key: half of an undo step, and the half the
         // application owns.
         let before = widget
@@ -11421,11 +11279,7 @@ impl<A: Application> App<A> {
         // character, a length limit may have swallowed it, a read-only field ignores it,
         // and an Enter submits instead of typing. The value is read again from the tree
         // the dispatch has just rebuilt, so what is recorded is what happened.
-        let after = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let after = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value())
             .map(str::to_owned);
         match (before, after) {
@@ -11491,11 +11345,7 @@ impl<A: Application> App<A> {
     /// moved — Ctrl+Z on anything that is not a field, or with nothing left to undo, moves
     /// nothing and says so.
     fn step_history(&mut self, id: WidgetId, forward: bool) -> bool {
-        let value = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let value = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value())
             .map(str::to_owned);
         let Some(value) = value else {
@@ -11511,11 +11361,7 @@ impl<A: Application> App<A> {
         let Some(target) = target else {
             return false;
         };
-        let message = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let message = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.replace_value(target.value.clone()));
         // The caret goes back with the text — an undo that restores the value and leaves
         // the caret at the end has done half the job.
@@ -11572,11 +11418,7 @@ impl<A: Application> App<A> {
         else {
             return;
         };
-        let metrics = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let metrics = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_metrics(vp.width, cursor));
         let Some((content_h, visible_h, caret_top, caret_h)) = metrics else {
             return;
@@ -11597,11 +11439,7 @@ impl<A: Application> App<A> {
     /// to copy — no selection, or a field that gives its text to nobody (a masked one).
     fn copy_selection(&mut self, id: WidgetId) -> bool {
         let edit = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
-        let text = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let text = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.selected_text(&edit));
         match text {
             Some(text) => {
@@ -12029,6 +11867,7 @@ impl<A: Application> App<A> {
             shift: self.shift,
             primary: self.primary(),
             alt: self.alt,
+            count: 0,
         }
     }
 
@@ -12120,11 +11959,7 @@ impl<A: Application> App<A> {
         let Some(cursor) = self.win.runtime.edits.get(&id).map(|edit| edit.cursor) else {
             return;
         };
-        let misspelled = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let misspelled = frame_widget(&self.win.tree, &self.win.ui, id)
             .filter(|widget| widget.ime().spell_check)
             .and_then(|widget| widget.text_value())
             .and_then(|text| frus_widgets::misspelled_word_at(text, cursor));
@@ -12145,21 +11980,13 @@ impl<A: Application> App<A> {
     /// typing would have sent, with the caret after it: a correction, a deleted word, what a
     /// "process text" action answered (milestone 829).
     fn replace_in_field(&mut self, id: WidgetId, start: usize, end: usize, with: &str) {
-        let Some((value, caret)) = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let Some((value, caret)) = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value())
             .map(|text| crate::textservices::replace_chars(text, start, end, with))
         else {
             return;
         };
-        let Some(message) = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
+        let Some(message) = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.replace_value(value))
         else {
             return;
@@ -12183,11 +12010,7 @@ impl<A: Application> App<A> {
     /// The misspelled word at field `id`'s caret, as the spell checker last found it.
     fn misspelled_at_caret(&self, id: WidgetId) -> Option<frus_widgets::SpellCheckSpan> {
         let cursor = self.win.runtime.edits.get(&id)?.cursor;
-        let widget = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))?;
+        let widget = frame_widget(&self.win.tree, &self.win.ui, id)?;
         frus_widgets::misspelled_word_at(widget.text_value()?, cursor)
     }
 
@@ -12206,12 +12029,7 @@ impl<A: Application> App<A> {
             else {
                 return;
             };
-            let Some(widget) = self
-                .win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
-            else {
+            let Some(widget) = frame_widget(&self.win.tree, &self.win.ui, id) else {
                 return;
             };
             let read_only = !widget.takes_typing();
@@ -12349,11 +12167,7 @@ impl<A: Application> App<A> {
             EditAction::DeleteMisspelled => {
                 self.hide_selection_toolbar();
                 let range = self.misspelled_at_caret(id).and_then(|word| {
-                    let text = self
-                        .win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))?
+                    let text = frame_widget(&self.win.tree, &self.win.ui, id)?
                         .text_value()?
                         .to_owned();
                     Some(crate::textservices::delete_word_range(
@@ -12378,20 +12192,14 @@ impl<A: Application> App<A> {
         // one under it that answers, so that a context menu round a coloured surface hears
         // the click the surface stopped (milestone 809).
         let answers = |id: WidgetId| {
-            self.win
-                .tree
-                .as_ref()
-                .and_then(|tree| find_widget(tree.as_ref(), id))
+            frame_widget(&self.win.tree, &self.win.ui, id)
                 .and_then(|widget| widget.on_secondary_tap_at(self.win.cursor))
         };
         let secondary = self.win.ui.as_ref().and_then(|ui| {
             let top = ui.hit(self.win.cursor)?;
             answers(top).or_else(|| {
                 let field = ui.focus_hit(self.win.cursor).is_some_and(|(id, _)| {
-                    self.win
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| find_widget(tree.as_ref(), id))
+                    frame_widget(&self.win.tree, &self.win.ui, id)
                         .is_some_and(|widget| widget.text_value().is_some())
                 });
                 if field {
@@ -12427,19 +12235,14 @@ impl<A: Application> App<A> {
         } else {
             0
         };
-        let cursor = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|tree| find_widget(tree.as_ref(), id))
-            .and_then(|widget| {
-                widget.cursor_at(
-                    self.win.cursor.x - rect.x,
-                    self.win.cursor.y - rect.y + scroll_y,
-                    rect.width,
-                    scroll_cursor,
-                )
-            });
+        let cursor = frame_widget(&self.win.tree, &self.win.ui, id).and_then(|widget| {
+            widget.cursor_at(
+                self.win.cursor.x - rect.x,
+                self.win.cursor.y - rect.y + scroll_y,
+                rect.width,
+                scroll_cursor,
+            )
+        });
         // Only a text field has a bar; a button under the pointer is not one.
         let Some(at) = cursor else {
             self.hide_selection_toolbar();
@@ -15112,6 +14915,41 @@ pub mod testing {
                 .last_frame_stats()
         }
 
+        /// The component subtrees whose layout fingerprint the last frame took as kept, and
+        /// those it took again (milestone 857).
+        pub fn layout_prints(&self) -> (u32, u32) {
+            self.shell
+                .win
+                .runtime
+                .layout_cache
+                .borrow()
+                .last_frame_prints()
+        }
+
+        /// Forgets every kept layout and fingerprint, so the next frame lays out from scratch:
+        /// the frame a kept one is checked against (milestone 857).
+        #[cfg(test)]
+        pub(crate) fn forget_layout(&mut self) {
+            self.shell.win.runtime.forget_layouts();
+        }
+
+        /// The reader's font size, as the platform reports it, from the next frame on.
+        #[cfg(test)]
+        pub(crate) fn set_text_scale(&mut self, scale: f32) {
+            self.shell.platform.text_scaler = scale;
+        }
+
+        /// What the last frame spent finding out which subtrees could be given back, in
+        /// milliseconds (milestone 857).
+        pub fn survey_time(&self) -> f32 {
+            self.shell
+                .win
+                .runtime
+                .paint_cache
+                .borrow()
+                .last_survey_time()
+        }
+
         /// Forgets what the paint cache kept, so the next frame paints everything: the frame
         /// a kept one is checked against (milestone 856).
         #[cfg(test)]
@@ -15591,6 +15429,13 @@ pub mod testing {
             self.shell.press_stroke(stroke);
         }
 
+        /// A turn of the mouse wheel at `at`: `dy` logical pixels, positive up the page, as a
+        /// wheel notch scrolls (milestone 858).
+        pub fn wheel(&mut self, at: Point, dy: f32) {
+            self.shell.win.cursor = at;
+            self.shell.wheel_scroll(0.0, dy);
+        }
+
         /// The two handles of a selection area's touch selection, on the surface, if it has them.
         pub fn area_handles(&self) -> Option<[frus_widgets::SelectionHandle; 2]> {
             self.shell.region_handles().map(|(_, handles)| handles)
@@ -15747,6 +15592,11 @@ pub mod testing {
                 })
                 .collect();
             s.win.ui = Some(ui);
+            adopt_row_focus(
+                &mut s.win.pending_row_focus,
+                s.win.ui.as_ref(),
+                &mut s.win.runtime,
+            );
             s.sync_regions(false);
             s.follow_autoscrolled_selection();
             // As the shell does after every frame: focus that vanished goes back, and a

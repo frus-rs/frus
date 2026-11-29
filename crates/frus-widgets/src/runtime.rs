@@ -885,6 +885,10 @@ pub struct Runtime {
     /// The shape of each list the last frame laid out, so that a request for an item can be
     /// turned into an offset (milestone 719).
     pub(crate) list_shapes: RefCell<HashMap<WidgetId, crate::list::ListShape>>,
+    /// The rows of virtualised lists the focused stop was in the last frame, outermost first,
+    /// as `(list, index, key)` (milestone 858): the next frame builds them in view or not, so that
+    /// a focused row scrolled away keeps the focus and answers its keys.
+    pub(crate) focus_rows: RefCell<Vec<(WidgetId, usize, Option<u64>)>>,
     /// What each file tree keeps between keys: where a range selection starts and the
     /// letters typed to find a row (milestone 855).
     pub(crate) file_trees: RefCell<HashMap<WidgetId, std::rc::Rc<crate::filetree::TreeKeys>>>,
@@ -920,6 +924,9 @@ pub struct Runtime {
     /// **Repaint**-boundary cache (primitives + interactions retained per boundary,
     /// from one frame to the next). Same interior mutability.
     pub paint_cache: RefCell<crate::paintcache::PaintCache>,
+    /// Which widgets' interaction state changed, frame by frame: what tells a kept subtree
+    /// its nodes' statuses stood without asking each node (milestone 857).
+    pub(crate) status_watch: RefCell<crate::statuswatch::StatusWatch>,
     /// Where each [`crate::AnimatedSize`] box is on its way from one size to the next
     /// (milestone 594). Behind a `RefCell` for the same reason as the layout cache: the
     /// layout sees a child's new size, and it holds only a shared reference.
@@ -1013,6 +1020,121 @@ impl Runtime {
 }
 
 impl Runtime {
+    /// Forgets every kept layout, layout fingerprint and nested layout: the next frame lays out
+    /// from scratch (for tests that compare a frame with one computed from nothing).
+    #[doc(hidden)]
+    pub fn forget_layouts(&self) {
+        self.layout_cache.borrow_mut().forget();
+        *self.nested_layouts.borrow_mut() = Default::default();
+    }
+
+    /// Hands `part` each piece of per-widget state a node's status or the survey of a kept
+    /// subtree reads (milestone 857): `(widget, which piece, a hash of it)`. What the
+    /// [`StatusWatch`](crate::statuswatch::StatusWatch) digests; a piece left out here is a
+    /// change a kept subtree would not see, which a debug build catches against the survey.
+    pub(crate) fn status_parts(&self, part: &mut dyn FnMut(WidgetId, u8, u64)) {
+        fn of(value: impl std::hash::Hash) -> u64 {
+            use std::hash::Hasher;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            value.hash(&mut h);
+            h.finish()
+        }
+        let color = |c: Color| [c.r, c.g, c.b, c.a].map(f32::to_bits);
+        for (id, a) in &self.anims {
+            part(
+                *id,
+                0,
+                of([a.hover, a.focus, a.press, a.opacity].map(f32::to_bits)),
+            );
+        }
+        for (id, v) in &self.values {
+            part(*id, 1, of(v.current.to_bits()));
+        }
+        for id in &self.placed_values {
+            part(*id, 2, 0);
+        }
+        for (id, c) in &self.colors {
+            part(*id, 3, of(color(c.current)));
+        }
+        for (id, r) in &self.radii {
+            let r = r.current;
+            part(
+                *id,
+                4,
+                of([r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(f32::to_bits)),
+            );
+        }
+        for (id, t) in &self.transforms {
+            let t = t.current;
+            part(
+                *id,
+                5,
+                of([t.scale_x, t.scale_y, t.rotation].map(f32::to_bits)),
+            );
+        }
+        for (id, o) in &self.offsets {
+            part(*id, 6, of([o.current.0, o.current.1].map(f32::to_bits)));
+        }
+        for (id, s) in &self.text_styles {
+            part(*id, 7, of(format!("{:?}", s.current)));
+        }
+        for (id, (x, y)) in &self.scroll {
+            part(*id, 8, of([x.to_bits(), y.to_bits()]));
+        }
+        for (id, ripples) in &self.ink {
+            use std::hash::Hasher;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ripples.hash_state(&mut h);
+            part(*id, 9, h.finish());
+        }
+        if let Some(region) = &self.region {
+            for (id, range) in &region.ranges {
+                part(*id, 10, of((range, region.bar)));
+            }
+            if region.handles {
+                for (end, point) in [region.start, region.end].into_iter().enumerate() {
+                    if let Some(point) = point {
+                        part(point.text, 11, of((end, point.index)));
+                    }
+                }
+            }
+        }
+        let input = &self.input;
+        if let Some(id) = input.hovered {
+            part(
+                id,
+                12,
+                of(input.hover_cursor.map(|p| [p.x.to_bits(), p.y.to_bits()])),
+            );
+        }
+        if let Some(id) = input.pressed {
+            part(id, 13, 0);
+        }
+        if let Some(id) = input.focused {
+            let edit = self.edits.get(&id).map(|edit| {
+                (
+                    edit.cursor,
+                    edit.affinity,
+                    edit.selection_range(),
+                    edit.composing,
+                )
+            });
+            part(id, 14, of((edit, self.caret_hidden)));
+        }
+        if let Some((id, thumb)) = input.thumb {
+            part(id, 15, of(thumb));
+        }
+        if let Some(id) = self.drag_over {
+            part(id, 16, 0);
+        }
+        if let Some(id) = self.selection_handles {
+            part(id, 17, 0);
+        }
+        if let Some(mark) = self.selection_toolbar {
+            part(mark.id, 18, of(mark.can_paste));
+        }
+    }
+
     /// A widget's animated hover progress.
     pub fn hover_progress(&self, id: WidgetId) -> f32 {
         self.anims.get(&id).map(|a| a.hover).unwrap_or(0.0)
