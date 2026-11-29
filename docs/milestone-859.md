@@ -63,7 +63,10 @@ When a request carries `_meta.progressToken` (a string or a number), its thread 
 `message`, never after the request is cancelled and always before its answer:
 
 - `launch_app`: "Building and starting <id>", then the newest line of the run (cargo's
-  `Compiling …`, frus's own messages), at most twice a second, each line once;
+  `Compiling …`, frus's own messages), at most twice a second, each line once, and when the
+  wait is over, the newest line not said yet, before the answer (CI's Linux machine built the
+  stdio test's application in less than the first half second, and the client heard only
+  that the build had begun);
 - `hot_reload`, `hot_restart`, `app_status` with `wait_seconds`: the same while they wait;
 - `run_tests`, `analyze`: "Running frus test", then the newest line `frus test` or
   `frus analyze` wrote (their output is now read line by line instead of to its end).

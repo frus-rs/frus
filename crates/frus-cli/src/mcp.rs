@@ -569,10 +569,14 @@ impl Shared {
         let mut said = self.lock().next_line;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            if self.wait_until(left.min(Duration::from_millis(500)), &mut done) {
-                return true;
+            let over = self.wait_until(left.min(Duration::from_millis(500)), &mut done);
+            if cancelled() {
+                return over;
             }
-            if cancelled() || Instant::now() >= deadline {
+            // A wait over before its first half second (a build with nothing to do, a fast
+            // machine) still says the newest line it saw, before the answer: without it a
+            // client heard only that the build had begun.
+            if !over && Instant::now() >= deadline {
                 return false;
             }
             let newest = {
@@ -586,6 +590,9 @@ impl Shared {
             if let Some((number, text)) = newest {
                 said = number + 1;
                 progress(&text);
+            }
+            if over {
+                return true;
             }
         }
     }
