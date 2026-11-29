@@ -406,6 +406,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.built_mark())
     }
 
+    fn awaits_build(&self) -> bool {
+        self.inner.as_ref().is_some_and(|w| w.awaits_build())
+    }
+
     fn decorative(&self) -> bool {
         self.inner.as_ref().is_some_and(|w| w.decorative())
     }

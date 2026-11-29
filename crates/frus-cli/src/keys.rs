@@ -11,7 +11,8 @@
 //! When the input is not a terminal (an editor drives the run through a pipe), keys arrive as
 //! lines instead, and the first character of each counts. With `--machine`, each line is a JSON
 //! command instead — `{"id":1,"method":"app.restart","params":{"fullRestart":false}}` — answered
-//! on standard output.
+//! on standard output. `app.abandon` abandons the rebuild a restart asked for: the build stops
+//! and the running application is left as it was.
 
 use std::io::{IsTerminal, Read};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -103,6 +104,10 @@ fn commands() -> Receiver<char> {
                 continue;
             };
             crate::report::line(&answer);
+            // A restart's rebuild can be abandoned from now on, before it begins too.
+            if matches!(key, Some('r' | 'R')) {
+                crate::cargo::restart_asked();
+            }
             if let Some(key) = key {
                 if !hand_on(&send, key) {
                     break;
@@ -131,6 +136,13 @@ fn read_command(line: &str) -> Option<(crate::json::Value, Option<char>)> {
         return Some((answer, None));
     };
     let id = command.get("id").cloned().unwrap_or(Value::Null);
+    // Abandoning a restart's rebuild is done here, at once: the run's loop is busy with that
+    // rebuild and reads no key until it ends (milestone 859). The answer says whether there was
+    // one to abandon.
+    if command.get("method").and_then(Value::as_str) == Some("app.abandon") {
+        let abandoned = crate::cargo::abandon();
+        return Some((object([("id", id), ("result", abandoned.into())]), None));
+    }
     let key = command_key(&command);
     let answer = match key {
         Some(_) => object([("id", id), ("result", true.into())]),
