@@ -193,6 +193,9 @@ writes a `.mcp.json` that registers it:
 {"mcpServers": {"frus": {"command": "frus", "args": ["mcp"]}}}
 ```
 
+Its resources hand the agent the running application's tree, log and screenshot, the project,
+and every frus guide (shipped inside the program, at its version); its prompts walk it through
+a layout overflow, a new screen, a broken build or a UI check; long calls report their progress.
 The tools and how to add the server to other agents are in `docs/guide/mcp.md`.
 
 ## For editors: `frus daemon` and `frus run --machine`

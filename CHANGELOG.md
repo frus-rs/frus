@@ -8,11 +8,25 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 858 so far, each documenting the objective, the alternatives
+> record — one per step, 859 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **`frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild**
+  (J859, L-053, L-043). Resources: the running application's widget tree, log and screenshot
+  (`frus://app/...`), the project (`frus://project`: package, platforms, the locked frus
+  version, build directory, `Cargo.toml`), and every guide of the documentation, shipped inside
+  the program at its version (`frus://guide/<name>`). Prompts: `diagnose_layout_overflow`,
+  `add_screen`, `fix_build_errors`, `check_ui_change`. A client that sends a `progressToken`
+  hears `notifications/progress` while `launch_app`, `hot_reload`, `hot_restart`, `app_status`
+  with a wait, `run_tests` and `analyze` work: the newest line of the build or the command. A
+  cancelled `hot_reload` or `hot_restart` now abandons the rebuild it asked `frus run` for
+  (the new machine command `app.abandon`), and the running application is left as it was.
+  The process-tree kill was checked against macOS's `kill` and `pgrep` and is tested on Linux
+  and macOS. The bar over a text selection sees the page's scope like every overlay, now
+  tested. Preparing an open overlay, measured at about a third of a frame, is now done on
+  the frames that rebuild, not on every frame it is drawn.
 - **What was not built is not walked again to be checked** (J857, L-042, part of #224). A
   component that was not built gives its layout fingerprint as it was, under its built mark
   and what the walk carries into it (the theme and the surface, compared by value, the
