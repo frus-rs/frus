@@ -8,7 +8,7 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 857 so far, each documenting the objective, the alternatives
+> record — one per step, 858 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
@@ -29,6 +29,23 @@ any release may break.
   0.6 ms. `LayoutCache::last_frame_prints`, `PaintCache::last_survey_time` and
   `Runtime::forget_layouts` (hidden) are new diagnostics.
 
+- **Every virtualised list answers the keyboard; the file tree drags, double-clicks and pages**
+  (J858, L-048). A row of a lazy list — a button, a check box, a tile — answered no Enter,
+  Space, Left, Right, Home or End, no double or secondary click: the shell looked the focused
+  widget up in the retained tree, which never holds a list's rows. The frame now keeps the
+  widgets it built until the next one (`Ui::built_widget`), and every lookup the shell makes
+  sees them. A tappable `ListTile` takes the focus. `ListView::keyboard_navigation(true)`
+  gives a list a desktop list's keys — Up and Down (Left and Right across), Home, End, Page Up
+  and Page Down — to rows not built yet as much as built ones, keeping the same control of a
+  row with several, the row scrolled into view (`RowSlot`, `Ui::list_stop`, `Ui::list_page`,
+  `RowKey::page`); the virtualised `Table`'s check boxes use it. The row with the focus stays
+  built when the wheel takes it out of view, so its keys go on working. `FileTree`: a double
+  click activates (`ClickModifiers::count`, counted by the shell, so the first click still
+  selects at once), Page Up and Page Down, `*` opens every sibling folder, and rows can be
+  dragged into folders (`on_move(id, folder)`, `drag_on_long_press`, `drop_color` in
+  `FileTreeTheme`), the tree scrolling near its edges. On Android a tree is a hierarchical
+  collection that says when it is multiselectable. **Changed:** `ClickModifiers` and `RowKey`
+  have a new field each; a tappable `ListTile` is now a Tab stop.
 - **A change paints what changed, and the rest is given back** (J856, L-042, part of #224).
   Every component is now a boundary of the paint cache: one that was not built again gives
   back what its subtree painted and registered the frame before (its primitives, hit

@@ -21,7 +21,8 @@ use std::rc::Rc;
 use crate::shortcuts::KeyStroke;
 use crate::TargetPlatform;
 
-/// The modifiers held for a click (milestone 855).
+/// The modifiers held for a click (milestone 855), and how many clicks in a row it is
+/// (milestone 858).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClickModifiers {
     /// Shift.
@@ -31,12 +32,23 @@ pub struct ClickModifiers {
     pub primary: bool,
     /// Alt / Option.
     pub alt: bool,
+    /// Which click of a run on the same target this is: `1` for a single click, `2` for the
+    /// second of a double click, and so on — clicks closer together than the double-tap
+    /// timeout, and near enough to one another. `0` when nobody counted, as for a click an
+    /// assistive technology sends. A double click is told without the first click waiting,
+    /// so a row can select on the first and open on the second, as a desktop list does.
+    pub count: u32,
 }
 
 impl ClickModifiers {
     /// Whether nothing is held.
     pub const fn none(&self) -> bool {
         !(self.shift || self.primary || self.alt)
+    }
+
+    /// Whether it is the second click of a double click (or a later one).
+    pub const fn is_double(&self) -> bool {
+        self.count >= 2
     }
 }
 
@@ -52,6 +64,10 @@ pub struct RowKey {
     /// When it was pressed, in seconds on a clock that only goes forward — what a
     /// type-ahead measures the pause between two letters with.
     pub at: f32,
+    /// How many rows the window of the list the row is in holds, at least one — what Page Up
+    /// and Page Down move by (milestone 858). Filled in by [`Ui::row_key`](crate::Ui::row_key)
+    /// from the list's shape; `0` outside a list.
+    pub page: usize,
 }
 
 impl RowKey {

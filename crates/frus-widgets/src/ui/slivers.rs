@@ -233,6 +233,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     find_child_index: None,
                     hold_position: false,
                     item_text: None,
+                    navigation: false,
                 };
                 self.keep_rows_alive(*list_id, &description, rows);
             }
@@ -471,7 +472,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             along
                         };
                         out.push(Placed {
-                            widget: self.keep(item),
+                            widget: self.keep(item, cell),
                             id: cell,
                             rects,
                             main: r as f32 * m.row_stride - so,
@@ -576,7 +577,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         exactly(across, laid.child_extent, cross),
                     );
                     out.push(Placed {
-                        widget: self.keep(built),
+                        widget: self.keep(built, cid),
                         id: cid,
                         rects,
                         main: laid.child_position,
@@ -609,7 +610,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     build_deferred_at(item.as_ref(), row, &self.theme, runtime);
                     self.cached_rects(row, item.as_ref(), constraints)
                 };
-                (self.keep(item), Some(row), rects)
+                (self.keep(item, row), Some(row), rects)
             }
             ListItems::Owned(children) => {
                 let item = children[i].as_ref();

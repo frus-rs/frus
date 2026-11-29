@@ -885,6 +885,10 @@ pub struct Runtime {
     /// The shape of each list the last frame laid out, so that a request for an item can be
     /// turned into an offset (milestone 719).
     pub(crate) list_shapes: RefCell<HashMap<WidgetId, crate::list::ListShape>>,
+    /// The rows of virtualised lists the focused stop was in the last frame, outermost first,
+    /// as `(list, index, key)` (milestone 858): the next frame builds them in view or not, so that
+    /// a focused row scrolled away keeps the focus and answers its keys.
+    pub(crate) focus_rows: RefCell<Vec<(WidgetId, usize, Option<u64>)>>,
     /// What each file tree keeps between keys: where a range selection starts and the
     /// letters typed to find a row (milestone 855).
     pub(crate) file_trees: RefCell<HashMap<WidgetId, std::rc::Rc<crate::filetree::TreeKeys>>>,

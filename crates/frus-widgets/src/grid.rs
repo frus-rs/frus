@@ -580,6 +580,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for GridView<Msg> {
             find_child_index: None,
             hold_position: false,
             item_text: None,
+            navigation: false,
         })
     }
 

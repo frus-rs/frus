@@ -815,10 +815,19 @@ as welcome. A real use case is the best argument for moving an entry up.
   15 of a 400 px window). The keys of a desktop tree view — Right into a folder, Left up to the
   parent, Home, End, Enter, Space, type-ahead — move the focus to rows that are not built yet,
   through `Widget::on_row_key`, and `multi_select(true)` adds Ctrl/Cmd-click, Shift-click and
-  Shift+arrows, with `on_selection_change`. Drag and drop of rows is still not done.
-- **Workaround:** None needed; for drag and drop, move rows with commands of your own.
+  Shift+arrows, with `on_selection_change`. Since milestone 858 a double click activates, Page
+  Up and Page Down move a window, `*` opens every sibling folder, a focused row the wheel took
+  out of view keeps its keys, rows can be dragged into folders (`on_move`, the tree scrolling
+  near its edges), and Android hears a multiselectable tree. The same milestone made every
+  virtualised list's rows answer Enter, Space and the arrows (their widgets used to be dropped
+  with the frame), and `ListView::keyboard_navigation(true)` gives any list a desktop list's
+  keys. What is left: a drop goes into a folder, never between two rows, and moves one row at a
+  time.
+- **Workaround:** To insert a row at a place, or move a selection of several, use commands of
+  your own on the selection.
 - **Evidence:** [docs/milestone-811.md](docs/milestone-811.md),
-  [docs/milestone-855.md](docs/milestone-855.md)
+  [docs/milestone-855.md](docs/milestone-855.md),
+  [docs/milestone-858.md](docs/milestone-858.md)
 
 ## Tooling and hot reload
 
