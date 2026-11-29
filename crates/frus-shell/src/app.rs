@@ -1375,6 +1375,9 @@ struct WindowState<A: Application> {
     /// A finger came down on words in a selection area: a hold there selects the word under it
     /// and opens the bar (milestone 576).
     pending_region_hold: bool,
+    /// A finger came down on the barrier under an overlay, here (milestone 861): moved past
+    /// the slop, it is dragging across the scrim, and its release closes nothing.
+    barrier_press: Option<Point>,
     /// A finger came down outside the focused widget (milestone 750): where the focus goes
     /// if the press turns out to be a tap — lifted within the slop of where it landed,
     /// without having become a scroll or any other drag. A press that becomes one leaves
@@ -1560,6 +1563,7 @@ impl<A: Application> WindowState<A> {
             long_press_msg: None,
             pending_word: None,
             pending_region_hold: false,
+            barrier_press: None,
             pending_tap_focus: None,
             pending_field_press: None,
             caret: crate::caret::CaretBlink::new(),
@@ -7101,6 +7105,15 @@ impl<A: Application> App<A> {
     /// Pointer movement, mouse or finger: continues a drag under way, and otherwise
     /// updates the hover.
     fn pointer_move(&mut self) {
+        // A finger dragged across an overlay's scrim past the slop lets go of the barrier:
+        // its release is not a tap on it (milestone 861).
+        if let Some(at) = self.win.barrier_press {
+            let (dx, dy) = (self.win.cursor.x - at.x, self.win.cursor.y - at.y);
+            if dx.hypot(dy) > TOUCH_SLOP {
+                self.win.barrier_press = None;
+                self.win.runtime.input.pressed = None;
+            }
+        }
         if self.win.drag.is_some() {
             self.handle_drag();
             return;
@@ -7355,6 +7368,7 @@ impl<A: Application> App<A> {
         self.win.runtime.forget_restored_scroll();
         self.win.pending_tap_focus = None;
         self.win.pending_field_press = None;
+        self.win.barrier_press = None;
         // A first tap still waiting for its second is a tap after all if this press is not
         // that second one: somewhere else, or too late.
         self.poll_pending_tap(Instant::now());
@@ -7540,6 +7554,20 @@ impl<A: Application> App<A> {
 
         if press_at(&mut self.win.runtime, self.win.ui.as_ref(), self.win.cursor) {
             self.request_redraw();
+        }
+        // A finger on an overlay's barrier: a tap closes the overlay, a drag across the scrim
+        // does not (milestone 861). What is under the scrim takes no part in either.
+        if touch {
+            let pressed = self.win.runtime.input.pressed;
+            let barrier = self
+                .win
+                .ui
+                .as_ref()
+                .zip(pressed)
+                .is_some_and(|(ui, id)| ui.is_overlay_barrier(id));
+            if barrier {
+                self.win.barrier_press = Some(self.win.cursor);
+            }
         }
         // 2) Focus and caret placement, and the start of a text selection.
         let previously_focused = self.win.runtime.input.focused;
@@ -7937,6 +7965,7 @@ impl<A: Application> App<A> {
 
     fn pointer_up(&mut self) {
         let ended = self.win.drag.take();
+        self.win.barrier_press = None;
         // A finger that came down outside the focused widget and lifted as a tap: the focus
         // goes where the widget's `tap_outside` said (milestone 750).
         if let Some(pending) = self.win.pending_tap_focus.take() {
@@ -15494,6 +15523,14 @@ pub mod testing {
         /// The mouse moved to `at`, its button down.
         pub fn move_mouse(&mut self, at: Point) {
             self.pointer_of(PointerKind::Move, at, false);
+        }
+
+        /// The mouse's wheel turned by `(dx, dy)` logical pixels with the pointer at `at`, as a
+        /// wheel event delivers it (milestone 861).
+        pub fn wheel(&mut self, at: Point, dx: f32, dy: f32) {
+            self.move_mouse(at);
+            self.shell.win.runtime.forget_restored_scroll();
+            self.shell.wheel_scroll(dx, dy);
         }
 
         /// The mouse button lifted at `at`.

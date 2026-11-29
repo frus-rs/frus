@@ -658,6 +658,30 @@ struct BarrierBase {
     page_lists: usize,
 }
 
+/// The lengths of the registries a pointer is matched against, taken where an overlay laid a
+/// cover over the pages (milestone 861). What was registered before is **behind** that cover
+/// and takes nothing that lands on it: the page under a dialog's scrim neither scrolls under
+/// the wheel nor answers a drag, a long press or a hover. What the overlay's content
+/// registers comes after, and keeps working — a list inside the dialog still scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BehindCover {
+    hits: usize,
+    long_presses: usize,
+    scrollables: usize,
+    scrollbars: usize,
+    draggables: usize,
+    drag_sources: usize,
+    drop_zones: usize,
+    reorderables: usize,
+    interactives: usize,
+    hover_regions: usize,
+    pointer_listeners: usize,
+    pans: usize,
+    text_stops: usize,
+    sheets: usize,
+    dismissables: usize,
+}
+
 struct XformBase {
     hits: usize,
     long_presses: usize,
@@ -941,6 +965,12 @@ pub struct Ui<Msg = crate::callback::Callback> {
     /// Where a press lands **on an overlay** rather than on the pages under it: an overlay's
     /// box, and the whole window under one that a press outside dismisses (milestone 642).
     overlay_cover: Vec<Rect>,
+    /// What was registered behind each of [`overlay_cover`](Self::overlay_cover)'s boxes, one
+    /// for each (milestone 861).
+    cover_below: Vec<BehindCover>,
+    /// The barriers under overlays, the window-wide targets a press outside one lands on
+    /// (milestone 861).
+    barriers: Vec<WidgetId>,
     /// What overlays **paint** over the pages: each overlay's box, a tooltip's too, and the
     /// whole window under a scrim (milestone 802). A native view hosted above frus's surface
     /// leaves these out of its shape.
@@ -1239,6 +1269,18 @@ impl<Msg: Clone> Ui<Msg> {
         self.hits.iter().map(|hit| hit.rect)
     }
 
+    /// What was registered behind the **topmost** overlay cover holding `point` (milestone
+    /// 861): the lengths below which a registry's entries are under that overlay and take
+    /// nothing at `point`. All zero where no overlay covers it.
+    fn behind(&self, point: Point) -> BehindCover {
+        self.overlay_cover
+            .iter()
+            .zip(&self.cover_below)
+            .rev()
+            .find(|(rect, _)| rect.contains(point))
+            .map_or_else(BehindCover::default, |(_, below)| *below)
+    }
+
     /// Identity of the topmost clickable widget containing `point`.
     pub fn hit(&self, point: Point) -> Option<WidgetId> {
         self.hits
@@ -1250,8 +1292,9 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// Every press target containing `point`, the topmost first (milestone 809): what a
     /// press could reach if the ones above it let it through.
+    /// Those behind an overlay covering `point` are not among them (milestone 861).
     pub fn hits_at(&self, point: Point) -> impl Iterator<Item = WidgetId> + '_ {
-        self.hits
+        on_top(&self.hits, self.behind(point).hits)
             .iter()
             .rev()
             .filter(move |hit| hit.contains(point))
@@ -1403,6 +1446,14 @@ impl<Msg: Clone> Ui<Msg> {
         self.overlay_cover.iter().any(|r| r.contains(point))
     }
 
+    /// Whether `id` is the **barrier** under an overlay (milestone 861): the window-wide
+    /// target a press outside the overlay's content lands on. A finger that came down on one
+    /// and moved past the slop has not tapped it — it was dragging across a scrim — and the
+    /// shell lets the press go.
+    pub fn is_overlay_barrier(&self, id: WidgetId) -> bool {
+        self.barriers.contains(&id)
+    }
+
     /// Dismissal message of the **topmost** overlay (for Escape).
     pub fn top_dismiss(&self) -> Option<Msg> {
         self.dismisses.last().cloned()
@@ -1427,16 +1478,17 @@ impl<Msg: Clone> Ui<Msg> {
     /// The widget whose **long press** is the topmost containing `point` — the one
     /// [`long_press_at`](Self::long_press_at) answers for.
     pub fn long_press_target_at(&self, point: Point) -> Option<WidgetId> {
-        self.long_presses
+        on_top(&self.long_presses, self.behind(point).long_presses)
             .iter()
             .rev()
             .find(|hit| hit.contains(point))
             .map(|hit| hit.id)
     }
 
-    /// **Long-press** message of the topmost target containing `point`.
+    /// **Long-press** message of the topmost target containing `point` — none behind an
+    /// overlay covering it (milestone 861).
     pub fn long_press_at(&self, point: Point) -> Option<Msg> {
-        self.long_presses
+        on_top(&self.long_presses, self.behind(point).long_presses)
             .iter()
             .rev()
             .find(|hit| hit.contains(point))
@@ -1463,7 +1515,10 @@ impl<Msg: Clone> Ui<Msg> {
     /// The sheet whose panel is under `point`, the last one walked winning — which is
     /// the one painted on top.
     pub fn sheet_at(&self, point: Point) -> Option<&crate::sheet::SheetArea> {
-        self.sheets.iter().rev().find(|sheet| sheet.contains(point))
+        on_top(&self.sheets, self.behind(point).sheets)
+            .iter()
+            .rev()
+            .find(|sheet| sheet.contains(point))
     }
 
     /// The sheet `id`, when it is in the frame.
@@ -1483,7 +1538,7 @@ impl<Msg: Clone> Ui<Msg> {
     /// The topmost dismissible item containing `point` — the candidate a press has to
     /// weigh against the scrollable underneath it.
     pub fn dismissable_at(&self, point: Point) -> Option<Dismissable> {
-        self.dismissables
+        on_top(&self.dismissables, self.behind(point).dismissables)
             .iter()
             .rev()
             .find(|item| item.rect.contains(point))
@@ -1516,7 +1571,7 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// The topmost text in a selection area whose box contains `point`.
     pub fn text_stop_at(&self, point: Point) -> Option<crate::TextStop> {
-        self.text_stops
+        on_top(&self.text_stops, self.behind(point).text_stops)
             .iter()
             .rev()
             .find(|stop| stop.rect.contains(point))
@@ -1775,9 +1830,10 @@ impl<Msg: Clone> Ui<Msg> {
         (out, None)
     }
 
-    /// Topmost scrollable area containing `point`.
+    /// Topmost scrollable area containing `point`. One behind an overlay covering `point` —
+    /// the page under a dialog's scrim — is not under it (milestone 861).
     pub fn scroll_hit(&self, point: Point) -> Option<Scrollable> {
-        self.scrollables
+        on_top(&self.scrollables, self.behind(point).scrollables)
             .iter()
             .rev()
             .find(|area| area.viewport.contains(point))
@@ -1790,9 +1846,10 @@ impl<Msg: Clone> Ui<Msg> {
     /// [`Self::scroll_hit`] answers *which one is on top*, which is the right question for
     /// a wheel or a scrollbar. A finger asks a different one: a strip that only slides
     /// across, sitting in a page that only scrolls down, cannot take a drag downwards, and
-    /// the page behind it can. Deciding that needs the ones behind as well.
+    /// the page behind it can. Deciding that needs the ones behind as well — but not those
+    /// behind an overlay covering `point` (milestone 861).
     pub fn scroll_chain(&self, point: Point) -> impl Iterator<Item = Scrollable> + '_ {
-        self.scrollables
+        on_top(&self.scrollables, self.behind(point).scrollables)
             .iter()
             .rev()
             .filter(move |area| area.viewport.contains(point))
@@ -1981,7 +2038,7 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// Scrollbar thumb under `point` (to start a drag).
     pub fn scrollbar_at(&self, point: Point) -> Option<Scrollbar> {
-        self.scrollbars
+        on_top(&self.scrollbars, self.behind(point).scrollbars)
             .iter()
             .rev()
             .find(|bar| bar.interactive && bar.opacity > 0.0 && bar.thumb.contains(point))
@@ -1996,7 +2053,7 @@ impl<Msg: Clone> Ui<Msg> {
     /// can grab, so the reference lets a mouse coming near one bring it back first
     /// (`scrollbar.dart:766`); only then is it something to take hold of.
     pub fn scrollbar_near(&self, point: Point) -> Option<Scrollbar> {
-        self.scrollbars
+        on_top(&self.scrollbars, self.behind(point).scrollbars)
             .iter()
             .rev()
             .find(|bar| bar.interactive && bar.reach.contains(point))
@@ -2005,7 +2062,7 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// Topmost draggable widget under `point`: (id, its bounds).
     pub fn draggable_at(&self, point: Point) -> Option<(WidgetId, Rect)> {
-        self.draggables
+        on_top(&self.draggables, self.behind(point).draggables)
             .iter()
             .rev()
             .find(|(_, rect)| rect.contains(point))
@@ -2014,7 +2071,7 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// Topmost **drag source** under `point`, with what it carries.
     pub fn drag_source_at(&self, point: Point) -> Option<DragSource> {
-        self.drag_sources
+        on_top(&self.drag_sources, self.behind(point).drag_sources)
             .iter()
             .rev()
             .find(|source| source.rect.contains(point))
@@ -2028,7 +2085,7 @@ impl<Msg: Clone> Ui<Msg> {
 
     /// Topmost **drop target** under `point`.
     pub fn drop_zone_at(&self, point: Point) -> Option<DropZone> {
-        self.drop_zones
+        on_top(&self.drop_zones, self.behind(point).drop_zones)
             .iter()
             .rev()
             .find(|zone| zone.rect.contains(point))
@@ -2038,7 +2095,7 @@ impl<Msg: Clone> Ui<Msg> {
     /// Topmost **reorderable** widget under `point`: its id. The basis of reordering
     /// drag-and-drop (the source on press, the target on drop) — independent of clickability.
     pub fn reorderable_at(&self, point: Point) -> Option<WidgetId> {
-        self.reorderables
+        on_top(&self.reorderables, self.behind(point).reorderables)
             .iter()
             .rev()
             .find(|(_, rect)| rect.contains(point))
@@ -2053,7 +2110,7 @@ impl<Msg: Clone> Ui<Msg> {
     /// dropped on — see [`Widget::reorder_droppable`] — and the row it belongs to, which
     /// can, is the one behind it.
     pub fn reorderables_at(&self, point: Point) -> impl Iterator<Item = WidgetId> + '_ {
-        self.reorderables
+        on_top(&self.reorderables, self.behind(point).reorderables)
             .iter()
             .rev()
             .filter(move |(_, rect)| rect.contains(point))
@@ -2068,7 +2125,7 @@ impl<Msg: Clone> Ui<Msg> {
     /// Topmost **interactive** viewport (`InteractiveViewer`) under `point`: (id, its screen
     /// viewport). The shell routes panning and zooming to it.
     pub fn interactive_at(&self, point: Point) -> Option<(WidgetId, Rect)> {
-        self.interactives
+        on_top(&self.interactives, self.behind(point).interactives)
             .iter()
             .rev()
             .find(|(_, rect)| rect.contains(point))
@@ -2085,7 +2142,9 @@ impl<Msg: Clone> Ui<Msg> {
         let mut found: Vec<&HoverEntry> = Vec::new();
         // The regions an opaque one found so far is inside: its parent chain.
         let mut hidden_behind: Option<Vec<WidgetId>> = None;
-        for region in self.hover_regions.iter().rev() {
+        // An overlay covering the point hides every region behind it (milestone 861).
+        let on_cover = on_top(&self.hover_regions, self.behind(point).hover_regions);
+        for region in on_cover.iter().rev() {
             if !region.seen.contains(point) {
                 continue;
             }
@@ -2128,18 +2187,21 @@ impl<Msg: Clone> Ui<Msg> {
     /// The widgets hearing the pointer's raw events under `point`, the innermost first, each
     /// with its whole box (milestone 586).
     pub fn pointer_listeners_at(&self, point: Point) -> Vec<(WidgetId, Rect)> {
-        self.pointer_listeners
-            .iter()
-            .rev()
-            .filter(|(_, seen, _)| seen.contains(point))
-            .map(|(id, _, whole)| (*id, *whole))
-            .collect()
+        on_top(
+            &self.pointer_listeners,
+            self.behind(point).pointer_listeners,
+        )
+        .iter()
+        .rev()
+        .filter(|(_, seen, _)| seen.contains(point))
+        .map(|(id, _, whole)| (*id, *whole))
+        .collect()
     }
 
     /// The innermost detector that takes a drag under `point`, and its box (milestone 582):
     /// the one drawn last, as the hit-test chooses.
     pub fn pan_at(&self, point: Point) -> Option<(WidgetId, Rect)> {
-        self.pans
+        on_top(&self.pans, self.behind(point).pans)
             .iter()
             .rev()
             .find(|(_, seen, _)| seen.contains(point))
@@ -2151,6 +2213,11 @@ impl<Msg: Clone> Ui<Msg> {
     pub fn interactive_bounds(&self) -> Vec<(WidgetId, Rect)> {
         self.interactives.clone()
     }
+}
+
+/// The entries of `items` from `from` on: those above an overlay's cover (milestone 861).
+fn on_top<T>(items: &[T], from: usize) -> &[T] {
+    &items[from.min(items.len())..]
 }
 
 /// Paints a **striped band** along the edge of every box whose children ran past it.
@@ -3487,6 +3554,10 @@ struct Builder<'a, Msg> {
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     toolbars: Vec<Rect>,
     overlay_cover: Vec<Rect>,
+    /// One for each of `overlay_cover`, pushed with it (milestone 861).
+    cover_below: Vec<BehindCover>,
+    /// The barriers under overlays (milestone 861).
+    barriers: Vec<WidgetId>,
     overlay_paint: Vec<Rect>,
     focusables: Vec<Focusable>,
     /// Start of the topmost modal overlay's focus scope.
@@ -4184,6 +4255,31 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             let drawn = mv(drawn);
             self.drawn = Some(self.drawn.map_or(drawn, |d| d.union(drawn)));
         }
+    }
+
+    /// Lays a cover over the pages at `rect` (milestone 642): a press there is an overlay's.
+    /// What is registered **so far** is behind it (milestone 861) — the point queries leave it
+    /// out wherever this cover is the topmost one — and what is registered from here on, the
+    /// overlay's content, is on it.
+    fn push_cover(&mut self, rect: Rect) {
+        self.overlay_cover.push(rect);
+        self.cover_below.push(BehindCover {
+            hits: self.hits.len(),
+            long_presses: self.long_presses.len(),
+            scrollables: self.scrollables.len(),
+            scrollbars: self.scrollbars.len(),
+            draggables: self.draggables.len(),
+            drag_sources: self.drag_sources.len(),
+            drop_zones: self.drop_zones.len(),
+            reorderables: self.reorderables.len(),
+            interactives: self.interactives.len(),
+            hover_regions: self.hover_regions.len(),
+            pointer_listeners: self.pointer_listeners.len(),
+            pans: self.pans.len(),
+            text_stops: self.text_stops.len(),
+            sheets: self.sheets.len(),
+            dismissables: self.dismissables.len(),
+        });
     }
 
     /// Lengths of every registry a [`ModalBarrier`] can withhold from, taken before its subtree
@@ -8209,13 +8305,31 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // Gated on the same condition as the nudge, and for the same reason: a
             // window-wide barrier belonging to an overlay nobody can see would swallow the
             // next press anywhere on the screen that replaced it.
-            if let Some(msg) = dismiss.filter(|_| anchor_on_screen) {
-                self.overlay_cover.push(window);
-                self.dismisses.push(msg.clone());
+            //
+            // A **modal** (scrimmed) overlay covers the window whether a press outside dismisses
+            // it or not (milestone 861): one that must be answered — a drawer whose scrim does
+            // not close it, a dialog with no way out but its buttons — still holds the page
+            // under its scrim still. Its barrier is then a target with no message, which
+            // swallows the press.
+            let modal = matches!(
+                placement,
+                Placement::Center
+                    | Placement::Left
+                    | Placement::Right
+                    | Placement::Bottom
+                    | Placement::Covering
+            );
+            let dismiss = dismiss.filter(|_| anchor_on_screen);
+            if dismiss.is_some() || (modal && anchor_on_screen) {
+                self.push_cover(window);
+                if let Some(msg) = &dismiss {
+                    self.dismisses.push(msg.clone());
+                }
+                self.barriers.push(oid.barrier());
                 self.hits.push(Hit {
                     id: oid.barrier(),
                     rect: window,
-                    msg: Some(msg),
+                    msg: dismiss,
                     xform: None,
                     modified: None,
                 });
@@ -8225,14 +8339,6 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // form a **scope** that traps Tab/arrows/click-to-focus. The last one rendered (the
             // topmost) wins; anchored overlays that do not trap (a tooltip, an autocomplete
             // list) leave the focus alone.
-            let modal = matches!(
-                placement,
-                Placement::Center
-                    | Placement::Left
-                    | Placement::Right
-                    | Placement::Bottom
-                    | Placement::Covering
-            );
             if modal || traps {
                 self.focus_scope_start = Some(self.focusables.len());
             }
@@ -8248,8 +8354,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
 
             // Where a press is the overlay's and not the pages' — a tooltip takes none.
             if placement != Placement::Tooltip && anchor_on_screen {
-                self.overlay_cover
-                    .push(Rect::new(pos.0, pos.1, size.width, size.height));
+                self.push_cover(Rect::new(pos.0, pos.1, size.width, size.height));
             }
             // And what it paints, a tooltip included (milestone 802).
             #[cfg(not(target_os = "android"))]
@@ -8622,6 +8727,8 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         edit_actions: Vec::new(),
         toolbars: Vec::new(),
         overlay_cover: Vec::new(),
+        cover_below: Vec::new(),
+        barriers: Vec::new(),
         overlay_paint: Vec::new(),
         focusables: Vec::new(),
         focus_scope_start: None,
@@ -8744,6 +8851,8 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         edit_actions: builder.edit_actions,
         toolbars: builder.toolbars,
         overlay_cover: builder.overlay_cover,
+        cover_below: builder.cover_below,
+        barriers: builder.barriers,
         overlay_paint: builder.overlay_paint,
         focusables: builder.focusables,
         focus_scope_start: builder.focus_scope_start,

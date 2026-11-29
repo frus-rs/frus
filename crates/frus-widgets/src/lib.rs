@@ -162,6 +162,8 @@ mod memory;
 mod menu;
 mod menubar;
 mod messenger;
+#[cfg(test)]
+mod modal_cover_tests;
 mod navbar;
 mod navdrawer;
 mod navigator;
