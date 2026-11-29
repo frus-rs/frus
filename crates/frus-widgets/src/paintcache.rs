@@ -81,6 +81,22 @@ pub(crate) struct Slot {
     /// How many frames in a row the subtree has changed (milestone 856): one that changes
     /// every frame is not copied every frame.
     pub(crate) streak: u8,
+    /// The widgets of the subtree and the digest of their statuses, for a subtree whose
+    /// output was kept and whose paint reads nothing from outside the tree (milestone 857).
+    pub(crate) statuses: Option<std::rc::Rc<Watched>>,
+}
+
+/// What tells a kept subtree that its nodes' statuses have not moved without asking each
+/// node (milestone 857): the widgets it holds, and the pass at which their statuses were last
+/// known to digest to `status`. None of them written down in the log of changed states since
+/// then, they still do.
+pub(crate) struct Watched {
+    /// The subtree's widgets (`WidgetId::as_u64`), sorted.
+    pub(crate) ids: Vec<u64>,
+    /// What the survey of their statuses came to.
+    pub(crate) status: u64,
+    /// The last pass at which they were known to come to it.
+    pub(crate) verified: std::cell::Cell<u64>,
 }
 
 /// How many times what the frame painted and registered the kept output may hold.
@@ -108,6 +124,10 @@ pub struct PaintCache {
     last_boundaries: Vec<(frus_core::Rect, u32)>,
     /// How many times each boundary has been painted rather than replayed.
     repaints: HashMap<WidgetId, u32>,
+    /// Diagnostic: the time spent finding out whether each boundary met could be given back
+    /// (its survey), in seconds, this frame and the last (milestone 857).
+    surveying: f64,
+    last_surveying: f64,
 }
 
 impl PaintCache {
@@ -138,6 +158,17 @@ impl PaintCache {
         if let Some(old) = self.entries.insert(key, slot) {
             self.held -= old.size;
         }
+    }
+
+    /// Diagnostic: `seconds` more spent on the surveys of this frame (milestone 857).
+    pub(crate) fn spent_surveying(&mut self, seconds: f64) {
+        self.surveying += seconds;
+    }
+
+    /// What the last completed frame spent on its surveys, in milliseconds (diagnostic,
+    /// milestone 857). Nought on the web.
+    pub fn last_survey_time(&self) -> f32 {
+        (self.last_surveying * 1000.0) as f32
     }
 
     /// A diagnostic counter: one boundary reused this frame, drawn at `rect`.
@@ -193,6 +224,7 @@ impl PaintCache {
         self.last_misses = self.misses;
         self.hits = 0;
         self.misses = 0;
+        self.last_surveying = std::mem::take(&mut self.surveying);
     }
 
     /// Reuses and repaints of the last completed frame (diagnostic).
@@ -235,6 +267,7 @@ mod tests {
             size,
             oversize: false,
             streak: 0,
+            statuses: None,
         }
     }
 
