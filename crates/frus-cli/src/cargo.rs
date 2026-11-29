@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 /// Set by `q` (or an editor's `app.stop`) while something is being built: the build is stopped
@@ -27,9 +28,113 @@ pub(crate) fn cancelled() -> bool {
     CANCEL.load(Ordering::SeqCst)
 }
 
-/// Waits for `child`, or stops it — and the compilers it started — once `q` is pressed.
+/// The rebuild `r` or `R` asked for while the application runs, as an editor may abandon it
+/// (milestone 859): `frus mcp` does when the agent cancels its `hot_reload`.
+struct Rebuild {
+    /// A restart was asked for and its rebuild has not begun yet.
+    pending: bool,
+    /// A rebuild is under way ([`rebuilding`]).
+    under_way: bool,
+    /// The rebuild asked for, or under way, is abandoned.
+    abandoned: bool,
+}
+
+static REBUILD: Mutex<Rebuild> = Mutex::new(Rebuild {
+    pending: false,
+    under_way: false,
+    abandoned: false,
+});
+
+fn rebuild() -> std::sync::MutexGuard<'static, Rebuild> {
+    REBUILD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a rebuild abandoned by `app.abandon` returns: the running application is left as it was.
+pub(crate) const ABANDONED: &str = "the rebuild was abandoned";
+
+/// A restart was asked for (`app.restart`): an `app.abandon` that arrives before its rebuild
+/// begins abandons it too.
+pub(crate) fn restart_asked() {
+    rebuild().pending = true;
+}
+
+/// A restart was handled without a rebuild to abandon (under hot reload: `r` has nothing to
+/// build, `R` starts the engine again, whose build is the new run): an `app.abandon` that
+/// arrives now answers that there was nothing to abandon.
+pub(crate) fn restart_handled() {
+    let mut rebuild = rebuild();
+    if !rebuild.under_way {
+        rebuild.pending = false;
+        rebuild.abandoned = false;
+    }
+}
+
+/// Abandons the rebuild a restart asked for, under way or about to begin: whether there was one.
+/// A rebuild that begins later is not affected.
+pub(crate) fn abandon() -> bool {
+    let mut rebuild = rebuild();
+    if rebuild.pending || rebuild.under_way {
+        rebuild.abandoned = true;
+        return true;
+    }
+    false
+}
+
+/// Runs `build`, the rebuild of a restart: the builds it waits for stop when it is abandoned
+/// ([`abandon`]), and it returns [`ABANDONED`] then.
+pub(crate) fn rebuilding<T>(build: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let abandoned_already = {
+        let mut rebuild = rebuild();
+        rebuild.pending = false;
+        rebuild.under_way = true;
+        rebuild.abandoned
+    };
+    let result = if abandoned_already {
+        Err(ABANDONED.to_string())
+    } else {
+        build()
+    };
+    let mut rebuild = rebuild();
+    let abandoned = rebuild.abandoned;
+    rebuild.under_way = false;
+    rebuild.abandoned = false;
+    if abandoned {
+        return Err(ABANDONED.to_string());
+    }
+    result
+}
+
+/// The build of the rebuild under way is over, and what follows (an install, a restart) is
+/// not abandoned any more: [`ABANDONED`] if it was abandoned before now, so that nothing
+/// follows. Nothing, outside a rebuild.
+pub(crate) fn rebuilt() -> Result<(), String> {
+    let mut rebuild = rebuild();
+    if !rebuild.under_way {
+        return Ok(());
+    }
+    if rebuild.abandoned {
+        return Err(ABANDONED.to_string());
+    }
+    rebuild.under_way = false;
+    Ok(())
+}
+
+/// Whether the rebuild under way was abandoned.
+fn abandoned() -> bool {
+    let rebuild = rebuild();
+    rebuild.under_way && rebuild.abandoned
+}
+
+/// Waits for `child`, or stops it — and the compilers it started — once `q` is pressed, or the
+/// rebuild it is part of is abandoned.
 pub(crate) fn wait_or_cancel(child: &mut Child) -> Result<ExitStatus, String> {
-    wait_or(child, &CANCEL)
+    wait_until(child, || CANCEL.load(Ordering::SeqCst) || abandoned()).map_err(|error| {
+        if abandoned() {
+            ABANDONED.to_string()
+        } else {
+            error
+        }
+    })
 }
 
 /// Waits for `child`, or stops it — and what it started — once `stop` is set or `q` pressed.
@@ -38,6 +143,7 @@ pub(crate) fn wait_or_stopped(child: &mut Child, stop: &AtomicBool) -> Result<Ex
 }
 
 /// Waits for `child`, or stops it once `cancel` is set.
+#[cfg(test)]
 fn wait_or(child: &mut Child, cancel: &AtomicBool) -> Result<ExitStatus, String> {
     wait_until(child, || cancel.load(Ordering::SeqCst))
 }
@@ -56,33 +162,16 @@ fn wait_until(child: &mut Child, stop: impl Fn() -> bool) -> Result<ExitStatus, 
     }
 }
 
-/// Ends a build: cargo and what it runs. On Windows the whole tree at once; elsewhere cargo is
-/// interrupted as Ctrl+C would, and stops its compilers itself.
+/// Ends a build: cargo and every process it runs, its compilers and build scripts.
+///
+/// Interrupting cargo alone (`SIGINT`, as before milestone 859) is not what a Ctrl+C does: the
+/// terminal sends that to the whole foreground group, and cargo, told alone, exits and leaves
+/// its build scripts running, which reparent and go on for as long as they take. The stdio test
+/// of an abandoned reload caught it under Linux. So the tree is ended as `frus mcp` ends a run
+/// ([`crate::process::kill_tree`]): `taskkill /T` on Windows, frozen and killed elsewhere.
 fn stop_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        for _ in 0..50 {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+    let pid = child.id();
+    crate::process::kill_tree(child, pid);
 }
 
 use crate::project::{json_string, Project};
@@ -406,6 +495,51 @@ pub(crate) fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What an abandon reaches** (milestone 859), in one test since the state is the
+    /// process's: a restart about to rebuild, and its build; not what follows the build (an
+    /// install), nor a restart handled without a rebuild (hot reload).
+    #[test]
+    fn an_abandon_reaches_the_build_and_nothing_after_it() {
+        // Asked before the rebuild begins: the rebuild returns at once.
+        restart_asked();
+        assert!(abandon());
+        let ran = std::cell::Cell::new(false);
+        let result = rebuilding(|| {
+            ran.set(true);
+            Ok(())
+        });
+        assert_eq!(result, Err(ABANDONED.to_string()));
+        assert!(!ran.get(), "nothing was built");
+
+        // During the build: what would follow it does not run.
+        restart_asked();
+        let result = rebuilding(|| {
+            assert!(abandon());
+            rebuilt()?;
+            panic!("the install ran after an abandon");
+        });
+        assert_eq!(result, Err::<(), _>(ABANDONED.to_string()));
+
+        // Once the build is over, there is nothing to abandon: the install goes on, and the
+        // rebuild says what it did.
+        restart_asked();
+        let result = rebuilding(|| {
+            rebuilt()?;
+            assert!(!abandon(), "an install is not abandoned");
+            Ok(7)
+        });
+        assert_eq!(result, Ok(7));
+
+        // A restart handled without a rebuild leaves nothing to abandon, now or later.
+        restart_asked();
+        restart_handled();
+        assert!(!abandon());
+        assert_eq!(rebuilding(|| Ok(1)), Ok(1));
+
+        // Outside a rebuild, `rebuilt` is nothing.
+        assert_eq!(rebuilt(), Ok(()));
+    }
 
     /// **`q` stops a build** (milestone 791): a process that would run for a minute is ended
     /// within a moment of the flag, and the wait says it was stopped; one left alone ends as it

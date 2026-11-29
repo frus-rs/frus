@@ -98,6 +98,40 @@ hot_reload {}                              → Patched in 1.4 s: the running app
 stop_app {}
 ```
 
+## Resources and prompts
+
+Besides its tools, the server offers **resources**, which an agent reads when it needs them,
+and **prompts**, ready-made tasks a client shows as commands (in Claude Code, as
+`/mcp__frus__add_screen` and the like).
+
+| Resource | What it holds |
+| --- | --- |
+| `frus://app/widget-tree` | The widgets on screen in the running application, as `get_widget_tree` gives them |
+| `frus://app/logs` | The last 200 lines of the application's log and of frus's messages |
+| `frus://app/screenshot` | The application as a PNG, at most 1024 pixels on its longest side |
+| `frus://project` | The project: its package, the platforms it is made for, the frus version it uses, where it builds, its `Cargo.toml` |
+| `frus://guide/<name>` | Every guide of this documentation, as the installed `frus` ships it: `frus://guide/README` is the index, `frus://guide/layout`, `frus://guide/navigation`… |
+
+The guides are inside the program, at its version: an agent reads the documentation of the
+frus it works with, without a network.
+
+| Prompt | What it asks the agent to do |
+| --- | --- |
+| `diagnose_layout_overflow` | Find the box that overflows (the log's warning, the striped edge), why, and fix it; `screen` says where it shows |
+| `add_screen` | Add a screen as a route of the application's router, reach it and check it; `name`, and optionally `path` |
+| `fix_build_errors` | Read the compiler's errors, fix them, hot reload until it builds |
+| `check_ui_change` | Check in the running application that a `change` does what it should, at the edges too (dark mode, larger text) |
+
+### Long calls
+
+A client that sends a `progressToken` with a call hears how it is getting on: `launch_app`,
+`hot_reload`, `hot_restart` and `app_status` with a wait report the newest line of the build or
+the run, `run_tests` and `analyze` the newest line of `frus test` or `frus analyze`, at most
+twice a second. Every call is served on its own, so `app_status` and `get_logs` answer while a
+launch builds, and a call the client cancels stops: a cancelled launch stops the runs it
+started, and a cancelled `hot_reload` or `hot_restart` abandons the rebuild it asked `frus run`
+for, leaving the running application as it was.
+
 ## Launching, or attaching to a run
 
 `launch_app` runs `frus run --machine` in the project's directory, with hot reload on as

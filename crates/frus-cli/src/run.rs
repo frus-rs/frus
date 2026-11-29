@@ -456,6 +456,24 @@ fn next_action(keys: &Receiver<char>, wait: Duration) -> Option<Action> {
     }
 }
 
+/// A restart's rebuild that did not end in a new application: it failed, or the editor that asked
+/// for it abandoned it (`app.abandon`, milestone 859). Either way the one running is left alone.
+fn rebuild_failed(action: Action, error: &str) {
+    if error == cargo::ABANDONED {
+        let what = match action {
+            Action::Reload => "Reload",
+            _ => "Restart",
+        };
+        report::say(&format!(
+            "{what} abandoned: the build was stopped and the running application is left as it was."
+        ));
+    } else {
+        report::warn(&format!(
+            "{error}: the running application is left as it was."
+        ));
+    }
+}
+
 fn restarting(action: Action, location: Option<&str>) {
     let what = match action {
         Action::Reload => "Reloading",
@@ -523,7 +541,7 @@ fn run_desktop(project: &Project, options: &RunOptions) -> Result<ExitCode, Stri
                 let started = Instant::now();
                 // The running application stays up while the new one builds: it runs from a
                 // copy, so the build may write its executable.
-                match cargo::build_desktop(project, options.mode) {
+                match cargo::rebuilding(|| cargo::build_desktop(project, options.mode)) {
                     Ok(built) => {
                         let states = (action == Action::Reload).then(|| runs.join("states.txt"));
                         let states = states.filter(|file| link.save_states(file));
@@ -541,9 +559,7 @@ fn run_desktop(project: &Project, options: &RunOptions) -> Result<ExitCode, Stri
                         )?;
                         restarted(action, started, "");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}
@@ -698,6 +714,7 @@ pub(crate) fn is_error_line(line: &str) -> bool {
 /// `r` under hot reload: the save already patched the change in. A person is told so; an editor,
 /// which asks for a reload at every save (milestone 754), is not answered at all.
 fn reload_while_hot() {
+    cargo::restart_handled();
     if !report::is_machine() {
         report::say(
             "With hot reload, saving a file patches it in: there is nothing to press. `R` starts \
@@ -835,6 +852,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
             Some(Action::Help) => report::say(KEYS),
             Some(Action::Reload) => reload_while_hot(),
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 restarting = Some(Instant::now());
                 report::say("Restarting: building…");
                 checks.cancel();
@@ -1035,6 +1053,11 @@ fn run_android(
     let installed = std::cell::Cell::new(None::<u64>);
     let install = |location: Option<&str>| -> Result<(), String> {
         let apk = cargo::build_apk(project, mode, device_target.as_deref())?;
+        // What follows is no longer a build: the installed application is killed and
+        // replaced. A rebuild abandoned while it built stops here; past here it is not
+        // abandoned any more, so an abandon arriving during the install answers that there
+        // was nothing to abandon, instead of saying the application was left as it was.
+        cargo::rebuilt()?;
         let digest = std::fs::read(&apk).ok().map(|bytes| digest(&bytes));
         if digest.is_some() && digest == installed.get() {
             report::say("The package has not changed: starting it again.");
@@ -1124,14 +1147,12 @@ fn run_android(
                     ])
                     .output();
                 }
-                match install(link.report().location.as_deref()) {
+                match cargo::rebuilding(|| install(link.report().location.as_deref())) {
                     Ok(()) => {
                         watch = Watch::default();
                         restarted(action, started, "");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}
@@ -1418,6 +1439,7 @@ fn run_android_hot(
             // again by hand cannot take one (it crashed). So `R` starts the engine again, which
             // builds what is saved, installs it and starts it, as on the desktop.
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 report::say("Restarting: building again…");
                 checks.cancel();
                 crate::hot::stop(&mut dx);
@@ -1662,16 +1684,14 @@ fn run_web(
             Some(action @ (Action::Restart | Action::Reload)) => {
                 restarting(action, None);
                 let started = Instant::now();
-                match cargo::build_web(project, options.mode) {
+                match cargo::rebuilding(|| cargo::build_web(project, options.mode)) {
                     // The page asks which build is served and reloads itself; its address,
                     // the application's location, survives the reload.
                     Ok(_) => {
                         server.rebuilt(action == Action::Restart);
                         restarted(action, started, ": the page reloads");
                     }
-                    Err(error) => report::warn(&format!(
-                        "{error}: the running application is left as it was."
-                    )),
+                    Err(error) => rebuild_failed(action, &error),
                 }
             }
             None => {}
@@ -1910,6 +1930,7 @@ fn run_web_hot(
             Some(Action::Reload) => reload_while_hot(),
             // The page reloads afresh; the engine hands it the latest patch as it connects.
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 restarting = Some((Instant::now(), server.patches.pages_started()));
                 server.rebuilt(true);
                 report::say("Restarting: the page reloads, every state afresh…");

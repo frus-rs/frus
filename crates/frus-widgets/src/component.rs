@@ -357,6 +357,9 @@ pub struct StateStore {
     /// The rows a list keeps alive this frame although it did not build them: what they
     /// own survives the sweep.
     held: RefCell<std::collections::HashSet<WidgetId>>,
+    /// The overlays whose components were built since the last rebuild began, by identity
+    /// and the address of their content (milestone 859): see [`StateStore::overlay_needs_build`].
+    prepared_overlays: RefCell<std::collections::HashSet<(WidgetId, usize)>>,
 }
 
 struct Entry {
@@ -401,10 +404,29 @@ impl StateStore {
     pub fn begin_build(&self) {
         self.epoch.set(self.epoch.get() + 1);
         self.building.set(true);
+        self.prepared_overlays.borrow_mut().clear();
         // Each build says which timers it wants, and what stands in the way of going back,
         // from scratch.
         INTERVALS.with(|intervals| intervals.borrow_mut().clear());
         BACK_BLOCKS.with(|blocks| blocks.set(0));
+    }
+
+    /// Whether the components of the overlay `id`, showing `content` (the content's address),
+    /// are to be built before it is laid out (milestone 859), and from now on taken as built.
+    ///
+    /// Yes on a frame that rebuilds: whatever changed is built, and every state the overlay
+    /// holds is reached, or the sweep at the end of the frame would let it go. Between two
+    /// rebuilds (a frame that only animates, scrolls or follows the pointer) nothing in the
+    /// tree is built and nothing is swept, so an overlay already prepared since the last
+    /// rebuild began has nothing to build: the walk over it was a third of such a frame with a
+    /// dialog open. Content that appeared since (a bar opened by a press, built on demand) is
+    /// built: it has another address, or, made again where the last one was, components no
+    /// walk has built, which the caller checks (`awaits_build_under` in `ui.rs`).
+    pub(crate) fn overlay_needs_build(&self, id: WidgetId, content: usize) -> bool {
+        let fresh = self.prepared_overlays.borrow_mut().insert((id, content));
+        // A store no rebuild ever began in (a tree laid out by hand, as tests do) keeps no
+        // account of what was built: everything is built.
+        fresh || self.building.get() || self.epoch.get() == 0
     }
 
     /// The frame is done laying out: the states a rebuild did not reach are disposed, and
@@ -1947,6 +1969,12 @@ impl<Msg> LazyChild<Msg> {
 
     fn built_child(&self) -> Option<&dyn Widget<Msg>> {
         self.built.get()
+    }
+
+    /// Not built yet: its children cannot be read (milestone 859). Inherent, like
+    /// [`Self::built_mark`], so that the transparent macro reaches it.
+    fn awaits_build(&self) -> bool {
+        self.built.get().is_none()
     }
 
     fn build_themed(&self, theme: &Theme) {
