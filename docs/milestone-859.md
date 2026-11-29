@@ -165,17 +165,73 @@ by implementing `Widget::area_toolbar` itself, which the test does.
 ### The cost
 
 `frus-widgets/src/ui/overlay_cost_tests.rs` times `build_deferred_at` in `process_overlays`
-(a timer compiled in tests only) against the whole frame (the build walk, then `build_ui`), with
-a dialog open whose panel holds N rows, each a component reading the model in scope, a text and
-a button; 200 frames after 20 of warm-up, nothing changing, release build:
+(a timer compiled in tests only) against the whole frame (the build walk, then `build_ui`),
+with a dialog open whose panel holds N rows, each a component reading the model in scope,
+keeping a state, and showing a text and a button; 200 frames after 20 of warm-up, nothing
+changing. Release build without LTO (`CARGO_PROFILE_RELEASE_LTO=off`, 16 codegen units: the
+workspace's fat LTO took over an hour to build the test on a machine shared with other
+builds), Windows, the machine busy, so the absolute numbers are high and only the share is
+to be read:
 
-COST_TABLE
+| Rows | Frame | Preparation | Share |
+| --- | --- | --- | --- |
+| 10 | 3.08 ms | 0.81 ms | 26% |
+| 100 | 8.32 ms | 2.84 ms | 34% |
+| 300 | 25.1 ms | 7.99 ms | 32% |
 
-DECISION
+**It shows up: about a third of the frame.** Nothing is built again (no row is), but every
+node is walked with the scopes a build installs, and a `Button` answers `theme_override`
+with a copy of the whole theme (11.5 KB, milestone 836), asked twice per node
+by the walk (`expand_scoped`, then the walk itself). The page's own build walk costs the
+same per node, but it runs only on the frames that rebuild; the overlays' ran on every frame
+the overlay was drawn, an animation's or a scroll's included.
+
+### Prepared on the frames that rebuild
+
+Every build of the tree begins with `StateStore::begin_build`, and only a frame that began one
+sweeps the states nobody reached at its end. So between two rebuilds nothing in the tree is
+built and nothing is swept, and an overlay prepared since the last rebuild began has nothing
+to prepare. `StateStore::overlay_needs_build(id, content)` keeps the overlays prepared since
+then, by identity and the address of their content, cleared by `begin_build`:
+
+- a frame that rebuilds prepares every open overlay, as before (whatever changed is built, and
+  every state the overlay holds is reached before the sweep);
+- a frame that only lays out prepares only content it has not prepared since the last rebuild
+  began: a bar opened by a press, a menu's content built on demand, have another address;
+- a store no rebuild ever began in (a tree laid out by hand, as many tests do) prepares
+  everything, every time, so a tree replaced at the same address there cannot be skipped.
+
+Measured again after the change, on the branch merged with master (milestone 857 had made the
+rest of the frame much cheaper: what was not built is no longer walked to be checked), same
+build, the machine quieter, so these numbers are not to be compared with the table above
+row by row:
+
+| Rows | Frame that rebuilds | Its preparation | Frame that only lays out | Its preparation |
+| --- | --- | --- | --- | --- |
+| 10 | 80 us | 56 us (71%) | 21 us | 0 |
+| 100 | 731 us | 611 us (84%) | 179 us | 0 |
+| 300 | 2112 us | 1822 us (86%) | 296 us | 0 |
+
+A frame that only lays out (an animation, a scroll, the pointer) no longer pays anything for
+the open dialog. A frame that rebuilds still walks it whole, and since milestone 857 that walk
+is most of such a frame: the walk of a prepared overlay is not yet given what milestone 857
+gave the page (see "Not done").
+
+`an_open_overlay_is_prepared_on_the_frames_that_rebuild` checks the rule and that nothing is
+lost by it: a rebuild prepares the overlay, five frames that only lay out do not and build
+nothing, then a change of the model is built at the next rebuild, in the overlay, by the three
+readers, each finding the state it made at first (not swept meanwhile). The selection-bar test
+opens its bar on a frame that may not rebuild, which is the case of content prepared on its
+first frame; every overlay test of milestone 854 passes, through the shell's frame.
 
 ## Checks
 
-CHECKS
+`cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`, before and after
+merging master (milestones 857 and 858); the tests of frus-cli (259 unit tests, the 5 stdio
+tests), frus-widgets (2662) and frus-shell (709); `cargo clippy -p frus-shell --target
+aarch64-linux-android --no-deps -- -D warnings`; `cargo doc --workspace --no-deps` with
+`-D warnings`. Under WSL (Linux): the process, cargo and keys unit tests and the stdio tests.
+The overlay change paints nothing differently, and the goldens were not run.
 
 ## Not done
 
@@ -184,8 +240,15 @@ CHECKS
 - **No routes resource**: the DevTools protocol does not give the router's table.
 - **A `hot_restart` with hot reload on is not abandoned**: it restarts the engine, and the old
   application is gone before the new build begins, so there is nothing to keep.
-- **Several devices**: `frus run -d all` passes `app.restart` to each run but not `app.abandon`.
-  `frus mcp` launches each device as a run of its own, so it does not go through it.
+- **Several devices**: `frus run -d all --machine` relays every command, `app.abandon`
+  included, to the runs it names (each run abandons its own rebuild), but answers that it sent
+  it, not whether a rebuild was abandoned. The terminal's `-d all` has no key for it, as one
+  device's terminal has none. `frus mcp` launches each device as a run of its own, so it does
+  not go through either.
 - **Android's reload** sends the application to the background before installing (to save its
   states); an abandoned reload leaves it there.
+- **A rebuild still walks every open overlay whole**: a rebuild of the page, for one reader's
+  change, walks the dialog's every node with the scopes a build installs. Skipping the
+  overlay's components that were not built, as milestone 857 does for the page's layout, is
+  the next step.
 - **macOS**: the tree test and the stdio tests run on CI's macOS; no Mac was used here.
