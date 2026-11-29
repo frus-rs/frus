@@ -13,6 +13,22 @@ any release may break.
 
 ## [Unreleased]
 
+- **What was not built is not walked again to be checked** (J857, L-042, part of #224). A
+  component that was not built gives its layout fingerprint as it was, under its built mark
+  and what the walk carries into it (the theme and the surface, compared by value, the
+  reader's font size, the shell, the scrolling behaviour, the locale), instead of having
+  every widget of its subtree hashed again; a subtree whose layout reads the runtime (a size
+  or padding in flight, a sheet, a dismissal, a text style in flight) is still hashed every
+  frame. And a component given back no longer has each of its nodes asked for its
+  interaction state: each frame digests what the runtime holds per widget, writes down the
+  widgets whose state changed, and a kept subtree none of whose widgets was written down
+  since it was last checked keeps its statuses. Debug builds check both against a full walk
+  and panic on a difference. One row's state changing among a thousand `ListTile` rows: the
+  layout fingerprints went from 23 ms to 0.7 ms and `build_ui` from 37 ms to 6.5 to 6.9 ms on a
+  loaded laptop; the surveys of the counter-above-a-thousand-rows measurement from 7.5 ms to
+  0.6 ms. `LayoutCache::last_frame_prints`, `PaintCache::last_survey_time` and
+  `Runtime::forget_layouts` (hidden) are new diagnostics.
+
 - **Every virtualised list answers the keyboard; the file tree drags, double-clicks and pages**
   (J858, L-048). A row of a lazy list — a button, a check box, a tile — answered no Enter,
   Space, Left, Right, Home or End, no double or secondary click: the shell looked the focused
