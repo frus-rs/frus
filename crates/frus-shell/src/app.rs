@@ -15363,14 +15363,6 @@ pub mod testing {
             self.pointer_of(PointerKind::Move, at, false);
         }
 
-        /// The mouse's wheel turned by `(dx, dy)` logical pixels with the pointer at `at`, as a
-        /// wheel event delivers it (milestone 861).
-        pub fn wheel(&mut self, at: Point, dx: f32, dy: f32) {
-            self.move_mouse(at);
-            self.shell.win.runtime.forget_restored_scroll();
-            self.shell.wheel_scroll(dx, dy);
-        }
-
         /// The mouse button lifted at `at`.
         pub fn release_mouse(&mut self, at: Point) {
             self.pointer_of(PointerKind::Up, at, false);

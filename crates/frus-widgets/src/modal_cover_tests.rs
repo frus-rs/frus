@@ -275,13 +275,17 @@ fn a_dismissible_row_behind_a_dialog_does_not_swipe() {
         )
     };
     let closed = ui_of(&Dialog::new(false).child(panel()).body(row()));
-    assert!(closed.dismissable_at(ON_SCRIM).is_some(), "the fixture works");
+    assert!(
+        closed.dismissable_at(ON_SCRIM).is_some(),
+        "the fixture works"
+    );
     let open = ui_of(&Dialog::new(true).child(panel()).body(row()));
     assert!(open.dismissable_at(ON_SCRIM).is_none());
 }
 
 /// An anchored menu's window-wide barrier keeps the page behind it still as well; its own
-/// rows answer.
+/// rows answer. The pointer still hovers what is behind the barrier: in a menu bar,
+/// coming onto another word switches menus.
 #[test]
 fn an_anchored_menu_blocks_the_page_under_its_barrier() {
     let menu = |open: bool| {
@@ -310,7 +314,7 @@ fn an_anchored_menu_blocks_the_page_under_its_barrier() {
     let on_menu = Point::new(50.0, 80.0);
     assert_eq!(missing(&ui_of(&menu(false)), far), Vec::<&str>::new());
     let ui = ui_of(&menu(true));
-    assert_eq!(leaking(&ui, far), Vec::<&str>::new());
+    assert_eq!(leaking(&ui, far), vec!["hover_regions_at"]);
     assert!(
         ui.long_press_at(on_menu).is_some(),
         "the menu's own content"
@@ -352,7 +356,9 @@ fn a_dialog_over_a_dialog_holds_the_lower_one_still() {
     // Near the top-left corner of the lower dialog's list, clear of the upper dialog's thin
     // panel in the middle of the window.
     let on_lower_list = Point::new(105.0, 353.0);
-    let list = alone.scroll_hit(on_lower_list).expect("the fixture: the list is there");
+    let list = alone
+        .scroll_hit(on_lower_list)
+        .expect("the fixture: the list is there");
     assert!(list.viewport.width <= 200.5, "{:?}", list.viewport);
     let ui = ui_of(&lower);
     assert!(

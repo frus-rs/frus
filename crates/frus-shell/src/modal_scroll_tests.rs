@@ -105,7 +105,7 @@ fn middle(r: Rect) -> Point {
 
 /// One notch of the wheel downwards at `at`, and time for the scroll to get there.
 fn wheel_down(driver: &mut Driver<FrusApp>, at: Point) {
-    driver.wheel(at, 0.0, -120.0);
+    driver.wheel(at, -120.0);
     settle(driver);
 }
 

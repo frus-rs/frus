@@ -13,6 +13,21 @@ any release may break.
 
 ## [Unreleased]
 
+- **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
+  scrolled the page behind it, and so did a finger dragged across the scrim: every point query
+  the shell routes the pointer through, other than the press target, searched its own registry
+  and knew nothing of overlays. Each cover an overlay lays over the pages now remembers what was
+  registered behind it, and `Ui::scroll_hit`, `scroll_chain`, `interactive_at`, `pan_at`,
+  `pointer_listeners_at`, `hover_regions_at`, `long_press_at`, `long_press_target_at`,
+  `draggable_at`, `drag_source_at`, `drop_zone_at`, `reorderable_at`, `reorderables_at`,
+  `scrollbar_at`, `scrollbar_near`, `dismissable_at`, `sheet_at`, `text_stop_at` and `hits_at`
+  leave it out under the topmost cover: under a dialog, a drawer or a menu's barrier, nothing on
+  the page scrolls, zooms, drags, hovers or answers a long press, while what the overlay holds
+  (a list inside the dialog) still does. A modal with no dismissal message (a `Dialog` without
+  `on_dismiss`, `Scaffold::drawer_barrier_dismissible(false)`) now covers the window too and
+  swallows a press on its scrim, which reached the page's buttons before. A finger dragged
+  across a scrim past the slop no longer closes the dialog on release. `Ui::is_overlay_barrier`
+  is new. Tooltips still block nothing.
 - **What was not built is not walked again to be checked** (J857, L-042, part of #224). A
   component that was not built gives its layout fingerprint as it was, under its built mark
   and what the walk carries into it (the theme and the surface, compared by value, the

@@ -684,6 +684,10 @@ struct BehindCover {
     text_stops: usize,
     sheets: usize,
     dismissables: usize,
+    /// Whether the pointer over this cover leaves the regions behind it. Not the window-wide
+    /// barrier round an anchored menu: in a menu bar, the pointer coming onto another word
+    /// behind it switches menus, as menus that hold no modal barrier let it.
+    hides_hover: bool,
 }
 
 struct XformBase {
@@ -2377,8 +2381,16 @@ impl<Msg: Clone> Ui<Msg> {
         let mut found: Vec<&HoverEntry> = Vec::new();
         // The regions an opaque one found so far is inside: its parent chain.
         let mut hidden_behind: Option<Vec<WidgetId>> = None;
-        // An overlay covering the point hides every region behind it (milestone 861).
-        let on_cover = on_top(&self.hover_regions, self.behind(point).hover_regions);
+        // An overlay covering the point hides every region behind it (milestone 861), unless
+        // all that covers it is the barrier round an anchored menu.
+        let behind = self
+            .overlay_cover
+            .iter()
+            .zip(&self.cover_below)
+            .rev()
+            .find(|(rect, below)| below.hides_hover && rect.contains(point))
+            .map_or(0, |(_, below)| below.hover_regions);
+        let on_cover = on_top(&self.hover_regions, behind);
         for region in on_cover.iter().rev() {
             if !region.seen.contains(point) {
                 continue;
@@ -4569,7 +4581,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
     /// What is registered **so far** is behind it (milestone 861) — the point queries leave it
     /// out wherever this cover is the topmost one — and what is registered from here on, the
     /// overlay's content, is on it.
-    fn push_cover(&mut self, rect: Rect) {
+    fn push_cover(&mut self, rect: Rect, hides_hover: bool) {
         self.overlay_cover.push(rect);
         self.cover_below.push(BehindCover {
             hits: self.hits.len(),
@@ -4587,6 +4599,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             text_stops: self.text_stops.len(),
             sheets: self.sheets.len(),
             dismissables: self.dismissables.len(),
+            hides_hover,
         });
     }
 
@@ -8777,7 +8790,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             );
             let dismiss = dismiss.filter(|_| anchor_on_screen);
             if dismiss.is_some() || (modal && anchor_on_screen) {
-                self.push_cover(window);
+                self.push_cover(window, modal);
                 if let Some(msg) = &dismiss {
                     self.dismisses.push(msg.clone());
                 }
@@ -8810,7 +8823,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
 
             // Where a press is the overlay's and not the pages' — a tooltip takes none.
             if placement != Placement::Tooltip && anchor_on_screen {
-                self.push_cover(Rect::new(pos.0, pos.1, size.width, size.height));
+                self.push_cover(Rect::new(pos.0, pos.1, size.width, size.height), true);
             }
             // And what it paints, a tooltip included (milestone 802).
             #[cfg(not(target_os = "android"))]

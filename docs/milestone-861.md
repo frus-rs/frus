@@ -71,6 +71,23 @@ window-wide cover and a barrier target, with the dismissal message when it has o
 none when it must be answered: a target with no message swallows the press. Escape and Back
 are unchanged: only a dismissal message is recorded for them (`top_dismiss`).
 
+### A drag across a scrim is not a tap on it
+
+With the page's list out of reach, nothing takes a finger dragged across a dismissible scrim,
+and its release used to land on the barrier and close the dialog: the shell clicks when press
+and release land on the same target. In the reference a barrier listens for a tap, which a
+drag past the slop is not. The shell now remembers a finger that came down on a barrier
+(`Ui::is_overlay_barrier`, a new list of the frame's barriers) and lets the press go once the
+finger has moved past the touch slop. A mouse keeps the click rule it has everywhere else.
+
+### Hover behind an anchored menu
+
+The window-wide barrier round an anchored menu blocks the wheel, drags and long presses on the
+page, but not hover: in a menu bar, the pointer coming onto another word behind the open menu
+switches menus (`menubar::tests::hovering_another_word_switches_menus` caught this), as menus
+that hold no modal barrier let it. A modal's scrim and every overlay's own box do hide the
+regions behind them (`BehindCover::hides_hover`).
+
 ### Behaviour during the exit animation
 
 A closing dialog is still in the frame until its progress reaches zero, and it keeps covering
@@ -80,7 +97,36 @@ direction, and the exit lasts a fraction of a second, so this is left as it is (
 
 ## Evidence
 
-<!-- filled from the runs -->
+Tests written first, run against the unchanged frame, then against the fix.
+
+`crates/frus-widgets/src/modal_cover_tests.rs` (11 tests, `build_ui`). A probe widget registers
+itself in every registry reachable from the generic walk (long press, drag, drag source, drop
+target, reorderable, pointer listener, hover region, pan) under a page that scrolls, with a
+dialog whose panel holds a short list and another probe. Before the fix, at a point on the
+scrim, **every one** of `scroll_hit`, `scroll_chain`, `long_press_at`, `long_press_target_at`,
+`draggable_at`, `drag_source_at`, `drop_zone_at`, `reorderable_at`, `reorderables_at`,
+`pointer_listeners_at`, `hover_regions_at` and `pan_at` answered with the page's entry; so did
+`interactive_at` for an `InteractiveViewer` and `dismissable_at` for a `Dismissible` behind the
+dialog, and the page's list was in the chain behind the dialog's own (2 areas instead of 1).
+Nine of the eleven tests failed; the two that passed check the closed dialog and the tooltip.
+Bug 5 was real: a press on the scrim of a `Dialog` without `on_dismiss` returned the page
+button's message (`Some(3)`), and so did one on a drawer's scrim under
+`drawer_barrier_dismissible(false)`. After the fix all eleven pass.
+
+`crates/frus-shell/src/modal_scroll_tests.rs` (5 tests, the shell's `Driver`, an application's
+`view` with a `ListView` page and a `Dialog` holding a `ListView`, the wheel through
+`wheel_scroll` and the finger through the shell's pointer path). Before the fix one notch of the
+wheel on the scrim moved the page by 120 px, in both the dismissible and the must-be-answered
+dialog. After it: the page stays at 0 under the wheel and a finger on the scrim, the dialog's
+own list scrolls under both, the page scrolls again once the dialog is closed, a tap on the
+scrim closes only the dismissible dialog, and a drag across it closes neither.
+
+The full check: `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`;
+`cargo test -p frus-widgets --lib` (2671 passed); `cargo test -p frus-shell --lib` (719
+passed, 5 ignored); `cargo clippy -p frus-shell --target aarch64-linux-android --no-deps -- -D
+warnings`; `cargo doc --workspace --no-deps` under `-D warnings`. Goldens (`frus-test`, advisory):
+all pass but `custom_shaders::gradient_noise_matches_golden` (1098 pixels over the tolerance),
+which draws a shader and no overlay and no input; this milestone changes no painting.
 
 ## What was not done
 
