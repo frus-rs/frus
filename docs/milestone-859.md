@@ -27,7 +27,9 @@ Chosen for what an agent cannot get as easily by itself:
 
 The app resources go through the same code as the tools (`call_tool`), so they attach to a run
 the same way, and with no app their read is a JSON-RPC error (-32603) whose message says to
-`launch_app`. An unknown URI is -32002, as the specification asks. A resource read may wait on
+`launch_app`; one that gives nothing to read (a screenshot the application could not take)
+is an error too, with what the tool said, rather than empty `contents`. An unknown URI is
+-32002, as the specification asks; a read with no `uri` is -32602. A resource read may wait on
 the application, so `resources/read` is served on a thread of its own like a tool's call, and
 can be cancelled the same way.
 
@@ -93,7 +95,14 @@ commands are read.
 - **A cancellation that arrives before the rebuild begins** (the command was read, the loop
   has not taken the key yet) is kept: `app.restart` marks a restart as pending, and a rebuild
   that begins with the abandon already asked for returns at once. One that arrives when no
-  restart is pending changes nothing, so it cannot abandon a later rebuild.
+  restart is pending changes nothing, so it cannot abandon a later rebuild. Under hot reload
+  the loop handles `r` and `R` without a rebuild and clears the pending restart
+  (`cargo::restart_handled`), so an abandon then answers that there was nothing to abandon.
+- **Only the build is abandoned.** Android's restart builds the package, then kills the
+  application and installs the new one; `cargo::rebuilt` marks the end of the build: a
+  rebuild abandoned before it stops there, and an abandon arriving during the install
+  answers that there was nothing to abandon, instead of saying the application was left as
+  it was when it is being replaced.
 - `frus mcp` sends `app.abandon` when a `hot_reload` or `hot_restart` of a launched run is
   cancelled. With hot reload there is nothing to abandon: a save is patched in by itself, and
   `r` is not a rebuild; a `hot_restart` there restarts the engine, whose build is the new run.
@@ -202,7 +211,15 @@ then, by identity and the address of their content, cleared by `begin_build`:
 - a frame that only lays out prepares only content it has not prepared since the last rebuild
   began: a bar opened by a press, a menu's content built on demand, have another address;
 - a store no rebuild ever began in (a tree laid out by hand, as many tests do) prepares
-  everything, every time, so a tree replaced at the same address there cannot be skipped.
+  everything, every time;
+- **content that holds anything never built is prepared**, whatever its address
+  (`Widget::awaits_build`, answered by a component and a `ThemeBuilder` not built yet, and
+  forwarded by the transparent wrappers). Content can be made again at the address the
+  prepared one had with no rebuild between: a list builds its rows every frame, and an open
+  overlay in a row is new each time; a bar closed and opened again may land where the last
+  one was. Skipped, its components would have been read unbuilt (a panic in a debug build,
+  an empty fingerprint in a release one). The check reads only children, building nothing,
+  and stops at the first node that awaits its build.
 
 Measured again after the change, on the branch merged with master (milestone 857 had made the
 rest of the frame much cheaper: what was not built is no longer walked to be checked), same
@@ -226,6 +243,9 @@ nothing, then a change of the model is built at the next rebuild, in the overlay
 readers, each finding the state it made at first (not swept meanwhile). The selection-bar test
 opens its bar on a frame that may not rebuild, which is the case of content prepared on its
 first frame; every overlay test of milestone 854 passes, through the shell's frame.
+`fresh_content_at_the_address_of_prepared_content_is_built` replaces an open panel's reader
+by a new one between two frames that only lay out, the panel staying at its address: the
+second frame prepares it, builds the reader once, and shows what it reads.
 
 ## Checks
 

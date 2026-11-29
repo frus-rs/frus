@@ -1884,7 +1884,9 @@ impl Server {
         if cancelled() {
             // The agent gave up on it: a rebuild `frus run` began for it is abandoned too, and
             // the application running is left as it was (milestone 859). With hot reload there
-            // is none to abandon (a save is patched in by itself), and nothing happens.
+            // is none to abandon (a save is patched in by itself; `R` starts the engine again,
+            // whose build is the new run): the run handled the restart without a rebuild, and
+            // answers that there was nothing to abandon.
             let _ = session.command("app.abandon", object([]));
             return Err(CANCELLED.into());
         }
@@ -2108,7 +2110,13 @@ Errors:
         let failed = |why: String| (-32603, why);
         let from_tool = |tool: &str, args: Value| -> Result<Vec<Value>, (i32, String)> {
             let content = self.call_tool(tool, &args).map_err(failed)?;
-            Ok(content
+            // What the tool said in words, for an answer with nothing to give: a screenshot
+            // the application could not take says why in a text, which is not its content.
+            let said: Vec<String> = content
+                .iter()
+                .filter_map(|item| Some(item.get("text")?.as_str()?.to_string()))
+                .collect();
+            let contents: Vec<Value> = content
                 .into_iter()
                 .filter_map(|item| match item.get("type").and_then(Value::as_str) {
                     Some("image") => Some(object([
@@ -2123,7 +2131,15 @@ Errors:
                     ])),
                     _ => None,
                 })
-                .collect())
+                .collect();
+            if contents.is_empty() {
+                let why = match said.is_empty() {
+                    true => "the application gave nothing".to_string(),
+                    false => said.join(" "),
+                };
+                return Err(failed(format!("`{uri}` could not be read: {why}")));
+            }
+            Ok(contents)
         };
         match uri {
             "frus://app/widget-tree" => from_tool("get_widget_tree", object([])),
@@ -2243,11 +2259,12 @@ Errors:
             "tools/list" => Ok(object([("tools", tools())])),
             "resources/list" => Ok(object([("resources", resources())])),
             "resources/templates/list" => Ok(object([("resourceTemplates", resource_templates())])),
-            "resources/read" => {
-                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                self.read_resource(uri)
-                    .map(|contents| object([("contents", Value::Array(contents))]))
-            }
+            "resources/read" => match params.get("uri").and_then(Value::as_str) {
+                Some(uri) => self
+                    .read_resource(uri)
+                    .map(|contents| object([("contents", Value::Array(contents))])),
+                None => Err((-32602, "resources/read takes a `uri`".to_string())),
+            },
             "prompts/list" => Ok(object([("prompts", prompts())])),
             "prompts/get" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -2761,6 +2778,17 @@ mod tests {
             Some(&Value::Number(-32601.0))
         );
         assert_eq!(answer.get("id"), Some(&Value::Number(1.0)));
+    }
+
+    /// **A read without a `uri` is a request in error** (-32602), not an unknown resource.
+    #[test]
+    fn a_read_without_a_uri_is_invalid() {
+        let mut s = server();
+        let answer = request(&mut s, "resources/read", object([]));
+        assert_eq!(
+            answer.get("error").and_then(|e| e.get("code")),
+            Some(&Value::Number(-32602.0))
+        );
     }
 
     /// **Every guide listed reads back**, as markdown with its words (milestone 859), and

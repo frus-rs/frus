@@ -504,6 +504,10 @@ macro_rules! forward_transparent {
                 self.inner.built_mark()
             }
 
+            fn awaits_build(&self) -> bool {
+                self.inner.awaits_build()
+            }
+
             fn draggable(&self) -> bool {
                 self.inner.draggable()
             }

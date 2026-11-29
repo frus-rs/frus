@@ -8423,9 +8423,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // frame is not built again.
             //
             // Between two rebuilds an overlay already prepared has nothing to build, and is
-            // not walked again (milestone 859, `StateStore::overlay_needs_build`).
+            // not walked again (milestone 859, `StateStore::overlay_needs_build`) — unless
+            // something in it was never built: content made again where the last one was (a
+            // row a list builds every frame, a bar closed and opened again) has the address
+            // the prepared one had, and components no walk has built.
             let address = std::ptr::from_ref(content).cast::<()>() as usize;
-            if runtime.states.overlay_needs_build(oid, address) {
+            if runtime.states.overlay_needs_build(oid, address) || awaits_build_under(content) {
                 #[cfg(test)]
                 let prepared = std::time::Instant::now();
                 build_deferred_at(content, oid, &self.theme, runtime);
@@ -9584,6 +9587,17 @@ fn expand_scoped<Msg>(widget: &dyn Widget<Msg>, id: WidgetId, runtime: &Runtime,
 /// with itself rather than a builder disagreeing with the layout around it.
 pub fn build_deferred<Msg>(root: &dyn Widget<Msg>, theme: &Theme, runtime: &Runtime) {
     build_deferred_at(root, WidgetId::ROOT, theme, runtime);
+}
+
+/// Whether anything under `widget`, itself included, awaits its build ([`Widget::awaits_build`]):
+/// a component or a builder no walk has built (milestone 859). Only children are read, and
+/// none of a node that awaits its build, so it costs a call or two a node and builds nothing.
+fn awaits_build_under<Msg>(widget: &dyn Widget<Msg>) -> bool {
+    widget.awaits_build()
+        || widget
+            .children()
+            .iter()
+            .any(|child| awaits_build_under(child.as_ref()))
 }
 
 /// [`build_deferred`] over a subtree whose root has the identity `id`: a row a list built

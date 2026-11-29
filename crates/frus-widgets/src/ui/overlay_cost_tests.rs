@@ -176,3 +176,102 @@ fn the_preparation_of_an_open_overlay_is_part_of_its_frame() {
     assert!(prep > 0.0, "the dialog was prepared");
     assert!(prep < total, "{prep} of {total}");
 }
+
+/// An overlay's panel whose children the test replaces between two frames, the panel staying
+/// where it is: content made again at the address the last one had, as a row a list builds
+/// every frame, or a bar closed and opened again, can be.
+struct Panel {
+    kids: std::cell::UnsafeCell<Vec<Box<dyn Widget>>>,
+}
+
+/// The panel, as the overlay shows it.
+struct PanelView(Rc<Panel>);
+
+impl Widget for PanelView {
+    fn style(&self) -> frus_layout::Style {
+        frus_layout::Style::default()
+    }
+    fn children(&self) -> &[Box<dyn Widget>] {
+        // SAFETY: the test replaces the children between two frames only, when nothing
+        // borrowed from the tree is alive.
+        unsafe { &*self.0.kids.get() }
+    }
+    fn paint(&self, _: frus_core::Rect, _: crate::Status, _: &Theme, _: &mut frus_core::Scene) {}
+    fn on_click(&self) -> Option<crate::callback::Callback> {
+        None
+    }
+}
+
+/// A widget showing `kids[1]` over the page, centred, `kids[0]` where it stands.
+struct Host {
+    kids: Vec<Box<dyn Widget>>,
+}
+
+impl Widget for Host {
+    fn style(&self) -> frus_layout::Style {
+        frus_layout::Style::default()
+    }
+    fn children(&self) -> &[Box<dyn Widget>] {
+        &self.kids
+    }
+    fn paint(&self, _: frus_core::Rect, _: crate::Status, _: &Theme, _: &mut frus_core::Scene) {}
+    fn on_click(&self) -> Option<crate::callback::Callback> {
+        None
+    }
+    fn overlay(&self) -> Option<(&dyn Widget, crate::Placement)> {
+        Some((self.kids[1].as_ref(), crate::Placement::Center))
+    }
+}
+
+/// **Content made again at the address of the content prepared is built** on a frame that
+/// only lays out: it holds components no walk has built, which the layout would read (a
+/// panic in a debug build, an empty fingerprint in a release one, milestone 854).
+#[test]
+fn fresh_content_at_the_address_of_prepared_content_is_built() {
+    let runtime = Runtime::default();
+    let theme = Theme::default();
+    let model = Model::new(Cart { items: 4 });
+    let built = Rc::new(Cell::new(0));
+    let reader = |built: &Rc<Cell<u32>>| -> Box<dyn Widget> {
+        let built = built.clone();
+        Box::new(component(move |cx: &BuildContext| {
+            built.set(built.get() + 1);
+            let n = cx.select(|c: &Cart| c.items);
+            Box::new(Text::new(format!("Reader: {n}"))) as Box<dyn Widget>
+        }))
+    };
+    let panel = Rc::new(Panel {
+        kids: std::cell::UnsafeCell::new(vec![reader(&built)]),
+    });
+    let root: Box<dyn Widget> = Box::new(Scoped::new(
+        model.clone(),
+        Host {
+            kids: vec![
+                Box::new(Text::new("Page")),
+                Box::new(PanelView(panel.clone())),
+            ],
+        },
+    ));
+    build_frame(&runtime, root.as_ref(), &theme);
+    layout_frame(&runtime, root.as_ref(), &theme);
+    assert_eq!(built.get(), 1, "built once, by the rebuild");
+
+    // The panel's reader is made again, the panel staying where it was: same address, a
+    // component never built.
+    // SAFETY: between two frames, nothing borrowed from the tree is alive.
+    unsafe { *panel.kids.get() = vec![reader(&built)] };
+    OVERLAY_PREP.with(|t| t.set(Duration::ZERO));
+    let ui = build_ui(root.as_ref(), Size::new(800.0, 600.0), &runtime, &theme);
+    runtime.states.end_frame();
+    assert!(
+        OVERLAY_PREP.with(Cell::get) > Duration::ZERO,
+        "the fresh content was prepared"
+    );
+    assert_eq!(built.get(), 2, "and its reader built");
+    let shown = ui
+        .scene()
+        .primitives()
+        .iter()
+        .any(|p| matches!(p, frus_core::Primitive::Text { text, .. } if text == "Reader: 4"));
+    assert!(shown, "the reader shows the page's cart");
+}

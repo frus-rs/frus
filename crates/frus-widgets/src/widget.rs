@@ -1100,6 +1100,17 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// Whether this node has to be built before its children are read: a component, or a
+    /// [`ThemeBuilder`](crate::ThemeBuilder), not built yet (milestone 859). An open overlay
+    /// prepared since the last rebuild is skipped on the frames that only lay out, unless
+    /// something in it answers yes: content made again at the address the last one had (a
+    /// row a list builds every frame, a bar closed and opened again) is fresh, and is built.
+    /// `false`, the default, for everything else; transparent wrappers forward it.
+    #[doc(hidden)]
+    fn awaits_build(&self) -> bool {
+        false
+    }
+
     /// If the widget is a scrollable container, returns its content.
     fn scroll_content(&self) -> Option<&dyn Widget<Msg>> {
         None
@@ -2334,6 +2345,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn built_mark(&self) -> Option<&std::cell::Cell<u64>> {
         (**self).built_mark()
+    }
+    fn awaits_build(&self) -> bool {
+        (**self).awaits_build()
     }
     fn debug_name(&self) -> &'static str {
         (**self).debug_name()

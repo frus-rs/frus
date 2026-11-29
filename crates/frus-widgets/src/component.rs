@@ -419,8 +419,9 @@ impl StateStore {
     /// rebuilds (a frame that only animates, scrolls or follows the pointer) nothing in the
     /// tree is built and nothing is swept, so an overlay already prepared since the last
     /// rebuild began has nothing to build: the walk over it was a third of such a frame with a
-    /// dialog open. Content that appeared since (a bar opened by a press, built on demand) has
-    /// another address, and is built.
+    /// dialog open. Content that appeared since (a bar opened by a press, built on demand) is
+    /// built: it has another address, or, made again where the last one was, components no
+    /// walk has built, which the caller checks (`awaits_build_under` in `ui.rs`).
     pub(crate) fn overlay_needs_build(&self, id: WidgetId, content: usize) -> bool {
         let fresh = self.prepared_overlays.borrow_mut().insert((id, content));
         // A store no rebuild ever began in (a tree laid out by hand, as tests do) keeps no
@@ -1968,6 +1969,12 @@ impl<Msg> LazyChild<Msg> {
 
     fn built_child(&self) -> Option<&dyn Widget<Msg>> {
         self.built.get()
+    }
+
+    /// Not built yet: its children cannot be read (milestone 859). Inherent, like
+    /// [`Self::built_mark`], so that the transparent macro reaches it.
+    fn awaits_build(&self) -> bool {
+        self.built.get().is_none()
     }
 
     fn build_themed(&self, theme: &Theme) {

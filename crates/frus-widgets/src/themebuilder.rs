@@ -123,6 +123,10 @@ impl<Msg: 'static> ThemeBuilder<Msg> {
 }
 
 impl<Msg: Clone + 'static> Widget<Msg> for ThemeBuilder<Msg> {
+    fn awaits_build(&self) -> bool {
+        self.built.get().is_none() && self.build.borrow().is_some()
+    }
+
     fn build_themed(&self, theme: &Theme) {
         self.child(theme);
     }

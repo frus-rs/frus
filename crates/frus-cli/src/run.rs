@@ -714,6 +714,7 @@ pub(crate) fn is_error_line(line: &str) -> bool {
 /// `r` under hot reload: the save already patched the change in. A person is told so; an editor,
 /// which asks for a reload at every save (milestone 754), is not answered at all.
 fn reload_while_hot() {
+    cargo::restart_handled();
     if !report::is_machine() {
         report::say(
             "With hot reload, saving a file patches it in: there is nothing to press. `R` starts \
@@ -851,6 +852,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
             Some(Action::Help) => report::say(KEYS),
             Some(Action::Reload) => reload_while_hot(),
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 restarting = Some(Instant::now());
                 report::say("Restarting: building…");
                 checks.cancel();
@@ -1051,6 +1053,11 @@ fn run_android(
     let installed = std::cell::Cell::new(None::<u64>);
     let install = |location: Option<&str>| -> Result<(), String> {
         let apk = cargo::build_apk(project, mode, device_target.as_deref())?;
+        // What follows is no longer a build: the installed application is killed and
+        // replaced. A rebuild abandoned while it built stops here; past here it is not
+        // abandoned any more, so an abandon arriving during the install answers that there
+        // was nothing to abandon, instead of saying the application was left as it was.
+        cargo::rebuilt()?;
         let digest = std::fs::read(&apk).ok().map(|bytes| digest(&bytes));
         if digest.is_some() && digest == installed.get() {
             report::say("The package has not changed: starting it again.");
@@ -1432,6 +1439,7 @@ fn run_android_hot(
             // again by hand cannot take one (it crashed). So `R` starts the engine again, which
             // builds what is saved, installs it and starts it, as on the desktop.
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 report::say("Restarting: building again…");
                 checks.cancel();
                 crate::hot::stop(&mut dx);
@@ -1922,6 +1930,7 @@ fn run_web_hot(
             Some(Action::Reload) => reload_while_hot(),
             // The page reloads afresh; the engine hands it the latest patch as it connects.
             Some(Action::Restart) => {
+                cargo::restart_handled();
                 restarting = Some((Instant::now(), server.patches.pages_started()));
                 server.rebuilt(true);
                 report::say("Restarting: the page reloads, every state afresh…");

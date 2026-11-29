@@ -58,6 +58,17 @@ pub(crate) fn restart_asked() {
     rebuild().pending = true;
 }
 
+/// A restart was handled without a rebuild to abandon (under hot reload: `r` has nothing to
+/// build, `R` starts the engine again, whose build is the new run): an `app.abandon` that
+/// arrives now answers that there was nothing to abandon.
+pub(crate) fn restart_handled() {
+    let mut rebuild = rebuild();
+    if !rebuild.under_way {
+        rebuild.pending = false;
+        rebuild.abandoned = false;
+    }
+}
+
 /// Abandons the rebuild a restart asked for, under way or about to begin: whether there was one.
 /// A rebuild that begins later is not affected.
 pub(crate) fn abandon() -> bool {
@@ -91,6 +102,21 @@ pub(crate) fn rebuilding<T>(build: impl FnOnce() -> Result<T, String>) -> Result
         return Err(ABANDONED.to_string());
     }
     result
+}
+
+/// The build of the rebuild under way is over, and what follows (an install, a restart) is
+/// not abandoned any more: [`ABANDONED`] if it was abandoned before now, so that nothing
+/// follows. Nothing, outside a rebuild.
+pub(crate) fn rebuilt() -> Result<(), String> {
+    let mut rebuild = rebuild();
+    if !rebuild.under_way {
+        return Ok(());
+    }
+    if rebuild.abandoned {
+        return Err(ABANDONED.to_string());
+    }
+    rebuild.under_way = false;
+    Ok(())
 }
 
 /// Whether the rebuild under way was abandoned.
@@ -469,6 +495,51 @@ pub(crate) fn run(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What an abandon reaches** (milestone 859), in one test since the state is the
+    /// process's: a restart about to rebuild, and its build; not what follows the build (an
+    /// install), nor a restart handled without a rebuild (hot reload).
+    #[test]
+    fn an_abandon_reaches_the_build_and_nothing_after_it() {
+        // Asked before the rebuild begins: the rebuild returns at once.
+        restart_asked();
+        assert!(abandon());
+        let ran = std::cell::Cell::new(false);
+        let result = rebuilding(|| {
+            ran.set(true);
+            Ok(())
+        });
+        assert_eq!(result, Err(ABANDONED.to_string()));
+        assert!(!ran.get(), "nothing was built");
+
+        // During the build: what would follow it does not run.
+        restart_asked();
+        let result = rebuilding(|| {
+            assert!(abandon());
+            rebuilt()?;
+            panic!("the install ran after an abandon");
+        });
+        assert_eq!(result, Err::<(), _>(ABANDONED.to_string()));
+
+        // Once the build is over, there is nothing to abandon: the install goes on, and the
+        // rebuild says what it did.
+        restart_asked();
+        let result = rebuilding(|| {
+            rebuilt()?;
+            assert!(!abandon(), "an install is not abandoned");
+            Ok(7)
+        });
+        assert_eq!(result, Ok(7));
+
+        // A restart handled without a rebuild leaves nothing to abandon, now or later.
+        restart_asked();
+        restart_handled();
+        assert!(!abandon());
+        assert_eq!(rebuilding(|| Ok(1)), Ok(1));
+
+        // Outside a rebuild, `rebuilt` is nothing.
+        assert_eq!(rebuilt(), Ok(()));
+    }
 
     /// **`q` stops a build** (milestone 791): a process that would run for a minute is ended
     /// within a moment of the flag, and the wait says it was stopped; one left alone ends as it
