@@ -87,6 +87,10 @@ pub(crate) struct Android {
     pub dex: Vec<PathBuf>,
     /// Compiled `.jar` or `.aar` libraries (an `.aar`'s code only).
     pub jars: Vec<PathBuf>,
+    /// The native entry point that answers the plugin's named calls and events, once frus
+    /// connects them (milestone 863): a Java or Kotlin class of the plugin, `com.acme.ping.PingPlugin`. Read and checked now, so that the table already
+    /// has its place.
+    pub handler: Option<String>,
 }
 
 impl Android {
@@ -112,6 +116,10 @@ pub(crate) struct Apple {
     pub objc: Vec<PathBuf>,
     /// System frameworks to link: `CoreBluetooth`.
     pub frameworks: Vec<String>,
+    /// The native entry point that answers the plugin's named calls and events, once frus
+    /// connects them (milestone 863): a Swift or Objective-C class, `PingPlugin`. Read and checked now, so that the table already
+    /// has its place.
+    pub handler: Option<String>,
 }
 
 /// `[package.metadata.frus.plugin.web]`.
@@ -119,6 +127,10 @@ pub(crate) struct Apple {
 pub(crate) struct Web {
     /// Scripts the page loads: an `https://` address, or a file of the plugin.
     pub scripts: Vec<String>,
+    /// The native entry point that answers the plugin's named calls and events, once frus
+    /// connects them (milestone 863): the name a script of the plugin registers, `pingPlugin`. Read and checked now, so that the table already
+    /// has its place.
+    pub handler: Option<String>,
 }
 
 /// `[package.metadata.frus.plugin.windows]` or `.linux`.
@@ -126,6 +138,10 @@ pub(crate) struct Web {
 pub(crate) struct Desktop {
     /// Files shipped beside the program: a library it loads.
     pub files: Vec<PathBuf>,
+    /// The native entry point that answers the plugin's named calls and events, once frus
+    /// connects them (milestone 863): a Rust path or an exported symbol, `ping_plugin::windows::handler`. Read and checked now, so that the table already
+    /// has its place.
+    pub handler: Option<String>,
 }
 
 /// The platform a build makes: which tables it reads, and the target the graph is walked for.
@@ -421,6 +437,7 @@ pub(crate) fn parse(
                         "kotlin" => a.kotlin = paths(value, &here, key)?,
                         "dex" => a.dex = paths(value, &here, key)?,
                         "jars" => a.jars = paths(value, &here, key)?,
+                        "handler" => a.handler = Some(handler(value, &here, true)?),
                         _ => return Err(unknown(&here, key, ANDROID_KEYS)),
                     }
                 }
@@ -442,6 +459,7 @@ pub(crate) fn parse(
                         "swift" => apple.swift = paths(value, &here, key)?,
                         "objc" => apple.objc = paths(value, &here, key)?,
                         "frameworks" => apple.frameworks = strings(value, &here, key)?,
+                        "handler" => apple.handler = Some(handler(value, &here, false)?),
                         _ => return Err(unknown(&here, key, APPLE_KEYS)),
                     }
                 }
@@ -455,7 +473,8 @@ pub(crate) fn parse(
                 for (key, value) in entries {
                     match key.as_str() {
                         "scripts" => plugin.web.scripts = strings(value, &here, key)?,
-                        _ => return Err(unknown(&here, key, &["scripts"])),
+                        "handler" => plugin.web.handler = Some(handler(value, &here, false)?),
+                        _ => return Err(unknown(&here, key, &["scripts", "handler"])),
                     }
                 }
             }
@@ -464,7 +483,8 @@ pub(crate) fn parse(
                 for (key, value) in entries {
                     match key.as_str() {
                         "files" => desktop.files = paths(value, &here, key)?,
-                        _ => return Err(unknown(&here, key, &["files"])),
+                        "handler" => desktop.handler = Some(handler(value, &here, false)?),
+                        _ => return Err(unknown(&here, key, &["files", "handler"])),
                     }
                 }
                 if platform == "windows" {
@@ -492,8 +512,43 @@ const ANDROID_KEYS: &[&str] = &[
     "kotlin",
     "dex",
     "jars",
+    "handler",
 ];
-const APPLE_KEYS: &[&str] = &["info_plist", "entitlements", "swift", "objc", "frameworks"];
+const APPLE_KEYS: &[&str] = &[
+    "info_plist",
+    "entitlements",
+    "swift",
+    "objc",
+    "frameworks",
+    "handler",
+];
+
+/// A `handler`: one name, made of identifiers joined by `.` or `::`; a Java class must be
+/// qualified by its package (`dotted`).
+fn handler(value: &Value, here: &str, dotted: bool) -> Result<String, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("{here} `handler` must be a string"))?;
+    let parts: Vec<&str> = text.split("::").flat_map(|p| p.split('.')).collect();
+    let identifiers = parts.iter().all(|part| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+            && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    });
+    if !identifiers || (dotted && !is_class_name(text)) {
+        return Err(format!(
+            "{here} `handler` is \"{text}\", which is not {}",
+            if dotted {
+                "a class qualified by its package (com.acme.ping.PingPlugin)"
+            } else {
+                "a name (PingPlugin, pingPlugin, ping_plugin::handler)"
+            }
+        ));
+    }
+    Ok(text.to_string())
+}
 
 fn unknown(here: &str, key: &str, known: &[&str]) -> String {
     format!(
@@ -597,6 +652,7 @@ pub(crate) fn describe(plugins: &[Plugin], platform: Platform) -> String {
                 lines.extend(list("kotlin", &shown(&a.kotlin)));
                 lines.extend(list("dex", &shown(&a.dex)));
                 lines.extend(list("jars", &shown(&a.jars)));
+                lines.extend(list("handler", a.handler.as_slice()));
             }
             Platform::Ios | Platform::Macos => {
                 for apple in [
@@ -615,11 +671,22 @@ pub(crate) fn describe(plugins: &[Plugin], platform: Platform) -> String {
                     lines.extend(list("swift", &shown(&apple.swift)));
                     lines.extend(list("objc", &shown(&apple.objc)));
                     lines.extend(list("frameworks", &apple.frameworks));
+                    lines.extend(list("handler", apple.handler.as_slice()));
                 }
             }
-            Platform::Web => lines.extend(list("scripts", &plugin.web.scripts)),
-            Platform::Windows => lines.extend(list("files", &shown(&plugin.windows.files))),
-            Platform::Linux => lines.extend(list("files", &shown(&plugin.linux.files))),
+            Platform::Web => {
+                lines.extend(list("scripts", &plugin.web.scripts));
+                lines.extend(list("handler", plugin.web.handler.as_slice()));
+            }
+            Platform::Windows | Platform::Linux => {
+                let desktop = if platform == Platform::Windows {
+                    &plugin.windows
+                } else {
+                    &plugin.linux
+                };
+                lines.extend(list("files", &shown(&desktop.files)));
+                lines.extend(list("handler", desktop.handler.as_slice()));
+            }
         }
         if lines.is_empty() {
             continue;
@@ -664,14 +731,15 @@ mod tests {
                 "manifest": "<uses-feature android:name=\"android.hardware.bluetooth\"/>",
                 "application": ["<receiver android:name=\"com.acme.Ping\"/>"],
                 "java": "android/java", "kotlin": ["android/kotlin"],
-                "dex": ["android/x.dex"], "jars": ["android/libs/a.aar"]
+                "dex": ["android/x.dex"], "jars": ["android/libs/a.aar"],
+                "handler": "com.acme.ping.PingPlugin"
               },
               "apple": {"info_plist": {"NSBluetoothAlwaysUsageDescription": "Finds tags."}},
               "ios": {"entitlements": {"com.apple.developer.nfc.readersession.formats": ["TAG"]},
                       "swift": ["ios/Sources"], "frameworks": ["CoreNFC"]},
-              "macos": {"objc": "macos/src"},
-              "web": {"scripts": ["https://cdn.example/sdk.js"]},
-              "windows": {"files": ["windows/ping.dll"]},
+              "macos": {"objc": "macos/src", "handler": "PingPlugin"},
+              "web": {"scripts": ["https://cdn.example/sdk.js"], "handler": "pingPlugin"},
+              "windows": {"files": ["windows/ping.dll"], "handler": "ping_plugin::windows::handler"},
               "linux": {"files": "linux/libping.so"}
             }"#,
         );
@@ -694,6 +762,18 @@ mod tests {
         assert_eq!(plugin.web.scripts.len(), 1);
         assert_eq!(plugin.windows.files, [PathBuf::from("windows/ping.dll")]);
         assert_eq!(plugin.linux.files, [PathBuf::from("linux/libping.so")]);
+        assert_eq!(
+            plugin.android.handler.as_deref(),
+            Some("com.acme.ping.PingPlugin")
+        );
+        assert_eq!(plugin.macos.handler.as_deref(), Some("PingPlugin"));
+        assert_eq!(plugin.web.handler.as_deref(), Some("pingPlugin"));
+        assert_eq!(
+            plugin.windows.handler.as_deref(),
+            Some("ping_plugin::windows::handler")
+        );
+        assert!(describe(std::slice::from_ref(&plugin), Platform::Android)
+            .contains("handler: com.acme.ping.PingPlugin"));
         let described = describe(&[plugin], Platform::Ios);
         assert!(described.contains("ping 0.1.0"), "{described}");
         assert!(described.contains("Info.plist: NSBluetoothAlwaysUsageDescription"));
@@ -715,6 +795,10 @@ mod tests {
         assert!(error(r#"{"android": {"manifest": [3]}}"#).contains("a list of strings"));
         assert!(error(r#"{"ios": {"info_plist": {"X": null}}}"#).contains("`X`"));
         assert!(error(r#"{"web": "x"}"#).contains("must be a table"));
+        assert!(error(r#"{"android": {"handler": "PingPlugin"}}"#)
+            .contains("a class qualified by its package"));
+        assert!(error(r#"{"ios": {"handler": "Ping Plugin"}}"#).contains("which is not a name"));
+        assert!(error(r#"{"web": {"handler": ["a"]}}"#).contains("must be a string"));
     }
 
     /// What `cargo metadata` writes, cut to what the walk reads: the application depends on a

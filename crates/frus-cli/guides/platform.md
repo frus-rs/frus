@@ -511,10 +511,10 @@ entitlements = { "com.apple.developer.nfc.readersession.formats" = ["TAG"] }
 
 | Table | Keys |
 | --- | --- |
-| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`) |
-| `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks` |
-| `web` | `scripts` |
-| `windows`, `linux` | `files` |
+| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `handler` |
+| `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks`; `handler` |
+| `web` | `scripts`; `handler` |
+| `windows`, `linux` | `files`; `handler` |
 
 Paths are relative to the plugin's `Cargo.toml`. The plugin's Java and Kotlin are compiled into
 the package when the application is built, with the JDK frus installs if the machine has none
@@ -528,4 +528,5 @@ chooses by declaring it in its own table, which it can also use for native code 
 what the build adds from it.
 
 Swift and Objective-C sources, `frameworks`, web `scripts` and desktop `files` are read and
-checked today; building them in comes next.
+checked today; building them in comes next. So is `handler`, the native class or entry point
+that will answer the plugin's named, typed calls from Rust.

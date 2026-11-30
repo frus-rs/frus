@@ -37,6 +37,7 @@ java = ["android/java"]          # folders of .java sources
 kotlin = ["android/kotlin"]      # folders of .kt sources
 dex = ["android/prebuilt.dex"]   # compiled dex
 jars = ["android/libs/x.aar"]    # .jar, or an .aar's classes.jar
+handler = "com.acme.ping.PingPlugin"   # answers the plugin's named calls (J863)
 
 [package.metadata.frus.plugin.apple]   # iOS and macOS both
 info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your tags." }
@@ -46,14 +47,17 @@ entitlements = { "com.apple.developer.nfc.readersession.formats" = ["TAG"] }
 swift = ["ios/Sources"]
 objc = ["ios/objc"]
 frameworks = ["CoreNFC"]
+handler = "PingPlugin"                 # a Swift or Objective-C class (J863)
 
 [package.metadata.frus.plugin.macos]   # same keys as ios
 
 [package.metadata.frus.plugin.web]
 scripts = ["https://cdn.example/sdk.js"]
+handler = "pingPlugin"                 # the name a plugin script registers (J863)
 
 [package.metadata.frus.plugin.windows] # and .linux
 files = ["windows/x64/vendor.dll"]
+handler = "ping_plugin::windows::handler"
 ```
 
 - Every path is relative to the crate's `Cargo.toml` and inside it: a published crate carries
@@ -61,6 +65,10 @@ files = ["windows/x64/vendor.dll"]
 - Every key is checked: a misspelt platform or key (`permision`) is an error naming the crate,
   not something silently ignored.
 - `${applicationId}` in a manifest entry is the application's id.
+- `handler`, on every platform, names the native entry point that will answer the plugin's
+  named calls and events once J863 connects them (below): a Java/Kotlin class qualified by its
+  package, a Swift or Objective-C class, the name a script registers, a Rust path. J862 reads,
+  checks and lists it, so the table has its place before the connector exists.
 - **An application carries its own native code the same way**: the same table in its own
   `Cargo.toml`, pointing at its own `android/java`, `ios/` folders. No separate crate needed.
 
@@ -218,6 +226,21 @@ RESULTS
 
 ## The rest of #216
 
+- **J863 — a named, typed call connector between native code and Rust, on all six
+  platforms**: the equivalent of a method channel and an event channel, typed.
+  - Rust side: `plugin.invoke("name", &args).await -> Result<T, PluginError>` with serde
+    types, and `plugin.events("name")` as an async stream.
+  - Native side: the plugin's `handler` (the key J862 reserves) registers its handlers in
+    Kotlin or Java, Swift, Windows (C# / C++ or Rust) and JavaScript, without writing JNI or
+    `objc2`: frus ships the small runtime on each side (Java/Kotlin in the dex frus already
+    carries, a Swift package, a JS module) that receives a call by name and answers it.
+  - A compact binary codec on the wire, typed errors that cross it (a native exception arrives
+    as `PluginError` with its class and message), calls answered on the thread the native API
+    wants and delivered back to the interface's thread.
+  - Ideally one Rust declaration (a macro over a trait) generates both sides, the Rust client
+    and the native stubs to fill in, so names and types cannot drift.
+  - The direct calls of J839 (`with_env`, `app_class`, `objc2`, `web_sys`) stay available for
+    hot paths.
 - **J863 — the bridges and the template on six platforms.** iOS/macOS: an `objc2` re-export,
   a main-thread helper, the current `UIViewController` / `NSWindow`, delegate callbacks (a
   Rust object that implements an Objective-C protocol), and Swift/ObjC compiled from the

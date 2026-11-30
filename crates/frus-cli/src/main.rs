@@ -269,7 +269,8 @@ Usage:
 A plugin is a crate that declares, in its Cargo.toml, what the platform's package needs
 beside its Rust: [package.metadata.frus.plugin.android] (permissions, manifest entries,
 Java, Kotlin, dex, jars), .apple / .ios / .macos (Info.plist keys, entitlements, Swift,
-Objective-C, frameworks), .web (scripts), .windows / .linux (files beside the program).
+Objective-C, frameworks), .web (scripts), .windows / .linux (files beside the program),
+and on each a handler: the native entry point that answers the plugin's calls.
 The application can declare the same table for its own native code.
 
 This lists every package of the graph built for the platform (default: android) that

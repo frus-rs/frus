@@ -25,7 +25,8 @@ any release may break.
   needed, its standard library shrunk by R8), and its keys and entitlements into the macOS
   bundle. Two plugins declaring one thing differently stop the build with both named; the
   application's own declaration wins, and an application can use the same table for its own
-  native code. `frus plugins [<platform>]` lists what each plugin adds, including what the iOS
+  native code; `handler` names, on each platform, the native entry point that will answer the
+  plugin's typed calls (J863). `frus plugins [<platform>]` lists what each plugin adds, including what the iOS
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
