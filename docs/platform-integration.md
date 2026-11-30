@@ -299,10 +299,31 @@ threading, the references, the exceptions and the callbacks are handled, and no 
 written, but the calls themselves are still written by hand, in every application that needs
 the same thing.
 
-What is missing is the convention that lets that code be published once: how a crate declares
-the permissions and manifest entries it needs, the Java or Swift it might still carry, and how
-`frus build` picks them up, so that an application gains a capability by adding one dependency.
-That needs a discussion first (#216); the bridge it would stand on exists.
+Since milestone 862 that code can be published once, as a **plugin**: an ordinary crate that
+declares, in its own `Cargo.toml`, what the platform's package needs beside its Rust.
+
+```toml
+[package.metadata.frus.plugin.android]
+permissions = ["android.permission.BLUETOOTH_CONNECT"]
+application = ['<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"/>']
+java = ["android/java"]
+kotlin = ["android/kotlin"]
+
+[package.metadata.frus.plugin.ios]
+info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your tags." }
+entitlements = { "com.apple.developer.nfc.readersession.formats" = ["TAG"] }
+```
+
+`frus build` and `frus run` walk the application's dependency graph for the target (`cargo
+metadata`), merge every plugin's permissions and manifest elements into the APK's manifest and
+its keys into the macOS bundle's `Info.plist` and entitlements, and compile its Java and Kotlin
+into the package with the JDK frus already runs the SDK on: the classes are in the package, so
+the system can make a plugin's receiver or service, and Rust reaches them with
+`frus::platform::android::app_class`. Two plugins that declare one thing differently stop the
+build with both named; the application's own declaration wins, and an application can use the
+same table for its own native code. `frus plugins [<platform>]` lists what each plugin adds.
+Swift and Objective-C sources, web scripts and desktop files are read and checked; building
+them in is the next step (see `docs/milestone-862.md`).
 
 ---
 

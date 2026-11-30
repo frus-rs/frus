@@ -72,13 +72,17 @@ pub(crate) fn add_to_manifest(manifest: &str, library: &str) -> String {
 /// The package's dex files, by name, once the service's code is added to `primary` (frus's
 /// activity, the Billing Library): `classes2.dex` beside a `classes.dex`, which Android 5 and
 /// later load together, or `classes.dex` alone in a package with no other code.
-pub(crate) fn dex_files(primary: Option<Vec<u8>>, with_jobs: bool) -> Vec<(&'static str, Vec<u8>)> {
-    match (primary, with_jobs) {
+pub(crate) fn dex_files(primary: Option<Vec<u8>>, with_jobs: bool) -> Vec<(String, Vec<u8>)> {
+    let files: Vec<(&str, Vec<u8>)> = match (primary, with_jobs) {
         (Some(primary), true) => vec![("classes.dex", primary), ("classes2.dex", DEX.to_vec())],
         (Some(primary), false) => vec![("classes.dex", primary)],
         (None, true) => vec![("classes.dex", DEX.to_vec())],
         (None, false) => Vec::new(),
-    }
+    };
+    files
+        .into_iter()
+        .map(|(name, bytes)| (name.to_string(), bytes))
+        .collect()
 }
 
 #[cfg(test)]
@@ -147,7 +151,10 @@ mod tests {
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].0, "classes.dex");
         let both = dex_files(Some(b"dex\nprimary".to_vec()), true);
-        assert_eq!(both[0], ("classes.dex", b"dex\nprimary".to_vec()));
+        assert_eq!(
+            both[0],
+            ("classes.dex".to_string(), b"dex\nprimary".to_vec())
+        );
         assert_eq!(both[1].0, "classes2.dex");
         assert_eq!(dex_files(Some(b"p".to_vec()), false).len(), 1);
     }

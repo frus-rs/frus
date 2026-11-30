@@ -346,28 +346,32 @@ impl<'a> Built<'a> {
     /// The dex files the package must carry, by name: frus's activity's code when the manifest
     /// names it, left beside cargo-apk's package as `classes.dex` (`app_links::finish_package`)
     /// and written there again in case it is not, and the job service's (milestone 828).
-    fn code(&self) -> Result<Vec<&'static str>, String> {
+    fn code(&self) -> Result<Vec<String>, String> {
         let written = self.dir.join("AndroidManifest.xml");
         let xml = std::fs::read_to_string(&written).map_err(|e| e.to_string())?;
-        let write = |name: &'static str, bytes: &[u8]| {
+        let write = |name: &str, bytes: &[u8]| {
             std::fs::write(self.dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))
         };
-        let mut names = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         // The Billing Library's code (milestone 807) is in the dex `finish_package` left: it
         // stays as it is.
         if crate::android_billing::in_manifest(&xml) && self.dir.join("classes.dex").is_file() {
-            names.push("classes.dex");
+            names.push("classes.dex".into());
         } else if crate::android_activity::uses_frus_activity(&xml) {
             write("classes.dex", crate::android_activity::DEX)?;
-            names.push("classes.dex");
+            names.push("classes.dex".into());
         }
         if crate::android_jobs::in_manifest(&xml) {
-            let name = if names.is_empty() {
-                "classes.dex"
-            } else {
-                "classes2.dex"
-            };
-            write(name, crate::android_jobs::DEX)?;
+            let name = crate::app_links::dex_name(names.len() + 1);
+            write(&name, crate::android_jobs::DEX)?;
+            names.push(name);
+        }
+        // The plugins' code (milestone 862), which `finish_package` left numbered after these.
+        loop {
+            let name = crate::app_links::dex_name(names.len() + 1);
+            if !self.dir.join(&name).is_file() {
+                break;
+            }
             names.push(name);
         }
         Ok(names)
@@ -566,7 +570,7 @@ pub(crate) fn app_bundle(project: &Project, mode: Mode, apk: &Path) -> Result<Pa
         }
     }
     for name in built.code()? {
-        let dex = built.dir.join(name);
+        let dex = built.dir.join(&name);
         entries.push((
             format!("dex/{name}"),
             std::fs::read(&dex).map_err(|e| format!("{}: {e}", dex.display()))?,
