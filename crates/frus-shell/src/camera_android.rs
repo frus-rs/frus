@@ -26,9 +26,9 @@ use std::time::Duration;
 use frus_widgets::{ExternalTexture, FrameOrientation, TextureId};
 
 use super::{
-    choose_size, lock, preview_orientation, CameraDescription, CameraError, CameraImage,
-    CameraImageFormat, CameraLensDirection, CameraPlane, FlashMode, ResolutionPreset, Settings,
-    Sink,
+    choose_size, lock, picture_degrees, preview_orientation, CameraDescription, CameraError,
+    CameraImage, CameraImageFormat, CameraLensDirection, CameraPlane, FlashMode, ResolutionPreset,
+    Settings, Sink,
 };
 use crate::texture_surface::android::{ndk as image_ndk, ImageListener};
 use crate::{SurfaceFormat, TextureSurface};
@@ -873,9 +873,14 @@ impl Session {
                 (ndk.request_add_target)(request, self.preview_target)
             })?;
             self.write(request, settings)?;
-            // Turned upright the way the preview is, mirror aside: the JPEG says so in its
-            // EXIF data.
-            let degrees = (self.orientation().quarter_turns() * 90) as i32;
+            // The turn that stands the picture upright, unmirrored: the JPEG says so in its
+            // EXIF data. Not the preview's turns: the front camera's preview is mirrored
+            // first, which reverses its turn.
+            let degrees = picture_degrees(
+                self.chars.lens(),
+                self.chars.sensor_orientation,
+                self.display.load(Ordering::Relaxed),
+            ) as i32;
             check("JPEG orientation", unsafe {
                 (ndk.request_i32)(request, JPEG_ORIENTATION, 1, &degrees)
             })?;
