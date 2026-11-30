@@ -15,10 +15,16 @@
 //!   `android::jni`, so a crate needs no version of its own.
 //! - **The web**: `web::window` and `web::document`, with `web_sys`, `js_sys`,
 //!   `wasm_bindgen` and `wasm_bindgen_futures` re-exported in `web`.
-//! - **Windows, macOS, Linux and iOS**: no bridge is needed, and none is offered. Their
-//!   system interfaces are C, COM or Objective-C, which Rust calls directly (the `windows`,
-//!   `objc2` and D-Bus crates), on any thread the API allows; there is no VM to attach to.
-//!   [`BRIDGE`] says which case a build is in, for code that must decide at run time.
+//! - **Windows, macOS, Linux and iOS**: their system interfaces are C, COM or Objective-C,
+//!   which Rust calls directly, with no VM to attach to (milestone 863 adds the helpers):
+//!   `windows` re-exports the `windows` crate, and gives the window's `HWND` and WinRT
+//!   operations as futures; `apple` re-exports `objc2`, runs work on the main thread and gives
+//!   the key window or the view controller to present from; `linux` gives the display and the
+//!   window. [`BRIDGE`] says which case a build is in, for code that must decide at run time.
+//!
+//! A plugin's named, typed calls to its native side (Kotlin or Java, Swift, JavaScript, Rust
+//! or C) go through [`plugin`](crate::plugin) rather than this module: these are the direct
+//! ways in, for what the connector does not carry or a hot path.
 //!
 //! On every target, a callback that runs on a system thread hands what it learned to the
 //! interface's thread with [`channel`]: the value is queued, the task awaiting it is woken,
@@ -33,8 +39,31 @@ pub use channel::{channel, Receiver, Sender};
 
 #[cfg(android)]
 pub mod android;
+#[cfg(any(target_os = "macos", ios))]
+pub mod apple;
+#[cfg(all(desktop, not(any(windows, target_os = "macos"))))]
+pub mod linux;
 #[cfg(web)]
 pub mod web;
+#[cfg(windows)]
+pub mod windows;
+
+use std::sync::{Arc, Mutex};
+
+/// The application's window, kept when the shell makes it: what the platform helpers ask for
+/// a handle.
+static WINDOW: Mutex<Option<Arc<winit::window::Window>>> = Mutex::new(None);
+
+/// The shell made the application's window.
+pub(crate) fn window_made(window: &Arc<winit::window::Window>) {
+    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(window.clone());
+}
+
+/// The application's window, once made.
+#[allow(dead_code)]
+pub(crate) fn main_window() -> Option<Arc<winit::window::Window>> {
+    WINDOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Which way into the platform this build has: what [`BRIDGE`] holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
