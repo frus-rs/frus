@@ -97,10 +97,13 @@ pad twice. On the desktop the safe area is empty.
 
 A scroll area keeps clear on its own. A `SingleChildScrollView` or a `ListView` (a `GridView`
 too) given no padding pads its ends, inside the viewport, by what the system covers: the content
-scrolls under the navigation bar, and its last line can still be scrolled above it. A page that
-scrolls down pads its sides as well, for a phone turned on its side with the bar there. What is
-inside is told the room was dealt with, so nothing pads twice. A padding given to the area
-replaces this; `.safe_area(false)` turns it off for an area that deals with the bars itself.
+scrolls under the navigation bar, and its last line can still be scrolled above it. Only the
+ends along the axis it scrolls are padded; its sides are a `SafeArea`'s job. What is inside is
+told the ends were dealt with, so nothing pads twice. A padding given to the area replaces this;
+`.safe_area(false)` turns it off for an area that deals with the bars itself.
+
+The content of a dialog, a menu or a palette is told nothing covers it, and a bottom sheet's is
+told its top is clear, so a list inside one does not pad for bars it is nowhere near.
 
 ## The keyboard
 

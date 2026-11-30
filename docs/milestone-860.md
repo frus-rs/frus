@@ -80,13 +80,24 @@ when it is given no padding, for exactly this reason.
   canvas", on a phone "Open the palette with its button, press and hold the canvas or a name".
 - **Scroll areas clear the system's bars by default.** A `SingleChildScrollView` or a
   `ListView` (and so a `GridView`, built on one) given no padding pads its ends, inside the
-  viewport, by the description's padding: both ends along the axis it scrolls, and for an area
-  scrolling down its sides too (a phone turned on its side has its navigation bar there). Its
-  content is told the padding was dealt with (`MediaQuery::remove_padding`), so a nested scroll
-  area or a `SafeArea` does not pad twice. In a scaffold with a bottom bar or an app bar the
-  description already says nothing is covered there, and nothing is added. As in the leading
-  toolkit, a padding given to the area replaces this; `.safe_area(false)` turns it off for an
-  area that deals with the bars itself. The padding the walk found is kept in the widget
+  viewport, by the description's padding: both ends along the axis it scrolls, never its sides
+  (as in the leading toolkit; a column inside a navigation rail or a table's body is not against
+  the window's side, and a `SafeArea` deals with the sides). Its content is told the ends were
+  dealt with (`MediaQuery::remove_padding`), so a nested scroll area or a `SafeArea` does not
+  pad twice. In a scaffold with a bottom bar or an app bar the description already says nothing
+  is covered there, and nothing is added. As in the leading toolkit, a padding given to the area
+  replaces this; `.safe_area(false)` turns it off for an area that deals with the bars itself.
+  In both cases the content is still told the ends were dealt with, so a list in a padded
+  column does not pad the bars halfway down the page.
+- **An overlay's content is told what its placement dealt with.** Overlays are laid out under
+  the window's description, which says the bars cover its edges; a list in a dialog padded
+  its ends by the status bar and the navigation bar. As the reference does for its popup,
+  dropdown and sheet routes, the content of an overlay placed inside the window (a dialog, a
+  menu, an anchored panel, a palette) is told no edge is covered, and a bottom sheet's is told
+  its top is not; a drawer and a snack bar, against the window's edges, keep the whole
+  description. The overlay itself is still placed against the window's own description (a menu
+  at the pointer keeps clear of the bars). A full-screen dialog reads the insets where it is
+  built, on the page, and keeps clear of them. The padding the walk found is kept in the widget
   (`scroll::SafeEnds`), read where the scroll branch reads its padding, because the surface the
   widget's own override installs is already the narrowed one by then.
 

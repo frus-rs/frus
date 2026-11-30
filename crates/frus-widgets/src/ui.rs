@@ -31,6 +31,21 @@ use crate::runtime::Runtime;
 use crate::theme::Theme;
 use crate::widget::Widget;
 
+/// The edges of the system's padding an overlay placed at `placement` has dealt with, for
+/// its content (milestone 860): every edge for one placed inside the window, the top for a
+/// bottom sheet, none for one against the window's edges (a drawer, a snack bar), which
+/// keeps clear of the bars itself.
+fn overlay_consumes(placement: Placement) -> Option<crate::Edges> {
+    match placement {
+        Placement::Left | Placement::Right | Placement::Notification => None,
+        Placement::Bottom => Some(crate::Edges {
+            top: true,
+            ..crate::Edges::NONE
+        }),
+        _ => Some(crate::Edges::ALL),
+    }
+}
+
 #[cfg(test)]
 mod overlay_cost_tests;
 #[cfg(test)]
@@ -8451,6 +8466,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // painting; whatever was in force when the walk ended is put back after it,
             // so two overlays declared under two themes do not bleed into each other.
             let outer = std::mem::replace(&mut self.theme, theme);
+            // **The system's bars are dealt with where the overlay is placed** (milestone
+            // 860): a dialog, a menu or an anchored panel is placed inside the window, so its
+            // content is told nothing covers it, on any edge; a bottom sheet is told so for
+            // its top, and keeps its bottom to pad its end above the navigation bar; a drawer
+            // and a snack bar, against the window's edges, keep all of it. Without this a
+            // scroll area in a dialog padded its ends by the status and navigation bars. The
+            // window's own description places the overlay, below.
+            let full = crate::MediaQuery::of();
+            let _surface = overlay_consumes(placement)
+                .filter(|edges| edges.select(full.padding) != frus_core::Insets::ZERO)
+                .map(|edges| full.remove_padding(edges).install());
             // **Its components are built first**, under that theme and that scope. Content an
             // overlay holds outside its children (a dialog's panel, a drawer's, a sheet's) is
             // reached by no walk before this one, and the layout cache's fingerprint, taken
@@ -8598,7 +8624,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 ),
                 Placement::Notification => (
                     0.0,
-                    self.available.height - size.height - crate::MediaQuery::of().safe().bottom,
+                    self.available.height - size.height - full.safe().bottom,
                 ),
                 // Against the anchor, flipped and moved along inside the window (milestone 809).
                 Placement::Card(side, align) => crate::hovercard::place_card(
@@ -8615,7 +8641,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Placement::Pointer => crate::contextmenu::place_at_point(
                     Point::new(anchor.x, anchor.y),
                     Size::new(size.width, size.height),
-                    crate::contextmenu::safe_window(window, crate::MediaQuery::of().safe()),
+                    crate::contextmenu::safe_window(window, full.safe()),
                     self.rtl(),
                 ),
             };
