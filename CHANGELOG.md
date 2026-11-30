@@ -58,6 +58,24 @@ any release may break.
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
+- **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
+  scrolled the page behind it, and so did a finger dragged across the scrim: every point query
+  the shell routes the pointer through, other than the press target, searched its own registry
+  and knew nothing of overlays. Each cover an overlay lays over the pages now remembers what was
+  registered behind it, and `Ui::scroll_hit`, `scroll_chain`, `interactive_at`, `pan_at`,
+  `pointer_listeners_at`, `hover_regions_at`, `long_press_at`, `long_press_target_at`,
+  `draggable_at`, `drag_source_at`, `drop_zone_at`, `reorderable_at`, `reorderables_at`,
+  `scrollbar_at`, `scrollbar_near`, `dismissable_at`, `sheet_at`, `text_stop_at` and `hits_at`
+  leave it out under the topmost cover: under a dialog, a drawer or a menu's barrier, nothing on
+  the page scrolls, zooms, drags or answers a long press (behind a menu the page still hovers, so
+  a menu bar switches menus), while what the overlay holds (a list inside the dialog) still
+  does, and a drawer or side sheet still closes under a swipe. A popover or a persistent rich
+  tooltip, which a press outside closes, takes that press and nothing else, as before. A gesture
+  the page took before a dialog or a menu opened over it is cancelled. A modal with no dismissal message (a `Dialog` without
+  `on_dismiss`, `Scaffold::drawer_barrier_dismissible(false)`) now covers the window too and
+  swallows a press on its scrim, which reached the page's buttons before. A finger dragged
+  across a scrim past the slop no longer closes the dialog on release, with a finger or a mouse.
+  `Ui::is_overlay_barrier` and `Ui::page_holds` are new. Tooltips still block nothing.
 - **The end of a page clears the navigation bar, a menu opens at the finger, and Back closes
   only the top overlay** (J860). A `SingleChildScrollView` or a `ListView` (so a `GridView`)
   given no padding now pads its ends, inside the viewport, by what the system's bars cover
