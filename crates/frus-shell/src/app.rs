@@ -1418,6 +1418,12 @@ struct WindowState<A: Application> {
     /// A finger came down on words in a selection area: a hold there selects the word under it
     /// and opens the bar (milestone 576).
     pending_region_hold: bool,
+    /// A pointer came down on the barrier under an overlay, here (milestone 861): moved past
+    /// the slop, it is dragging across the scrim, and its release closes nothing.
+    barrier_press: Option<Point>,
+    /// How many covers held the page still when the pointer came down (milestone 861,
+    /// [`Ui::page_holds`]): a modal or a menu opened since covers the gesture under way.
+    page_holds_at_press: usize,
     /// A finger came down outside the focused widget (milestone 750): where the focus goes
     /// if the press turns out to be a tap — lifted within the slop of where it landed,
     /// without having become a scroll or any other drag. A press that becomes one leaves
@@ -1609,6 +1615,8 @@ impl<A: Application> WindowState<A> {
             long_press_msg: None,
             pending_word: None,
             pending_region_hold: false,
+            barrier_press: None,
+            page_holds_at_press: 0,
             pending_tap_focus: None,
             pending_field_press: None,
             caret: crate::caret::CaretBlink::new(),
@@ -7076,6 +7084,29 @@ impl<A: Application> App<A> {
     /// Pointer movement, mouse or finger: continues a drag under way, and otherwise
     /// updates the hover.
     fn pointer_move(&mut self) {
+        // A pointer dragged across an overlay's scrim past the slop lets go of the barrier:
+        // its release is not a tap on it (milestone 861). The slop is a finger's for a mouse
+        // too, as a tap's is in the reference: a hand that shakes a little still clicks.
+        if let Some(at) = self.win.barrier_press {
+            let (dx, dy) = (self.win.cursor.x - at.x, self.win.cursor.y - at.y);
+            if dx.hypot(dy) > TOUCH_SLOP {
+                self.win.barrier_press = None;
+                self.win.runtime.input.pressed = None;
+            }
+        }
+        // A gesture the page took before a modal or a menu opened over it — a finger held on a
+        // list until its long press opened a dialog — is given up, as a cancelled one is: the
+        // page under the scrim does not go on scrolling under the finger (milestone 861).
+        let holds = self.win.ui.as_ref().map_or(0, |ui| ui.page_holds());
+        if self.win.drag.is_some() && holds > self.win.page_holds_at_press {
+            self.win.page_holds_at_press = holds;
+            self.route_pointer_event(PointerEvent {
+                kind: PointerKind::Cancel,
+                position: self.win.cursor,
+                touch: self.win.pointer_touch,
+            });
+            return;
+        }
         if self.win.drag.is_some() {
             self.handle_drag();
             return;
@@ -7324,6 +7355,8 @@ impl<A: Application> App<A> {
         self.win.runtime.forget_restored_scroll();
         self.win.pending_tap_focus = None;
         self.win.pending_field_press = None;
+        self.win.barrier_press = None;
+        self.win.page_holds_at_press = self.win.ui.as_ref().map_or(0, |ui| ui.page_holds());
         // A first tap still waiting for its second is a tap after all if this press is not
         // that second one: somewhere else, or too late.
         self.poll_pending_tap(Instant::now());
@@ -7505,6 +7538,19 @@ impl<A: Application> App<A> {
 
         if press_at(&mut self.win.runtime, self.win.ui.as_ref(), self.win.cursor) {
             self.request_redraw();
+        }
+        // A press on an overlay's barrier: a tap closes the overlay, a drag across the scrim
+        // does not (milestone 861), with a finger or a mouse. What is under the scrim takes no
+        // part in either.
+        let pressed = self.win.runtime.input.pressed;
+        let barrier = self
+            .win
+            .ui
+            .as_ref()
+            .zip(pressed)
+            .is_some_and(|(ui, id)| ui.is_overlay_barrier(id));
+        if barrier {
+            self.win.barrier_press = Some(self.win.cursor);
         }
         // 2) Focus and caret placement, and the start of a text selection.
         let previously_focused = self.win.runtime.input.focused;
@@ -7883,6 +7929,7 @@ impl<A: Application> App<A> {
 
     fn pointer_up(&mut self) {
         let ended = self.win.drag.take();
+        self.win.barrier_press = None;
         // A finger that came down outside the focused widget and lifted as a tap: the focus
         // goes where the widget's `tap_outside` said (milestone 750).
         if let Some(pending) = self.win.pending_tap_focus.take() {
