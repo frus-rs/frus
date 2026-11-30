@@ -265,6 +265,9 @@ pub(crate) struct SurfaceStyle {
     pub(crate) padding: Option<Insets>,
     pub(crate) width: Option<f32>,
     pub(crate) max_width: Option<f32>,
+    /// The room kept between the surface and the window's edges when it floats over the
+    /// window (milestone 866): what an overlay's placement reads as its margin.
+    pub(crate) inset_padding: Option<Insets>,
 }
 
 /// A surface's look, resolved for one theme.
@@ -278,6 +281,7 @@ pub(crate) struct SurfaceLook {
     pub(crate) padding: Insets,
     pub(crate) width: Option<f32>,
     pub(crate) max_width: Option<f32>,
+    pub(crate) inset_padding: Insets,
 }
 
 impl SurfaceStyle {
@@ -292,6 +296,7 @@ impl SurfaceStyle {
             padding: self.padding.or(other.padding),
             width: self.width.or(other.width),
             max_width: self.max_width.or(other.max_width),
+            inset_padding: self.inset_padding.or(other.inset_padding),
         }
     }
 
@@ -312,6 +317,7 @@ impl SurfaceStyle {
             padding: self.padding.unwrap_or(Insets::uniform(PADDING)),
             width: self.width,
             max_width: self.max_width,
+            inset_padding: self.inset_padding.unwrap_or(Insets::ZERO),
         }
     }
 }
@@ -371,6 +377,7 @@ impl<Msg> Surface<Msg> {
                 pad.bottom + border + margin,
                 pad.left + border + margin,
             ),
+            margin: look.inset_padding,
             ..Default::default()
         }
     }
@@ -483,6 +490,7 @@ impl HoverCardTheme {
             padding: t.padding,
             width: t.width,
             max_width: t.max_width,
+            inset_padding: None,
         }
     }
 }
