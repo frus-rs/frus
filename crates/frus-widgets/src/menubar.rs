@@ -551,6 +551,7 @@ pub(crate) fn panel<Msg: Clone + 'static>(
             item_padding: menus.item_padding,
             item_height: menus.item_height,
             divider_height: menus.divider_height,
+            show_shortcuts: menus.show_shortcuts,
             enabled: true,
             kind,
         },

@@ -592,6 +592,46 @@ mod tests {
         );
     }
 
+    /// **What is painted after a backdrop is painted over it** (milestone 860): a dialog's
+    /// scrim, drawn across the window after a bar that blurs what is under it, dims the bar
+    /// as it dims the rest. On the phone the bars of the Apple-style screen stayed bright.
+    #[test]
+    fn what_comes_after_a_backdrop_is_drawn_over_it() {
+        let mut scene = Scene::new();
+        scene.fill_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::WHITE);
+        // A bar over the bottom half: a blur of what is under it, and its own white.
+        let mut bar = Scene::new();
+        bar.fill_rect(Rect::new(0.0, 32.0, 64.0, 32.0), Color::WHITE);
+        scene.push_primitive(Primitive::Layer {
+            primitives: bar.primitives().to_vec(),
+            opacity: 1.0,
+            clip: Rect::new(0.0, 32.0, 64.0, 32.0),
+            clip_shape: frus_core::ClipShape::Rect,
+            transform: None,
+            filter: LayerFilter {
+                backdrop: Some(Backdrop::blur(6.0)),
+                ..LayerFilter::NONE
+            },
+            owner: 0,
+        });
+        // The scrim, over everything.
+        scene.fill_rect(
+            Rect::new(0.0, 0.0, 64.0, 64.0),
+            Color::BLACK.with_alpha(0.5),
+        );
+        let Some(frame) = render_offscreen(&scene, 64, 64, Color::BLACK) else {
+            eprintln!("no GPU adapter available: test skipped");
+            return;
+        };
+        let at = |x: u32, y: u32| frame.rgba[((y * frame.width + x) * 4) as usize] as i32;
+        let (page, bar) = (at(32, 16), at(32, 48));
+        assert!(page < 230, "the page is dimmed: {page}");
+        assert!(
+            (bar - page).abs() <= 8,
+            "the bar is dimmed as the page is: page {page}, bar {bar}"
+        );
+    }
+
     /// The backdrop is bounded by the layer's clip and by nothing else: outside it,
     /// the frame is exactly what it was.
     #[test]

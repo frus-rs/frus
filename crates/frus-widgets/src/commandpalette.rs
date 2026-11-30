@@ -270,6 +270,10 @@ pub struct CommandPaletteTheme {
     pub shortcut_color: Option<Color>,
     /// The scrim over the page. Unset, the scheme's scrim at half strength.
     pub scrim: Option<Color>,
+    /// **Whether a result shows its keys** on its right (milestone 860). Unset, the platform
+    /// decides: shown on the desktops, left out on Android and iOS, whose readers have no keys
+    /// to press. An application that knows a keyboard is plugged in says `Some(true)`.
+    pub show_shortcuts: Option<bool>,
 }
 
 impl CommandPaletteTheme {
@@ -301,6 +305,7 @@ struct ListStyle {
     group_color: Option<Color>,
     shortcut_color: Option<Color>,
     scrim: Option<Color>,
+    show_shortcuts: Option<bool>,
 }
 
 impl ListStyle {
@@ -668,6 +673,15 @@ impl<Msg: Clone + 'static> CommandPalette<Msg> {
     #[must_use]
     pub fn shortcut_color(mut self, color: Color) -> Self {
         self.list.shortcut_color = Some(color);
+        self.rebuilt()
+    }
+
+    /// **Whether a result shows its keys** (milestone 860), over the theme's
+    /// [`show_shortcuts`](CommandPaletteTheme::show_shortcuts) and the platform's (shown on
+    /// the desktops, left out on Android and iOS).
+    #[must_use]
+    pub fn show_shortcuts(mut self, show: bool) -> Self {
+        self.list.show_shortcuts = Some(show);
         self.rebuilt()
     }
 
@@ -1228,7 +1242,11 @@ impl<Msg: Clone> Widget<Msg> for ResultRow<Msg> {
         let runs = self.runs(&style, ink.fade(o), mark.fade(o));
         let width = frus_text::measure_runs(&runs).width;
         scene.rich_text(Point::new(at(x, width), ty), runs);
-        if let Some(keys) = &self.shortcut {
+        let shown = s
+            .show_shortcuts
+            .or(t.show_shortcuts)
+            .unwrap_or_else(|| theme.platform.is_desktop());
+        if let Some(keys) = self.shortcut.as_ref().filter(|_| shown) {
             let measured = frus_text::measure_resolved(keys, &style).width;
             let colour = s.shortcut_color.or(t.shortcut_color).unwrap_or(theme.muted);
             let kx = bounds.x + bounds.width - PAD_X - measured;
@@ -1429,6 +1447,39 @@ mod tests {
         assert_eq!(
             ui.top_dismiss(),
             Some(Msg::Palette(CommandPaletteState::closed()))
+        );
+    }
+
+    /// **A phone's palette shows no keys** (milestone 860), unless its theme or the palette
+    /// itself asks for them; a desktop's shows them unless told not to.
+    #[test]
+    fn the_keys_follow_the_platform_and_the_palette_outranks_the_theme() {
+        let shows = |platform, theme_says: Option<bool>, own: Option<bool>| {
+            let mut theme = Theme::default().with_platform(platform);
+            theme.widgets.command_palette.show_shortcuts = theme_says;
+            let mut widget = palette(&CommandPaletteState::opened());
+            if let Some(own) = own {
+                widget = widget.show_shortcuts(own);
+            }
+            let ui = build_ui(
+                &widget,
+                Size::new(800.0, 600.0),
+                &Runtime::default(),
+                &theme,
+            );
+            words(&ui).contains(&"Ctrl+O".to_string())
+        };
+        use frus_core::TargetPlatform::*;
+        assert!(shows(Windows, None, None));
+        assert!(!shows(Android, None, None));
+        assert!(shows(Android, Some(true), None), "the theme asks for them");
+        assert!(
+            shows(Android, Some(false), Some(true)),
+            "the palette outranks the theme"
+        );
+        assert!(
+            !shows(Windows, Some(true), Some(false)),
+            "a desktop palette can leave them out"
         );
     }
 

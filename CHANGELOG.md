@@ -8,7 +8,7 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 859 so far, each documenting the objective, the alternatives
+> record — one per step, 860 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
@@ -31,6 +31,27 @@ any release may break.
   swallows a press on its scrim, which reached the page's buttons before. A finger dragged
   across a scrim past the slop no longer closes the dialog on release, with a finger or a mouse.
   `Ui::is_overlay_barrier` and `Ui::page_holds` are new. Tooltips still block nothing.
+- **The end of a page clears the navigation bar, a menu opens at the finger, and Back closes
+  only the top overlay** (J860). A `SingleChildScrollView` or a `ListView` (so a `GridView`)
+  given no padding now pads its ends, inside the viewport, by what the system's bars cover
+  (`MediaQuery::padding`) along the axis it scrolls: content still scrolls under
+  the translucent navigation bar, and its end can be scrolled above it, where before the last
+  rows of every scrolling body without a bottom bar stayed behind the buttons. What is inside
+  is told the room was dealt with; a padding given to the area replaces it, and
+  `.safe_area(false)` turns it off. The content of a dialog, a menu, an anchored panel or a
+  palette is told no edge is covered, a bottom sheet's that its top is not, so a list inside
+  one does not pad for the bars. A long press now reaches a context menu with its point
+  through every wrapper (`on_long_press_at` and `on_secondary_tap_at` were dropped by the
+  animated wrappers, `Responsive` and `GestureDetector`, and the menu opened at the window's
+  corner); a menu at the pointer stays inside the window less the status bar, the navigation
+  bar, cutouts and the keyboard; a menu opened on the window's edge is closed by Back, Escape
+  and a press outside (it had no dismissal, and one Back closed it and popped the page);
+  `DropdownButton`'s open list is closed by them too. The browser's Back over an open overlay
+  closes it and keeps the page. Menu rows and command-palette results show their shortcut keys
+  on the desktops and not on Android or iOS, by `MenuTheme::show_shortcuts` and
+  `CommandPaletteTheme::show_shortcuts` (new fields, unset follows the platform), or
+  `CommandPalette::show_shortcuts` for one palette. New:
+  `Driver::set_insets`.
 - **`frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild**
   (J859, L-053, L-043). Resources: the running application's widget tree, log and screenshot
   (`frus://app/...`), the project (`frus://project`: package, platforms, the locked frus

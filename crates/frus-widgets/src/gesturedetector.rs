@@ -202,6 +202,30 @@ crate::transparent::forward_transparent!(gestures GestureDetector {
             .or_else(|| self.long_press.as_ref().map(|message| message()))
     }
 
+    /// The child's, told where the press landed (a context menu inside opens there), then
+    /// the detector's own (milestone 860).
+    fn on_long_press_at(&self, at: frus_core::Point) -> Option<Msg> {
+        self.inner
+            .on_long_press_at(at)
+            .or_else(|| self.long_press.as_ref().map(|message| message()))
+    }
+
+    fn on_secondary_tap_at(&self, at: frus_core::Point) -> Option<Msg> {
+        self.inner
+            .on_secondary_tap_at(at)
+            .or_else(|| self.secondary_tap.as_ref().map(|message| message()))
+    }
+
+    fn on_long_press_point(&self) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        self.inner.on_long_press_point()
+    }
+
+    fn on_secondary_tap_point(
+        &self,
+    ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        self.inner.on_secondary_tap_point()
+    }
+
     fn on_double_tap(&self) -> Option<Msg> {
         self.inner
             .on_double_tap()
