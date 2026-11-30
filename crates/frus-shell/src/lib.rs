@@ -143,6 +143,7 @@ mod fingerprint_tests;
 #[cfg(test)]
 mod overlay_scope_tests;
 pub mod platform;
+pub mod plugin;
 #[cfg(test)]
 mod rebuild_tests;
 #[cfg(test)]

@@ -2028,6 +2028,7 @@ dependencies = [
  "frus-image",
  "frus-text",
  "frus-widgets",
+ "futures-core",
  "futures-lite",
  "global-hotkey",
  "image",
