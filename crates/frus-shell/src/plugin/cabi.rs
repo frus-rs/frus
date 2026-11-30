@@ -66,6 +66,9 @@ pub struct CHandler {
     call: CCallFn,
     listen: Option<CListenFn>,
     cancel: Option<CCancelFn>,
+    /// The stream this side was handed for each event it listens to: what `cancel` forgets,
+    /// and only that (another plugin's stream of the same event name is not this side's).
+    streams: Mutex<HashMap<String, u64>>,
 }
 
 /// The event streams handed to C sides, by number: `(plugin, event)`.
@@ -87,6 +90,7 @@ impl CHandler {
             call,
             listen,
             cancel,
+            streams: Mutex::default(),
         }
     }
 
@@ -115,6 +119,7 @@ impl CHandler {
                 call: std::mem::transmute::<*const (), CCallFn>(call),
                 listen: symbol("listen").map(|f| std::mem::transmute::<*const (), CListenFn>(f)),
                 cancel: symbol("cancel").map(|f| std::mem::transmute::<*const (), CCancelFn>(f)),
+                streams: Mutex::default(),
             })
         }
     }
@@ -165,11 +170,16 @@ extern "C" fn c_emit(stream: u64, kind: i32, data: *const u8, len: usize) {
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let topic = STREAMS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|streams| streams.get(&stream).cloned());
+        let topic = {
+            let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+            let streams = streams.get_or_insert_with(HashMap::new);
+            if kind == 2 {
+                // The side ended the stream: its number is done with.
+                streams.remove(&stream)
+            } else {
+                streams.get(&stream).cloned()
+            }
+        };
         if let Some((plugin, event)) = topic {
             wire::event(&plugin, &event, kind, bytes);
         }
@@ -197,6 +207,14 @@ impl Handler for CHandler {
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
             .insert(stream, (sink.plugin.to_string(), event.to_owned()));
+        let replaced = self
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(event.to_owned(), stream);
+        if let Some(old) = replaced {
+            forget_stream(old);
+        }
         let name = c_text(event);
         // SAFETY: as above.
         unsafe { listen(name.as_ptr(), stream, c_emit) };
@@ -208,11 +226,32 @@ impl Handler for CHandler {
             // SAFETY: as above.
             unsafe { cancel(name.as_ptr()) };
         }
-        // Its streams forgotten: a late emit finds nothing.
-        if let Some(streams) = STREAMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            streams.retain(|_, (_, e)| e != event);
+        // Its stream forgotten: a late emit finds nothing.
+        let stream = self
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(event);
+        if let Some(stream) = stream {
+            forget_stream(stream);
         }
     }
+}
+
+fn forget_stream(stream: u64) {
+    if let Some(streams) = STREAMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        streams.remove(&stream);
+    }
+}
+
+/// Whether stream `stream` is still known (tests).
+#[cfg(test)]
+pub(super) fn stream_known(stream: u64) -> bool {
+    STREAMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|streams| streams.contains_key(&stream))
 }
 
 impl std::fmt::Debug for CHandler {

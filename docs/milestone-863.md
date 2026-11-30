@@ -133,6 +133,34 @@ library are numbers, not pointers: an emit after `cancel` finds nothing.
 the installers (NSIS and MSIX beside the program; `.deb`, `.rpm`, AppImage in
 `usr/lib/<program>/`). Two plugins shipping a file of one name stop the build, naming both.
 
+### Under hot reload
+
+`frus run` patches a debug build by default, and the hot-reload engine builds the desktop
+program itself: it neither places a plugin's `files` beside it nor compiles and links its Swift.
+A plugin answering through `CHandler::load` or a Swift side would answer `unavailable`. So a
+desktop run whose plugins have such a side (`plugins::desktop_native_sides`) restarts to reload
+instead, and says so; `--hot` asked for explicitly is an error naming the plugins. Android's
+hot reload builds through the engine's Gradle project, which does not take plugins either
+(J862's note: `--no-hot`). The web's hot run serves the plugins' scripts like the plain one.
+
+### Review fixes
+
+- The event streams handed to C sides are forgotten by number, the one this side was given:
+  stopping one plugin's `changed` no longer drops another plugin's stream of the same name,
+  and a stream the C side ends itself is forgotten too.
+- Starting and stopping a side is ordered per `(plugin, event)` by a lock of its own (never the
+  registry's, which a side's emit takes): a last subscriber leaving while a first one arrives
+  leaves the side started, and a failed start ends every subscriber that joined while it was
+  being started. A Rust side's `listen` must not subscribe to its own event (it would wait on
+  that lock).
+- `from_js` refuses an object that contains itself and nesting deeper than 128, as the codec
+  does; a script's `listen` that throws, or a stream the script ends, lets its sink go (after
+  the call returns: a closure is not dropped while it runs).
+- `PluginCodec.java`'s length check divides instead of multiplying (no overflow); iOS's
+  `rootViewController` may be nil; a call posted while Android's main looper quits is answered
+  `cancelled`. A main thread that stays busy delays the answer without a timeout, as on every
+  platform: documented on `PluginRuntime`.
+
 ### Bridge helpers
 
 - `frus::platform::windows`: `windows`, `windows_core`, `windows_future` re-exported; `hwnd()`;
@@ -217,7 +245,12 @@ to frus between them: `frus create battery_plugin --template plugin --org dev.ex
   handler map; the console has `BATTERY-PLUGIN invoke: 93 % (Charging)` and
   `BATTERY-PLUGIN event: 93 % (Charging)` (`navigator.getBattery`).
 - **iOS and macOS**: `cargo check -p frus-shell --target aarch64-apple-ios` and
-  `--target aarch64-apple-darwin` pass; the Swift is compiled by CI's macOS job only.
+  `--target aarch64-apple-darwin` pass. CI's macOS job (Test, macos-latest, on the PR's
+  first push) ran `plugins::swift::tests::on_a_mac_the_runtime_and_the_battery_plugin_compile`:
+  swiftc compiled the runtime, the registry and the template's battery plugin (IOKit) into
+  `libFrusPlugins-<hash>.a`, and the test passed in 9.3 s. The library has not been linked
+  into a running program yet. In the same job, a program with no Swift runtime linked
+  answered `unavailable`, as it should; the message now names the plugin.
 - **Linux**: the Rust side reads `/sys/class/power_supply`; compiled by CI's Linux job, not run
   on a Linux machine with a battery.
 
@@ -229,7 +262,9 @@ to frus between them: `frus create battery_plugin --template plugin --org dev.ex
 - **Swift on a Mac**: compiled only by CI's macOS job; never run. The macOS link line
   (`-force_load`, Swift's library folders) is untested against a real program; iOS has no frus
   build yet (#19), so its side is compiled by nothing but that test.
-- **Hot reload on Android** builds through the dx engine's Gradle project, which does not
-  take the plugins' code or manifest yet (J862's note); `--no-hot`.
+- **Hot reload with a plugin's native side**: on Android the engine's Gradle project does not
+  take the plugins' code or manifest (`--no-hot`); on the desktops a run with plugin files or
+  Swift restarts to reload instead of patching. Teaching the engine's builds to take them in
+  is left.
 - The guide "write, test and publish a plugin", the crates.io dry run, and a fresh
   application adding the published plugin with one `cargo add`.

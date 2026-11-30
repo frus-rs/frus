@@ -315,6 +315,29 @@ fn run_session(options: &RunOptions) -> Result<ExitCode, String> {
             hot = false;
         }
     }
+    // The hot-reload engine builds the desktop program itself: it neither places the plugins'
+    // files beside it nor links their Swift (milestone 863). Such a run restarts instead.
+    let desktop = matches!(device.kind, Kind::Host)
+        || (matches!(device.kind, Kind::Simulated { .. }) && !options.web);
+    if hot && desktop {
+        let sides = crate::plugins::desktop_native_sides(&project)?;
+        if !sides.is_empty() {
+            let names = sides.join(", ");
+            if options.hot == Some(true) {
+                return Err(format!(
+                    "--hot builds the program with the hot-reload engine, which leaves out the \
+                     native desktop side of {names} (files beside the program, Swift to link): \
+                     run without --hot"
+                ));
+            }
+            report::say(&format!(
+                "{names} brings a native desktop side (files beside the program, Swift to link) \
+                 that the hot-reload engine's build leaves out: this run restarts to reload \
+                 instead (`r`, every state kept)."
+            ));
+            hot = false;
+        }
+    }
     let options = &RunOptions {
         hot: Some(hot),
         ..options.clone()

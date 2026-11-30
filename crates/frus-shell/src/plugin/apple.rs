@@ -63,12 +63,12 @@ extern "C" fn event(
 }
 
 /// The runtime class, told where to answer the first time.
-fn runtime() -> Result<&'static AnyClass, PluginError> {
+fn runtime(plugin: &str) -> Result<&'static AnyClass, PluginError> {
     let class = AnyClass::get(c"FrusPluginRuntime").ok_or_else(|| {
-        PluginError::unavailable(
-            "the Swift plugin runtime is not in the program: `frus build` and `frus run` link \
-             it, with the plugins' Swift, on a Mac",
-        )
+        PluginError::unavailable(format!(
+            "no side answers the plugin `{plugin}` here: the Swift plugin runtime is not in \
+             the program (`frus build` and `frus run` link it, with the plugins' Swift, on a Mac)"
+        ))
     })?;
     static SETUP: Once = Once::new();
     SETUP.call_once(|| {
@@ -95,7 +95,7 @@ impl SwiftSide {
     }
 
     fn listen_call(&self, event: &str, on: bool) -> Result<(), PluginError> {
-        let class = runtime()?;
+        let class = runtime(&self.plugin)?;
         let plugin = NSString::from_str(&self.plugin);
         let event = NSString::from_str(event);
         // SAFETY: `+[FrusPluginRuntime listenPlugin:event:on:]`.
@@ -108,7 +108,7 @@ impl SwiftSide {
 
 impl Handler for SwiftSide {
     fn call(&self, call: Call, reply: Reply) {
-        let class = match runtime() {
+        let class = match runtime(&self.plugin) {
             Ok(class) => class,
             Err(error) => return reply.error(error),
         };

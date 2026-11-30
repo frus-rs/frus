@@ -87,7 +87,9 @@ fn thrown(value: JsValue) -> PluginError {
             message: field("message")
                 .and_then(|m| m.as_string())
                 .unwrap_or_default(),
-            details: field("details").map(from_js).unwrap_or_default(),
+            details: field("details")
+                .and_then(|d| from_js(d).ok())
+                .unwrap_or_default(),
         };
     }
     if let Some(error) = value.dyn_ref::<js_sys::Error>() {
@@ -121,15 +123,17 @@ impl Handler for ScriptSide {
             let promise = js_sys::Promise::resolve(&answer);
             wasm_bindgen_futures::spawn_local(async move {
                 match wasm_bindgen_futures::JsFuture::from(promise).await {
-                    Ok(value) => reply.value(from_js(value)),
+                    Ok(value) => reply.send(from_js(value)),
                     Err(error) => reply.error(thrown(error)),
                 }
             });
         } else {
-            reply.value(from_js(answer));
+            reply.send(from_js(answer));
         }
     }
 
+    // Reaches a thread-local: compiled once, never copied into a caller (hot patching).
+    #[inline(never)]
     fn listen(&self, event: &str, sink: EventSink) {
         let fail = |error: PluginError| {
             sink.error(error);
@@ -148,23 +152,39 @@ impl Handler for ScriptSide {
         };
         let js_sink = Object::new();
         let s = sink.clone();
-        let success = Closure::<dyn Fn(JsValue)>::new(move |v: JsValue| s.value(from_js(v)));
+        let success = Closure::<dyn Fn(JsValue)>::new(move |v: JsValue| match from_js(v) {
+            Ok(value) => s.value(value),
+            Err(error) => s.error(error),
+        });
         let s = sink.clone();
         let error = Closure::<dyn Fn(JsValue, JsValue, JsValue)>::new(
             move |code: JsValue, message: JsValue, details: JsValue| {
                 s.error(PluginError {
                     code: code.as_string().unwrap_or_else(|| "error".into()),
                     message: message.as_string().unwrap_or_default(),
-                    details: from_js(details),
+                    details: from_js(details).unwrap_or_default(),
                 })
             },
         );
+        let key = (self.plugin.clone(), event.to_owned());
+        let generation = NEXT_LISTENING.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
         let s = sink.clone();
-        let end = Closure::<dyn Fn()>::new(move || s.end());
+        let ended = key.clone();
+        let end = Closure::<dyn Fn()>::new(move || {
+            s.end();
+            // The script ended the stream: its sink goes, once this call has returned (a
+            // closure is not dropped while it runs).
+            let ended = ended.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                forget(&ended, generation);
+            });
+        });
         let _ = Reflect::set(&js_sink, &"success".into(), success.as_ref());
         let _ = Reflect::set(&js_sink, &"error".into(), error.as_ref());
         let _ = Reflect::set(&js_sink, &"end".into(), end.as_ref());
-        let key = (self.plugin.clone(), event.to_owned());
         // Kept before the call: the object may emit at once.
         LISTENING.with(|l| {
             l.borrow_mut().insert(
@@ -172,6 +192,7 @@ impl Handler for ScriptSide {
                 Listening {
                     _closures: (success, error, end),
                     stop: None,
+                    generation,
                 },
             )
         });
@@ -185,10 +206,16 @@ impl Handler for ScriptSide {
                     });
                 }
             }
-            Err(error) => fail(thrown(error)),
+            Err(error) => {
+                fail(thrown(error));
+                // Nothing listens: the sink goes now (the script's call has returned).
+                forget(&key, generation);
+            }
         }
     }
 
+    // Reaches a thread-local: compiled once, never copied into a caller (hot patching).
+    #[inline(never)]
     fn cancel(&self, event: &str) {
         let key = (self.plugin.clone(), event.to_owned());
         let listening = LISTENING.with(|l| l.borrow_mut().remove(&key));
@@ -220,11 +247,31 @@ type SinkClosures = (
 struct Listening {
     _closures: SinkClosures,
     stop: Option<Function>,
+    /// Which start this is: a later start of the same event is not forgotten by this one's end.
+    generation: u64,
+}
+
+/// Forgets the sink of `key`'s start `generation`, if it is still the one kept.
+// Reaches a thread-local: compiled once, never copied into a caller (hot patching).
+#[inline(never)]
+fn forget(key: &(String, String), generation: u64) {
+    let gone = LISTENING.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.get(key)
+            .is_some_and(|listening| listening.generation == generation)
+        {
+            l.remove(key)
+        } else {
+            None
+        }
+    });
+    drop(gone);
 }
 
 thread_local! {
     /// The sinks handed to script objects, by `(plugin, event)`, kept while listened to.
     static LISTENING: RefCell<HashMap<(String, String), Listening>> = RefCell::new(HashMap::new());
+    static NEXT_LISTENING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The largest integer a JavaScript number holds exactly.
@@ -259,63 +306,101 @@ pub(super) fn to_js(value: &Value) -> JsValue {
     }
 }
 
+/// How deep arrays and objects may nest, as in the binary codec.
+const MAX_DEPTH: usize = 128;
+
 /// A JavaScript value as a [`Value`]: a whole number as an integer, other numbers as floats,
-/// `undefined` as null, an object as a map of its own enumerable keys.
-pub(super) fn from_js(value: JsValue) -> Value {
+/// `undefined` as null, an object as a map of its own enumerable keys. An object that contains
+/// itself, or nesting deeper than 128, is a `codec` error rather than a page that never returns.
+pub(super) fn from_js(value: JsValue) -> Result<Value, PluginError> {
+    convert(value, 0, &mut Vec::new())
+}
+
+fn convert(
+    value: JsValue,
+    depth: usize,
+    ancestors: &mut Vec<JsValue>,
+) -> Result<Value, PluginError> {
     if value.is_null() || value.is_undefined() {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     if let Some(b) = value.as_bool() {
-        return Value::Bool(b);
+        return Ok(Value::Bool(b));
     }
     if let Some(f) = value.as_f64() {
-        return if f.fract() == 0.0 && f.abs() <= SAFE as f64 {
+        return Ok(if f.fract() == 0.0 && f.abs() <= SAFE as f64 {
             Value::Int(f as i64)
         } else {
             Value::Float(f)
-        };
+        });
     }
     if value.is_bigint() {
         let text = value
             .dyn_ref::<js_sys::BigInt>()
             .and_then(|b| b.to_string(10).ok())
-            .and_then(|s| s.as_string());
-        let text = text.unwrap_or_default();
-        return match text.parse::<i64>() {
+            .and_then(|s| s.as_string())
+            .unwrap_or_default();
+        return Ok(match text.parse::<i64>() {
             Ok(i) => Value::Int(i),
             Err(_) => Value::Float(text.parse::<f64>().unwrap_or(f64::NAN)),
-        };
+        });
     }
     if let Some(s) = value.as_string() {
-        return Value::String(s);
+        return Ok(Value::String(s));
     }
     if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
-        return Value::Bytes(bytes.to_vec());
+        return Ok(Value::Bytes(bytes.to_vec()));
     }
     if let Some(buffer) = value.dyn_ref::<js_sys::ArrayBuffer>() {
-        return Value::Bytes(Uint8Array::new(buffer).to_vec());
-    }
-    if Array::is_array(&value) {
-        return Value::List(Array::from(&value).iter().map(from_js).collect());
-    }
-    if let Some(map) = value.dyn_ref::<js_sys::Map>() {
-        let mut entries = Vec::new();
-        map.for_each(&mut |v, k| entries.push((from_js(k), from_js(v))));
-        return Value::Map(entries);
+        return Ok(Value::Bytes(Uint8Array::new(buffer).to_vec()));
     }
     if let Some(date) = value.dyn_ref::<js_sys::Date>() {
-        return Value::Float(date.get_time());
+        return Ok(Value::Float(date.get_time()));
     }
-    if let Some(object) = value.dyn_ref::<Object>() {
-        return Value::Map(
-            Object::entries(object)
+    if !value.is_object() {
+        return Ok(Value::Null);
+    }
+    // A container: checked against the depth and the containers it is inside.
+    if depth >= MAX_DEPTH {
+        return Err(PluginError::codec(format!(
+            "a value nested deeper than {MAX_DEPTH}"
+        )));
+    }
+    if ancestors.iter().any(|a| Object::is(a, &value)) {
+        return Err(PluginError::codec("a value that contains itself"));
+    }
+    ancestors.push(value.clone());
+    let converted = (|| {
+        if Array::is_array(&value) {
+            return Array::from(&value)
                 .iter()
-                .map(|entry| {
-                    let pair = Array::from(&entry);
-                    (from_js(pair.get(0)), from_js(pair.get(1)))
-                })
-                .collect(),
-        );
-    }
-    Value::Null
+                .map(|item| convert(item, depth + 1, ancestors))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List);
+        }
+        if let Some(map) = value.dyn_ref::<js_sys::Map>() {
+            let mut pairs = Vec::new();
+            map.for_each(&mut |v, k| pairs.push((k, v)));
+            let mut entries = Vec::with_capacity(pairs.len());
+            for (k, v) in pairs {
+                entries.push((
+                    convert(k, depth + 1, ancestors)?,
+                    convert(v, depth + 1, ancestors)?,
+                ));
+            }
+            return Ok(Value::Map(entries));
+        }
+        let object: &Object = value.unchecked_ref();
+        let mut entries = Vec::new();
+        for entry in Object::entries(object).iter() {
+            let pair = Array::from(&entry);
+            entries.push((
+                convert(pair.get(0), depth + 1, ancestors)?,
+                convert(pair.get(1), depth + 1, ancestors)?,
+            ));
+        }
+        Ok(Value::Map(entries))
+    })();
+    ancestors.pop();
+    converted
 }

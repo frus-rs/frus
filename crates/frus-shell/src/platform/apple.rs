@@ -124,7 +124,9 @@ pub fn root_view_controller() -> Option<Retained<AnyObject>> {
             let windows: Option<Retained<AnyObject>> = msg_send![&*app, windows];
             windows.and_then(|w| msg_send![&*w, firstObject])
         })?;
-        let mut controller: Retained<AnyObject> = msg_send![&*window, rootViewController];
+        // A window may have no root controller yet: nil, not a panic.
+        let root: Option<Retained<AnyObject>> = msg_send![&*window, rootViewController];
+        let mut controller = root?;
         loop {
             let presented: Option<Retained<AnyObject>> =
                 msg_send![&*controller, presentedViewController];

@@ -48,7 +48,7 @@ pub fn display() -> Option<Display> {
         }),
         (RawDisplayHandle::Xlib(d), RawWindowHandle::Xlib(w)) => Some(Display::X11 {
             display: d.display.map_or(std::ptr::null_mut(), |p| p.as_ptr()),
-            window: w.window as u64,
+            window: u64::from(w.window),
         }),
         (_, RawWindowHandle::Xcb(w)) => Some(Display::X11 {
             display: std::ptr::null_mut(),

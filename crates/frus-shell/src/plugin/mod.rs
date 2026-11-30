@@ -414,7 +414,7 @@ impl EventSink {
         lock()
             .topics
             .get(&(self.plugin.to_string(), self.event.to_string()))
-            .is_some_and(|subs| !subs.is_empty())
+            .is_some_and(|topic| !topic.subs.is_empty())
     }
 }
 
@@ -427,20 +427,44 @@ enum Item {
     End,
 }
 
-/// The subscribers of one event: each stream's number and sender.
-type Subscribers = Vec<(u64, Sender<Item>)>;
+/// One event's subscribers, and whether its side was told to listen (and not yet to stop).
+#[derive(Default)]
+struct Topic {
+    /// Each stream's number and sender.
+    subs: Vec<(u64, Sender<Item>)>,
+    listening: bool,
+}
 
 #[derive(Default)]
 struct Registry {
     /// The side answering each plugin, found on its first call.
     handlers: HashMap<String, Arc<dyn Handler>>,
     /// The subscribers of each `(plugin, event)`.
-    topics: HashMap<(String, String), Subscribers>,
+    topics: HashMap<(String, String), Topic>,
     /// Calls handed to a native side by number, awaiting its answer.
     pending: HashMap<u64, Reply>,
 }
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+
+/// One lock per `(plugin, event)`, taken around deciding to start or stop its side and telling
+/// the side: a last subscriber leaving and a first one arriving at once are told in the order
+/// they happened, so the side never ends stopped with a subscriber waiting. Never the
+/// registry's lock: a side may emit while it starts.
+static ORDER: Mutex<Option<OrderLocks>> = Mutex::new(None);
+
+/// The ordering lock of each `(plugin, event)`.
+type OrderLocks = HashMap<(String, String), Arc<Mutex<()>>>;
+
+fn order(key: &(String, String)) -> Arc<Mutex<()>> {
+    ORDER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .entry(key.clone())
+        .or_default()
+        .clone()
+}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct Guard(MutexGuard<'static, Option<Registry>>);
@@ -557,6 +581,7 @@ fn deliver(plugin: &str, event: &str, item: Item) {
                 .topics
                 .remove(&key)
                 .unwrap_or_default()
+                .subs
                 .into_iter()
                 .map(|(_, s)| s)
                 .collect()
@@ -564,7 +589,7 @@ fn deliver(plugin: &str, event: &str, item: Item) {
             registry
                 .topics
                 .get(&key)
-                .map(|subs| subs.iter().map(|(_, s)| s.clone()).collect())
+                .map(|topic| topic.subs.iter().map(|(_, s)| s.clone()).collect())
                 .unwrap_or_default()
         }
     };
@@ -735,12 +760,6 @@ impl Plugin {
         let (sender, receiver) = channel::<Item>();
         let id = next_id();
         let key = (self.name.to_owned(), event.to_owned());
-        let first = {
-            let mut registry = lock();
-            let subs = registry.topics.entry(key).or_default();
-            subs.push((id, sender.clone()));
-            subs.len() == 1
-        };
         let events = Events {
             plugin: self.name,
             own: self.own,
@@ -749,17 +768,29 @@ impl Plugin {
             receiver,
             _item: PhantomData,
         };
-        if first {
+        let order = order(&key);
+        let _ordered = order.lock().unwrap_or_else(|e| e.into_inner());
+        let start = {
+            let mut registry = lock();
+            let topic = registry.topics.entry(key.clone()).or_default();
+            topic.subs.push((id, sender));
+            let start = !topic.listening;
+            topic.listening = true;
+            start
+        };
+        if start {
             let started = handler_for(self.name, self.own).and_then(|handler| {
                 guarded(self.name, || {
                     handler.listen(event, EventSink::new(self.name, event))
                 })
             });
             if let Err(error) = started {
-                // Told to this subscriber alone, then the stream ends.
-                remove(self.name, event, id);
-                sender.send(Item::Error(error));
-                sender.send(Item::End);
+                // Every subscriber waiting on this start is told, then their streams end.
+                let topic = lock().topics.remove(&key).unwrap_or_default();
+                for (_, sender) in topic.subs {
+                    sender.send(Item::Error(error.clone()));
+                    sender.send(Item::End);
+                }
             }
         }
         events
@@ -795,19 +826,18 @@ impl<T: DeserializeOwned> Future for Invoke<T> {
     }
 }
 
-/// Removes subscriber `id`; whether it was the last of its event.
-fn remove(plugin: &str, event: &str, id: u64) -> bool {
-    let key = (plugin.to_owned(), event.to_owned());
+/// Removes subscriber `id`; whether its side must now be told to stop (it was the last, and
+/// the side was listening).
+fn remove(key: &(String, String), id: u64) -> bool {
     let mut registry = lock();
-    let Some(subs) = registry.topics.get_mut(&key) else {
+    let Some(topic) = registry.topics.get_mut(key) else {
         return false;
     };
-    let before = subs.len();
-    subs.retain(|(sub, _)| *sub != id);
-    let removed = subs.len() != before;
-    if subs.is_empty() {
-        registry.topics.remove(&key);
-        return removed;
+    topic.subs.retain(|(sub, _)| *sub != id);
+    if topic.subs.is_empty() {
+        let listening = topic.listening;
+        registry.topics.remove(key);
+        return listening;
     }
     false
 }
@@ -861,7 +891,10 @@ impl<T: DeserializeOwned> futures_core::Stream for Events<T> {
 
 impl<T> Drop for Events<T> {
     fn drop(&mut self) {
-        if remove(self.plugin, &self.event, self.id) {
+        let key = (self.plugin.to_owned(), self.event.clone());
+        let order = order(&key);
+        let _ordered = order.lock().unwrap_or_else(|e| e.into_inner());
+        if remove(&key, self.id) {
             if let Ok(handler) = handler_for(self.plugin, self.own) {
                 let event = self.event.clone();
                 if let Err(error) = guarded(self.plugin, || handler.cancel(&event)) {

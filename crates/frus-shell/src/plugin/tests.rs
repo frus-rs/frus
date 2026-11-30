@@ -329,3 +329,96 @@ fn a_byte_side_s_answer_reaches_its_call_once() {
     wire::complete(id, true, &[9, 9]);
     assert_eq!(receiver.try_recv().unwrap().unwrap_err().code, "codec");
 }
+
+/// Two C sides' streams, by the plugin they are for.
+static C_A: Mutex<Option<(CEmitFn, u64)>> = Mutex::new(None);
+static C_B: Mutex<Option<(CEmitFn, u64)>> = Mutex::new(None);
+
+unsafe extern "C" fn c_listen_a(_event: *const c_char, stream: u64, emit: CEmitFn) {
+    *C_A.lock().unwrap() = Some((emit, stream));
+}
+
+unsafe extern "C" fn c_listen_b(_event: *const c_char, stream: u64, emit: CEmitFn) {
+    *C_B.lock().unwrap() = Some((emit, stream));
+}
+
+unsafe extern "C" fn c_cancel_none(_event: *const c_char) {}
+
+#[test]
+fn stopping_one_c_side_leaves_another_s_stream_of_the_same_name() {
+    // SAFETY: the functions above keep the contract.
+    register("t-c-a", unsafe {
+        CHandler::from_fns(c_call, Some(c_listen_a), Some(c_cancel_none))
+    });
+    register("t-c-b", unsafe {
+        CHandler::from_fns(c_call, Some(c_listen_b), Some(c_cancel_none))
+    });
+    let a = Plugin::new("t-c-a").events::<i64>("changed");
+    let mut b = Plugin::new("t-c-b").events::<i64>("changed");
+    let (_, stream_a) = C_A.lock().unwrap().expect("a listens");
+    let (emit_b, stream_b) = C_B.lock().unwrap().expect("b listens");
+    drop(a);
+    assert!(!cabi::stream_known(stream_a), "a's stream is forgotten");
+    assert!(
+        cabi::stream_known(stream_b),
+        "b's stream of the same name is not"
+    );
+    let bytes = codec::encode(&Value::Int(9));
+    emit_b(stream_b, 0, bytes.as_ptr(), bytes.len());
+    assert_eq!(block_on(b.next()).unwrap().unwrap(), 9);
+    // The side ending its stream forgets it too.
+    emit_b(stream_b, 2, std::ptr::null(), 0);
+    assert!(block_on(b.next()).is_none());
+    assert!(!cabi::stream_known(stream_b));
+}
+
+/// A side that counts its starts and stops.
+#[derive(Default)]
+struct Counting {
+    listens: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
+}
+
+impl Handler for Counting {
+    fn call(&self, _call: Call, reply: Reply) {
+        reply.value(Value::Null);
+    }
+
+    fn listen(&self, _event: &str, _sink: EventSink) {
+        self.listens.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn cancel(&self, _event: &str) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn concurrent_subscribers_never_leave_the_side_stopped() {
+    let counting = Counting::default();
+    let (listens, cancels) = (counting.listens.clone(), counting.cancels.clone());
+    register("t-race", counting);
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..200 {
+                    drop(Plugin::new("t-race").events::<i64>("tick"));
+                }
+            })
+        })
+        .collect();
+    let kept = Plugin::new("t-race").events::<i64>("tick");
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    // One stream is kept: the side was told to start once more than to stop.
+    assert_eq!(
+        listens.load(Ordering::SeqCst),
+        cancels.load(Ordering::SeqCst) + 1
+    );
+    drop(kept);
+    assert_eq!(
+        listens.load(Ordering::SeqCst),
+        cancels.load(Ordering::SeqCst)
+    );
+}

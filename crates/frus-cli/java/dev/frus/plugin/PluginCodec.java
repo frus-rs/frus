@@ -185,7 +185,8 @@ public final class PluginCodec {
         int length(long per) {
             long n = varint();
             long left = bytes.length - at;
-            if (n < 0 || n * per > left) {
+            // Divided, not multiplied: a huge count must not overflow past the check.
+            if (n < 0 || n > left / per) {
                 throw new IllegalArgumentException("a length of " + n + " with " + left + " bytes left");
             }
             return (int) n;

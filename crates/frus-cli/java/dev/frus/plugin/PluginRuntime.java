@@ -15,6 +15,10 @@ import java.util.Map;
  * What Rust calls (frus_shell::plugin, through JNI): finds each plugin's {@link FrusPlugin},
  * named by the application's meta-data {@code dev.frus.plugin.<plugin>} that frus writes from
  * the plugin's {@code handler}, and runs its calls on Android's main thread.
+ *
+ * <p>A call waits for the main thread: one busy for long delays the answer, and Rust's future
+ * waits with it (there is no timeout, as on the other platforms). A call posted while the
+ * main looper is quitting is answered {@code cancelled} at once.
  */
 public final class PluginRuntime {
     /** The prefix of the meta-data naming each plugin's handler class. */
@@ -38,7 +42,7 @@ public final class PluginRuntime {
     /** A call from Rust, on Rust's thread: run on the main thread. */
     public static void invoke(final Activity activity, final String plugin, final String method,
             final long call, final byte[] args) {
-        main().post(new Runnable() {
+        boolean posted = main().post(new Runnable() {
             @Override
             public void run() {
                 PluginResult result = new PluginResult(call);
@@ -63,6 +67,9 @@ public final class PluginRuntime {
                 }
             }
         });
+        if (!posted) {
+            new PluginResult(call).error("cancelled", "Android's main looper is quitting", null);
+        }
     }
 
     /** A subscription starting ({@code on}) or ending, from Rust: run on the main thread. */
