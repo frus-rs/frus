@@ -28,6 +28,13 @@ any release may break.
   `CommandPalette::inset_padding`). The `DatePickerDialog` is held 16 off the sides, not 40, so
   its 360-wide calendar fits a phone (`DATE_PICKER_INSET_PADDING`,
   `DatePickerDialogTheme::inset_padding`, `DatePickerDialog::inset_padding`).
+- **The front camera's preview stands upright on Android** (J865). It showed the face upside
+  down on nearly every phone (any front sensor mounted at 90° or 270°); the back camera was
+  right. A frame's orientation mirrors before it turns, and a mirror reverses a turn, so the
+  selfie view, the upright picture mirrored, is a mirror then the opposite turn. The preview
+  and the image stream now turn the front camera's frames by `-(sensor + display)`; the
+  JPEG's orientation is computed on its own, unmirrored, and is unchanged.
+
 - **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
   crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
   (`manifest`, `application`; `${applicationId}` replaced), Java and Kotlin source folders, and

@@ -779,6 +779,19 @@ fn sensor_point(orientation: FrameOrientation, x: f32, y: f32) -> (f32, f32) {
     }
 }
 
+/// The clockwise turn, in degrees, that stands a picture of a camera mounted `sensor`
+/// degrees off the device's natural orientation upright on a display turned `display`
+/// degrees (`0`, `90`, `180`, `270`, the way Android counts them), the picture unmirrored:
+/// what a JPEG's orientation says.
+#[cfg_attr(not(android), allow(dead_code))]
+pub(crate) fn picture_degrees(lens: CameraLensDirection, sensor: u32, display: u32) -> u32 {
+    match lens {
+        // The front camera faces the other way: the display's turn adds to the sensor's.
+        CameraLensDirection::Front => (sensor + display % 360) % 360,
+        _ => (sensor + 360 - display % 360) % 360,
+    }
+}
+
 /// The preview's orientation for a camera mounted `sensor` degrees off the device's natural
 /// orientation, on a display turned `display` degrees (`0`, `90`, `180`, `270`, the way
 /// Android counts them): the front camera's picture is mirrored, as a mirror shows a face.
@@ -788,12 +801,16 @@ pub(crate) fn preview_orientation(
     sensor: u32,
     display: u32,
 ) -> FrameOrientation {
-    let degrees = match lens {
-        // The front camera faces the other way: the display's turn adds to the sensor's.
-        CameraLensDirection::Front => (sensor + display) % 360,
-        _ => (sensor + 360 - display % 360) % 360,
-    };
-    FrameOrientation::new((degrees / 90) as i32, lens == CameraLensDirection::Front)
+    let turns = (picture_degrees(lens, sensor, display) / 90) as i32;
+    match lens {
+        // The selfie view is the upright picture mirrored left to right. A
+        // `FrameOrientation` mirrors *before* it turns, and a mirror reverses a turn's
+        // direction, so turning `r` then mirroring is mirroring then turning `-r`. Using `r`
+        // itself put the picture upside down whenever the sensor sits at 90° or 270° (nearly
+        // every front camera).
+        CameraLensDirection::Front => FrameOrientation::new(-turns, true),
+        _ => FrameOrientation::new(turns, false),
+    }
 }
 
 /// The size among `sizes` closest to `preset`, the long side compared with the long side:
@@ -1086,13 +1103,56 @@ mod tests {
     }
 
     #[test]
-    fn a_front_camera_is_mirrored_and_turns_with_the_display_the_other_way() {
+    fn a_front_camera_is_mirrored_and_turns_against_its_picture() {
+        // The front camera's picture turns 270° on a phone held upright (its sensor at 270°)
+        // and the preview mirrors it. Mirrored first, the preview turns the other way: a
+        // quarter turn clockwise, not three. Three put the face upside down on the phone
+        // (milestone 865); this test used to assert that value.
         let o = preview_orientation(CameraLensDirection::Front, 270, 0);
-        assert_eq!((o.quarter_turns(), o.mirrored()), (3, true));
+        assert_eq!((o.quarter_turns(), o.mirrored()), (1, true));
+        assert_eq!(picture_degrees(CameraLensDirection::Front, 270, 0), 270);
         let o = preview_orientation(CameraLensDirection::Front, 270, 90);
         assert_eq!(o.quarter_turns(), 0);
+        assert_eq!(picture_degrees(CameraLensDirection::Front, 270, 90), 0);
+        let o = preview_orientation(CameraLensDirection::Front, 270, 270);
+        assert_eq!(o.quarter_turns(), 2);
+        assert_eq!(picture_degrees(CameraLensDirection::Front, 270, 270), 180);
+        let o = preview_orientation(CameraLensDirection::Front, 90, 0);
+        assert_eq!(o.quarter_turns(), 3);
         let o = preview_orientation(CameraLensDirection::External, 0, 0);
         assert!(o.is_upright());
+    }
+
+    #[test]
+    fn the_selfie_preview_is_the_upright_picture_mirrored() {
+        // Whatever the sensor and the display, every point of the front camera's frame lands
+        // where the upright (unturned-JPEG) picture puts it, mirrored left to right.
+        let (w, h) = (640.0, 480.0);
+        for sensor in [0, 90, 180, 270] {
+            for display in [0, 90, 180, 270] {
+                let lens = CameraLensDirection::Front;
+                let upright = FrameOrientation::new(
+                    (picture_degrees(lens, sensor, display) / 90) as i32,
+                    false,
+                );
+                let preview = preview_orientation(lens, sensor, display);
+                let (dw, _) = upright.size(w as u32, h as u32);
+                for (x, y) in [(0.0, 0.0), (100.0, 30.0), (640.0, 480.0), (10.0, 400.0)] {
+                    let (ux, uy) = upright.map_point(x, y, w, h);
+                    assert_eq!(
+                        preview.map_point(x, y, w, h),
+                        (dw as f32 - ux, uy),
+                        "sensor {sensor}, display {display}, point ({x}, {y})"
+                    );
+                }
+            }
+        }
+        // The back camera's preview is its picture, as turned.
+        let back = preview_orientation(CameraLensDirection::Back, 90, 0);
+        assert_eq!(
+            back.quarter_turns() * 90,
+            picture_degrees(CameraLensDirection::Back, 90, 0)
+        );
     }
 
     #[test]
