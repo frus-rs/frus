@@ -31,6 +31,17 @@ use crate::widget::Widget;
 
 /// How wide the palette is, unless said otherwise.
 const WIDTH: f32 = 560.0;
+/// **The room the palette keeps from the window's edges**, unless said otherwise (milestone
+/// 866): twenty-four on every side. A dialog keeps forty from the sides, but a dialog hugs a
+/// few lines of text, where the palette is a list whose labels want the width: on a phone
+/// 360 wide, forty would leave 280 for a row's icon, label and keys. Twenty-four is what a
+/// dialog keeps above and below, and the margin of a layout at medium width.
+pub const COMMAND_PALETTE_INSET_PADDING: Insets = Insets {
+    top: 24.0,
+    right: 24.0,
+    bottom: 24.0,
+    left: 24.0,
+};
 /// How tall the list of results is: always, so that the field does not move as the list
 /// grows and shrinks under it.
 const LIST_HEIGHT: f32 = 320.0;
@@ -248,8 +259,13 @@ pub struct CommandPaletteTheme {
     pub border: Option<BorderSide>,
     /// The room inside it. Unset, eight.
     pub padding: Option<Insets>,
-    /// How wide it is. Unset, 560 — never wider than the window.
+    /// How wide it is. Unset, 560. Never wider than the window leaves it: past the window
+    /// less the system's bars, a cutout, the keyboard and
+    /// [`inset_padding`](Self::inset_padding), it is that room (milestone 866).
     pub width: Option<f32>,
+    /// The room it keeps from the window's edges (milestone 866). Unset,
+    /// [`COMMAND_PALETTE_INSET_PADDING`].
+    pub inset_padding: Option<Insets>,
     /// How tall the list of results is. Unset, 320.
     pub list_height: Option<f32>,
     /// One result's height. Unset, forty.
@@ -288,6 +304,7 @@ impl CommandPaletteTheme {
             padding: t.padding.or(Some(Insets::uniform(8.0))),
             width: t.width.or(Some(WIDTH)),
             max_width: None,
+            inset_padding: t.inset_padding.or(Some(COMMAND_PALETTE_INSET_PADDING)),
         }
     }
 }
@@ -605,10 +622,22 @@ impl<Msg: Clone + 'static> CommandPalette<Msg> {
         self.rebuilt()
     }
 
-    /// How wide it is, over the theme's and 560. Never wider than the window.
+    /// How wide it is, over the theme's and 560. A width the window has no room for is
+    /// **clamped**: the palette is as wide as the window less the system's bars, a cutout,
+    /// the keyboard and its [`inset_padding`](Self::inset_padding), and its rows fold their
+    /// labels into that (milestone 866).
     #[must_use]
     pub fn width(mut self, width: f32) -> Self {
         self.surface.width = Some(width);
+        self.rebuilt()
+    }
+
+    /// The room it keeps from the window's edges, over the theme's and
+    /// [`COMMAND_PALETTE_INSET_PADDING`] (milestone 866). Only felt where the window is too
+    /// narrow for its width: it is centred otherwise.
+    #[must_use]
+    pub fn inset_padding(mut self, padding: Insets) -> Self {
+        self.surface.inset_padding = Some(padding);
         self.rebuilt()
     }
 
@@ -1540,5 +1569,127 @@ mod tests {
             .map(|r| r.text)
             .collect();
         assert_eq!(marked, vec!["Sav".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod fits_window_tests {
+    //! **The palette fits the window** (milestone 866): a phone 423 wide cut a 560-wide
+    //! palette off on both sides.
+    use super::*;
+    use crate::container::Container;
+    use crate::runtime::Runtime;
+    use crate::ui::build_ui;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Palette(CommandPaletteState),
+        Run,
+    }
+
+    fn palette() -> CommandPalette<Msg> {
+        CommandPalette::new(
+            Container::<Msg>::new().width(100.0).height(100.0),
+            &CommandPaletteState::opened(),
+            Msg::Palette,
+        )
+        .commands([PaletteCommand::new("Ada Lovelace", Msg::Run).group("People")])
+    }
+
+    /// Where the palette's surface landed, by its dialog node.
+    fn surface(ui: &crate::Ui<Msg>) -> Rect {
+        ui.semantics()
+            .iter()
+            .find(|(_, _, s)| s.role == frus_core::Role::Dialog)
+            .map(|(_, rect, _)| *rect)
+            .expect("the palette is open")
+    }
+
+    fn shown(widget: &CommandPalette<Msg>, window: Size, theme: &Theme) -> Rect {
+        surface(&build_ui(widget, window, &Runtime::default(), theme))
+    }
+
+    #[test]
+    fn on_a_narrow_window_it_fits_with_its_margin() {
+        let rect = shown(&palette(), Size::new(400.0, 800.0), &Theme::default());
+        assert_eq!(rect.x, 24.0, "{rect:?}");
+        assert_eq!(rect.width, 400.0 - 48.0, "{rect:?}");
+        assert!(rect.y >= 0.0 && rect.y + rect.height <= 800.0, "{rect:?}");
+    }
+
+    #[test]
+    fn a_wide_window_keeps_its_width_centred() {
+        let rect = shown(&palette(), Size::new(1000.0, 700.0), &Theme::default());
+        assert_eq!(rect.width, WIDTH, "{rect:?}");
+        assert_eq!(rect.x, (1000.0 - WIDTH) * 0.5, "{rect:?}");
+    }
+
+    #[test]
+    fn a_width_wider_than_the_window_is_clamped_and_one_that_fits_is_kept() {
+        let rect = shown(
+            &palette().width(900.0),
+            Size::new(600.0, 700.0),
+            &Theme::default(),
+        );
+        assert_eq!((rect.x, rect.width), (24.0, 552.0), "{rect:?}");
+        let rect = shown(
+            &palette().width(300.0),
+            Size::new(600.0, 700.0),
+            &Theme::default(),
+        );
+        assert_eq!((rect.x, rect.width), (150.0, 300.0), "{rect:?}");
+    }
+
+    #[test]
+    fn its_margin_is_its_own_then_the_themes() {
+        let mut theme = Theme::default();
+        theme.widgets.command_palette.inset_padding = Some(Insets::symmetric(40.0, 24.0));
+        let rect = shown(&palette(), Size::new(400.0, 800.0), &theme);
+        assert_eq!((rect.x, rect.width), (40.0, 320.0), "{rect:?}");
+        let own = palette().inset_padding(Insets::symmetric(8.0, 8.0));
+        let rect = shown(&own, Size::new(400.0, 800.0), &theme);
+        assert_eq!((rect.x, rect.width), (8.0, 384.0), "{rect:?}");
+    }
+
+    /// A cutout on the side, the status bar and the keyboard are not room.
+    #[test]
+    fn it_stays_inside_the_safe_area_and_above_the_keyboard() {
+        let ui = crate::MediaQuery::new(Size::new(800.0, 400.0))
+            .with_insets(crate::WindowInsets {
+                padding: Insets::new(24.0, 0.0, 0.0, 300.0),
+                ..crate::WindowInsets::ZERO
+            })
+            .scope(|| {
+                build_ui(
+                    &palette(),
+                    Size::new(800.0, 400.0),
+                    &Runtime::default(),
+                    &Theme::default(),
+                )
+            });
+        let rect = surface(&ui);
+        assert_eq!(rect.x, 300.0 + 24.0, "clear of the cutout: {rect:?}");
+        assert_eq!(rect.width, 500.0 - 48.0, "{rect:?}");
+        assert!(rect.y >= 24.0, "under the status bar: {rect:?}");
+
+        let ui = crate::MediaQuery::new(Size::new(400.0, 900.0))
+            .with_insets(crate::WindowInsets {
+                padding: Insets::new(24.0, 0.0, 0.0, 0.0),
+                view_insets: Insets::new(0.0, 0.0, 400.0, 0.0),
+                ..crate::WindowInsets::ZERO
+            })
+            .scope(|| {
+                build_ui(
+                    &palette(),
+                    Size::new(400.0, 900.0),
+                    &Runtime::default(),
+                    &Theme::default(),
+                )
+            });
+        let rect = surface(&ui);
+        assert!(
+            rect.y >= 24.0 && rect.y + rect.height <= 500.0,
+            "between the status bar and the keyboard: {rect:?}"
+        );
     }
 }

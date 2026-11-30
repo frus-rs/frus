@@ -8706,13 +8706,33 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // The height is deliberately left alone. A dialog too tall for the screen
             // wants its content to scroll, which is a question of its own; squashing it
             // here would only move the spill inside the surface.
+            //
+            // A centred panel is held inside what the window **shows** (milestone 866): the
+            // window less the status and navigation bars, a cutout and the keyboard. A panel
+            // that is the window — a full-screen view — is the exception, and deals with
+            // them itself.
+            //
+            // And a width the content **chose** — a palette's 560, a dialog the application
+            // made 600 wide — is a wish like any other (milestone 866): the content is laid
+            // out again *forced* to the room, not merely offered it, since a width of its
+            // own would otherwise outrank the room and spill off both edges as before.
+            let fills_window = size.width >= self.available.width - 0.5
+                && size.height >= self.available.height - 0.5;
+            let bounds = if placement == Placement::Center && !fills_window {
+                crate::contextmenu::safe_window(window, full.safe())
+            } else {
+                window
+            };
             let inset = content.style_themed(&self.theme).margin;
-            let room = (self.available.width - inset.left - inset.right).max(0.0);
+            let room = (bounds.width - inset.left - inset.right).max(0.0);
             if free_x && !follows && size.width > room {
                 rects = self.cached_rects(
                     oid,
                     content,
-                    Constraints::scroll(room, self.available.height, false, free_y),
+                    Constraints {
+                        tight: true,
+                        ..Constraints::scroll(room, self.available.height, false, free_y)
+                    },
                 );
                 size = rects
                     .first()
@@ -8736,9 +8756,15 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // the panel's own room above its rows taken back (milestone 603).
                 Placement::Beside if self.rtl() => (anchor.x - size.width, anchor.y - 8.0),
                 Placement::Beside => (anchor.x + anchor.width, anchor.y - 8.0),
+                // Centred in what the window shows (milestone 866); a panel taller than that
+                // starts at its top rather than above it.
                 Placement::Center => (
-                    (self.available.width - size.width) * 0.5,
-                    (self.available.height - size.height) * 0.5,
+                    bounds.x + (bounds.width - size.width) * 0.5,
+                    if size.height > bounds.height {
+                        bounds.y
+                    } else {
+                        bounds.y + (bounds.height - size.height) * 0.5
+                    },
                 ),
                 Placement::Tooltip => (anchor_x, anchor.y - size.height - 6.0),
                 // The bar over a selection: on the desktops, a menu hanging from the pointer

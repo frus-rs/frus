@@ -8,11 +8,22 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 861 so far, each documenting the objective, the alternatives
+> record — one per step, 866 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **A centred panel fits the window it is shown in** (J866). On a phone 423 wide the
+  `CommandPalette` was 560 wide and lost 68 off each side: a width of the content's own
+  outranked the overlay's "nothing wider than the window" clamp, which only offered the room.
+  A centred overlay is now held inside what the window shows (the window less the system's
+  bars, a cutout and the keyboard; a panel that is the whole window is exempt) and centred
+  there, and content wider than that room less its margin is laid out again forced to it: an
+  explicit width, or a `min_width`, the window has no room for is clamped. The palette keeps
+  24 from the edges (`COMMAND_PALETTE_INSET_PADDING`, `CommandPaletteTheme::inset_padding`,
+  `CommandPalette::inset_padding`). The `DatePickerDialog` is held 16 off the sides, not 40, so
+  its 360-wide calendar fits a phone (`DATE_PICKER_INSET_PADDING`,
+  `DatePickerDialogTheme::inset_padding`, `DatePickerDialog::inset_padding`).
 - **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
   scrolled the page behind it, and so did a finger dragged across the scrim: every point query
   the shell routes the pointer through, other than the press target, searched its own registry
