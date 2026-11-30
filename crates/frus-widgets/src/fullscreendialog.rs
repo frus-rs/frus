@@ -264,6 +264,35 @@ mod tests {
         Save,
     }
 
+    /// **It keeps clear of the status bar** (milestone 860): overlay content is told no
+    /// edge is covered, and this dialog, which covers the window, reads the insets where it
+    /// is built, on the page.
+    #[test]
+    fn its_header_clears_the_status_bar() {
+        let dialog = FullScreenDialog::<Msg>::new(true)
+            .title("New event")
+            .on_close(Msg::Close)
+            .body(crate::Container::new().flex(1.0));
+        let media = crate::MediaQuery::new(Size::new(400.0, 700.0)).with_insets(
+            frus_core::WindowInsets::bars(Insets::new(24.0, 0.0, 48.0, 0.0)),
+        );
+        let ui = media.scope(|| {
+            build_ui(
+                &dialog,
+                Size::new(400.0, 700.0),
+                &Runtime::default(),
+                &Theme::default(),
+            )
+        });
+        let close = ui
+            .semantics()
+            .iter()
+            .find(|(_, _, s)| s.label.as_deref() == Some("Close"))
+            .map(|(_, rect, _)| *rect)
+            .expect("the close button");
+        assert!(close.y >= 24.0, "under the status bar: {close:?}");
+    }
+
     /// **It takes the whole window**: the header along the top with the cross at the
     /// start and the action at the end, the title said as a heading, and Back closing it.
     #[test]

@@ -2679,3 +2679,158 @@ fn the_apple_style_screen_s_body_takes_the_room() {
         }
     }
 }
+
+/// The demo's overlays screen through the shell, at the test phone's logical size.
+fn overlays_driver() -> (Driver<FrusApp>, GoRouter) {
+    let (app, router, _demo) = crate::build();
+    let mut driver = Driver::new(app, 424.0, 918.0);
+    driver.run(0.3);
+    router.push("/overlays");
+    driver.run(1.5);
+    (driver, router)
+}
+
+/// Where the shell drew `word`, if it did.
+fn drawn_at(driver: &Driver<FrusApp>, word: &str) -> Option<Rect> {
+    driver
+        .texts()
+        .into_iter()
+        .find_map(|(text, rect)| (text == word).then_some(rect))
+}
+
+/// **A long press on the canvas opens its menu where the finger is** (milestone 860). On the
+/// phone the menu opened in the window's top-left corner, over the status bar.
+#[test]
+fn a_long_press_opens_the_canvas_menu_under_the_finger() {
+    let (mut driver, _router) = overlays_driver();
+    let at = Point::new(276.0, 414.0);
+    driver.press(at);
+    assert!(driver.hold_deadline(), "the hold fired");
+    driver.release(at);
+    driver.run(0.3);
+    let cut = drawn_at(&driver, "Cut").expect("the menu is open");
+    assert!(
+        (cut.y - at.y).abs() < 80.0 && cut.x > 40.0 && cut.x < at.x + 40.0,
+        "the menu hangs from the press at {at:?}, its first row is at {cut:?}"
+    );
+}
+
+/// **Back closes the open menu and leaves the page** (milestone 860). On the phone one Back
+/// closed the menu and popped the screen.
+#[test]
+fn back_closes_the_canvas_menu_and_keeps_the_page() {
+    let (mut driver, router) = overlays_driver();
+    let at = Point::new(276.0, 414.0);
+    driver.press(at);
+    assert!(driver.hold_deadline(), "the hold fired");
+    driver.release(at);
+    driver.run(0.3);
+    assert!(drawn_at(&driver, "Cut").is_some(), "the menu is open");
+    driver.back_key();
+    driver.run(1.0);
+    assert!(drawn_at(&driver, "Cut").is_none(), "Back closed the menu");
+    assert_eq!(router.location(), "/overlays", "and the page stayed");
+    driver.back_key();
+    driver.run(1.0);
+    assert_eq!(router.location(), "/", "the next Back leaves it");
+}
+
+/// **The canvas is built during layout** (its panels' sizes are worked out from the room),
+/// so it is not in the tree the shell holds once the frame is over: the shell cannot ask it
+/// for the press's point there, and before milestone 860 the menu opened at the corner. The
+/// frame keeps what the menu answers for a point.
+#[test]
+fn the_frame_keeps_what_the_canvas_menu_answers_for_a_point() {
+    let (driver, _router) = overlays_driver();
+    let at = Point::new(276.0, 414.0);
+    let (ui, tree) = driver.frame_parts().expect("a frame");
+    let id = ui.long_press_target_at(at).expect("a long press target");
+    assert!(
+        find_widget(tree, id).is_none(),
+        "(the menu is built inside the panels' layout, outside the tree)"
+    );
+    assert!(ui.long_press_with_point(at).is_some(), "the frame kept it");
+}
+
+/// **A right-click on the canvas opens its menu at the pointer** (milestone 860): on a
+/// desktop it opened nothing, for the same reason.
+#[test]
+fn a_right_click_opens_the_canvas_menu_at_the_pointer() {
+    let (mut driver, _router) = overlays_driver();
+    let at = Point::new(276.0, 414.0);
+    driver.secondary_click(at);
+    driver.run(0.3);
+    let cut = drawn_at(&driver, "Cut").expect("the menu is open");
+    assert!(
+        (cut.y - at.y).abs() < 80.0 && cut.x > 40.0 && cut.x < at.x + 40.0,
+        "the menu hangs from the click at {at:?}, its first row is at {cut:?}"
+    );
+}
+
+/// **The end of a screen scrolls clear of the navigation bar** (milestone 860). The phone
+/// draws the application under its navigation bar, and the page's body is told the bar is
+/// there; on the display screen, scrolled to the very end, the file tree's last rows stayed
+/// behind the bar's buttons: nothing added the bar to how far the page scrolls.
+#[test]
+fn the_display_screen_scrolls_its_end_above_the_navigation_bar() {
+    let deepest = |bottom: f32| {
+        let (app, router, _demo) = crate::build();
+        let mut driver = Driver::new(app, 424.0, 918.0);
+        driver.set_insets(WindowInsets::bars(Insets::new(30.0, 0.0, bottom, 0.0)));
+        driver.run(0.3);
+        router.push("/display");
+        driver.run(1.5);
+        let (ui, _) = driver.frame_parts().expect("a frame");
+        ui.scroll_regions()
+            .iter()
+            .map(|region| region.max_y)
+            .fold(0.0f32, f32::max)
+    };
+    let (bare, barred) = (deepest(0.0), deepest(48.0));
+    assert!(bare > 0.0, "the screen scrolls");
+    assert!(
+        (barred - bare - 48.0).abs() < 0.5,
+        "the bar's 48 px join the end: {bare} without it, {barred} with it"
+    );
+}
+
+/// **The Apple-style alert's scrim covers the whole window, its tab bar included**
+/// (milestone 860): on the phone the tab bar stayed bright behind the alert.
+#[test]
+fn the_apple_style_alert_dims_the_tab_bar_too() {
+    let (app, router, _demo) = crate::build();
+    let mut driver = Driver::new(app, 424.0, 918.0);
+    driver.set_insets(WindowInsets::bars(Insets::new(30.0, 0.0, 48.0, 0.0)));
+    driver.run(0.3);
+    router.push("/cupertino");
+    driver.run(1.5);
+    assert!(driver.tap_text("Show alert"), "{:?}", driver.texts());
+    driver.run(1.0);
+    let (ui, _) = driver.frame_parts().expect("a frame");
+    let primitives = ui.scene().primitives();
+    // The scrim: a translucent fill over the whole window, after the page.
+    fn flat(primitives: &[Primitive], out: &mut Vec<Primitive>) {
+        for p in primitives {
+            if let Primitive::Layer { primitives, .. } = p {
+                flat(primitives, out);
+            } else {
+                out.push(p.clone());
+            }
+        }
+    }
+    let mut all = Vec::new();
+    flat(primitives, &mut all);
+    let scrim = all.iter().position(|p| {
+        matches!(p, Primitive::Rect { rect, color, .. }
+            if color.a > 0.05 && color.a < 0.9 && rect.width >= 424.0 && rect.height >= 900.0)
+    });
+    let scrim = scrim.unwrap_or_else(|| panic!("a scrim over the window"));
+    let home = all
+        .iter()
+        .position(|p| matches!(p, Primitive::Text { text, .. } if text == "Home"))
+        .expect("the tab bar's label");
+    assert!(
+        home < scrim,
+        "the tab bar is painted before the scrim: {home} {scrim}"
+    );
+}
