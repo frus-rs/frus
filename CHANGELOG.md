@@ -8,7 +8,7 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 863 so far, each documenting the objective, the alternatives
+> record — one per step, 866 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
@@ -40,6 +40,27 @@ any release may break.
   (`navigator.getBattery`, `unsupported` where a browser has none) and Rust
   (`GetSystemPowerStatus`, `/sys/class/power_supply`), each answering `battery` and emitting
   `changed`, on the convention's tables instead of a build script.
+- **A centred panel fits the window it is shown in** (J866). On a phone 423 wide the
+  `CommandPalette` was 560 wide and lost 68 off each side: a width of the content's own
+  outranked the overlay's "nothing wider than the window" clamp, which only offered the room.
+  A centred overlay is now held inside what the window shows (the window less the system's
+  bars, a cutout and the keyboard; a panel that is the whole window is exempt) and centred
+  there, and content wider than that room less its margin is laid out again forced to it: an
+  explicit width, or a `min_width`, the window has no room for is clamped. The forced relayout
+  applies to every placement: a drawer, a menu or a hover card wider than the window is now as
+  wide as the window. A panel counts as the window only when it is its size to within half a
+  pixel. A centred panel's content is also told the keyboard covers none of it, so a `Scaffold`
+  or a `SafeArea` inside a dialog no longer makes room for the keyboard twice. The palette keeps
+  24 from the edges (`COMMAND_PALETTE_INSET_PADDING`, `CommandPaletteTheme::inset_padding`,
+  `CommandPalette::inset_padding`). The `DatePickerDialog` is held 16 off the sides, not 40, so
+  its 360-wide calendar fits a phone (`DATE_PICKER_INSET_PADDING`,
+  `DatePickerDialogTheme::inset_padding`, `DatePickerDialog::inset_padding`).
+- **The front camera's preview stands upright on Android** (J865). It showed the face upside
+  down on nearly every phone (any front sensor mounted at 90° or 270°); the back camera was
+  right. A frame's orientation mirrors before it turns, and a mirror reverses a turn, so the
+  selfie view, the upright picture mirrored, is a mirror then the opposite turn. The preview
+  and the image stream now turn the front camera's frames by `-(sensor + display)`; the
+  JPEG's orientation is computed on its own, unmirrored, and is unchanged.
 
 - **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
   crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements

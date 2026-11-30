@@ -37,7 +37,7 @@
 //! The keyboard moves a cursor over the days (arrows, Page Up / Page Down for months, Home /
 //! End for the week), Enter or Space picks the day under it.
 
-use frus_core::{Color, Point, Rect, Scene, TextStyle};
+use frus_core::{Color, Insets, Point, Rect, Scene, TextStyle};
 use frus_layout::{Align, Dimension, Justify, Style};
 
 use crate::flex::Flex;
@@ -618,6 +618,27 @@ pub struct DatePickerDialogTheme {
     pub today_color: Option<Color>,
     /// The band between a range's ends. Unset, `secondary_container`.
     pub range_background: Option<Color>,
+    /// How far the dialog is held off the window's edges (milestone 866). Unset,
+    /// [`DATE_PICKER_INSET_PADDING`].
+    pub inset_padding: Option<Insets>,
+}
+
+/// **How far a date picker is held off the window's edges**, unless said otherwise
+/// (milestone 866): sixteen across and twenty-four down, closer than a dialog's forty, so that
+/// its 360-wide calendar fits a phone's window. At forty it needed 440, and a phone 423 wide
+/// cut its sides off.
+pub const DATE_PICKER_INSET_PADDING: Insets = Insets {
+    top: 24.0,
+    right: 16.0,
+    bottom: 24.0,
+    left: 16.0,
+};
+
+/// The date picker theme's inset, then [`DATE_PICKER_INSET_PADDING`].
+fn themed_inset(theme: Option<&Theme>) -> Insets {
+    theme
+        .and_then(|t| t.widgets.date_picker_dialog.inset_padding)
+        .unwrap_or(DATE_PICKER_INSET_PADDING)
 }
 
 /// A day cell's side.
@@ -889,6 +910,7 @@ pub struct DatePickerDialog<Msg = crate::callback::Callback> {
     children: Vec<Box<dyn Widget<Msg>>>,
     dismiss: Option<Msg>,
     width: f32,
+    inset_padding: Option<Insets>,
 }
 
 impl<Msg: Clone + 'static> DatePickerDialog<Msg> {
@@ -906,6 +928,7 @@ impl<Msg: Clone + 'static> DatePickerDialog<Msg> {
                 children: Vec::new(),
                 dismiss: None,
                 width: DATE_PICKER_WIDTH,
+                inset_padding: None,
             };
         };
         let dismiss = Some(on(DatePickerEvent::Cancel));
@@ -918,7 +941,16 @@ impl<Msg: Clone + 'static> DatePickerDialog<Msg> {
             children: vec![Box::new(panel)],
             dismiss,
             width: DATE_PICKER_WIDTH,
+            inset_padding: None,
         }
+    }
+
+    /// How far the dialog is held off the window's edges, over the date picker theme's and
+    /// [`DATE_PICKER_INSET_PADDING`] (milestone 866).
+    #[must_use]
+    pub fn inset_padding(mut self, padding: Insets) -> Self {
+        self.inset_padding = Some(padding);
+        self
     }
 
     /// The picker as a modal dialog over `body`.
@@ -932,6 +964,10 @@ impl<Msg: Clone + 'static> DatePickerDialog<Msg> {
         let mut dialog = crate::Dialog::new(self.open)
             .min_width(self.width)
             .max_width(self.width);
+        dialog = match self.inset_padding {
+            Some(padding) => dialog.inset_padding(padding),
+            None => dialog.inset_fallback(themed_inset),
+        };
         if let Some(dismiss) = self.dismiss.clone() {
             dialog = dialog.on_dismiss(dismiss);
         }
@@ -1470,5 +1506,57 @@ mod tests {
             fr.medium_date(date.weekday(), date.month, date.day),
             "lun. 17 août"
         );
+    }
+
+    fn picker_rect(picker: DatePickerDialog<DatePickerEvent>, theme: &Theme) -> Rect {
+        picker_rect_in(picker, theme, 423.0)
+    }
+
+    fn picker_rect_in(
+        picker: DatePickerDialog<DatePickerEvent>,
+        theme: &Theme,
+        width: f32,
+    ) -> Rect {
+        let dialog = picker.body(crate::Container::new());
+        let ui = crate::build_ui(
+            &dialog,
+            frus_core::Size::new(width, 900.0),
+            &crate::Runtime::default(),
+            theme,
+        );
+        ui.semantics()
+            .iter()
+            .find(|(_, _, s)| s.role == frus_core::Role::Dialog)
+            .map(|(_, rect, _)| *rect)
+            .expect("the picker is open")
+    }
+
+    /// **The calendar fits a phone** (milestone 866): held sixteen off the sides, not a
+    /// dialog's forty, the 360-wide picker fits a window 423 wide whole; the theme and the
+    /// picker can say otherwise.
+    #[test]
+    fn the_picker_fits_a_phone_and_its_inset_is_themeable() {
+        let model = DatePickerModel::single(Some(d(2026, 3, 10)), d(2026, 1, 1), d(2026, 12, 31));
+        let picker = || DatePickerDialog::new(Some(&model), |e: DatePickerEvent| e);
+        let rect = picker_rect(picker(), &Theme::default());
+        assert_eq!(rect.width, DATE_PICKER_WIDTH, "{rect:?}");
+        assert!(
+            rect.x >= DATE_PICKER_INSET_PADDING.left
+                && rect.x + rect.width <= 423.0 - DATE_PICKER_INSET_PADDING.right,
+            "{rect:?}"
+        );
+        // On a window 400 wide the inset decides: held 40 off the sides the room would be
+        // 320 and the picker clamped to it; held 16 off, 368 is room enough for all 360.
+        let rect = picker_rect_in(picker(), &Theme::default(), 400.0);
+        assert_eq!((rect.x, rect.width), (20.0, DATE_PICKER_WIDTH), "{rect:?}");
+        // A theme's inset that leaves no room squeezes it to the room there is.
+        let mut theme = Theme::default();
+        theme.widgets.date_picker_dialog.inset_padding = Some(Insets::symmetric(60.0, 24.0));
+        let rect = picker_rect(picker(), &theme);
+        assert_eq!((rect.x, rect.width), (60.0, 423.0 - 120.0), "{rect:?}");
+        // The picker's own word beats the theme's.
+        let rect = picker_rect(picker().inset_padding(Insets::symmetric(0.0, 0.0)), &theme);
+        assert_eq!(rect.width, DATE_PICKER_WIDTH, "{rect:?}");
+        assert_eq!(rect.x, (423.0 - DATE_PICKER_WIDTH) * 0.5, "{rect:?}");
     }
 }

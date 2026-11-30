@@ -35,6 +35,24 @@ use crate::widget::Widget;
 /// its content (milestone 860): every edge for one placed inside the window, the top for a
 /// bottom sheet, none for one against the window's edges (a drawer, a snack bar), which
 /// keeps clear of the bars itself.
+/// **Whether an overlay is the window** (milestone 866): laid out, it is the size of the room
+/// it was given, to within half a pixel on both axes. A panel merely larger than the window —
+/// a palette in a small split-screen window — is not, and is held inside what the window shows.
+fn is_window(size: Size, available: Size) -> bool {
+    (size.width - available.width).abs() < 0.5 && (size.height - available.height).abs() < 0.5
+}
+
+/// Whether an overlay's root **asks** for the window exactly, before it is built or laid out:
+/// a full-screen search view, an open container's morph.
+fn asks_for_window(style: &frus_layout::Style, available: Size) -> bool {
+    match (style.width, style.height) {
+        (frus_layout::Dimension::Length(width), frus_layout::Dimension::Length(height)) => {
+            is_window(Size::new(width, height), available)
+        }
+        _ => false,
+    }
+}
+
 fn overlay_consumes(placement: Placement) -> Option<crate::Edges> {
     match placement {
         Placement::Left | Placement::Right | Placement::Notification => None,
@@ -8627,10 +8645,27 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // and a snack bar, against the window's edges, keep all of it. Without this a
             // scroll area in a dialog padded its ends by the status and navigation bars. The
             // window's own description places the overlay, below.
+            //
+            // A centred panel is placed above the keyboard (below), so its content is told
+            // the keyboard covers none of it either (milestone 866), as inside a dialog of the
+            // reference: a scaffold or a safe area in a dialog shrank for the keyboard a second
+            // time. A panel that is the window — a full-screen search view, an open container,
+            // whose root asks for the window exactly — is not placed above it, and keeps it.
             let full = crate::MediaQuery::of();
+            let keyboard = placement == Placement::Center
+                && full.view_insets != frus_core::Insets::ZERO
+                && !asks_for_window(&content.style_themed(&self.theme), self.available);
             let _surface = overlay_consumes(placement)
-                .filter(|edges| edges.select(full.padding) != frus_core::Insets::ZERO)
-                .map(|edges| full.remove_padding(edges).install());
+                .filter(|edges| keyboard || edges.select(full.padding) != frus_core::Insets::ZERO)
+                .map(|edges| {
+                    let media = full.remove_padding(edges);
+                    if keyboard {
+                        media.remove_view_insets(crate::Edges::ALL)
+                    } else {
+                        media
+                    }
+                    .install()
+                });
             // **Its components are built first**, under that theme and that scope. Content an
             // overlay holds outside its children (a dialog's panel, a drawer's, a sheet's) is
             // reached by no walk before this one, and the layout cache's fingerprint, taken
@@ -8706,13 +8741,32 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // The height is deliberately left alone. A dialog too tall for the screen
             // wants its content to scroll, which is a question of its own; squashing it
             // here would only move the spill inside the surface.
+            //
+            // A centred panel is held inside what the window **shows** (milestone 866): the
+            // window less the status and navigation bars, a cutout and the keyboard. A panel
+            // that is the window — a full-screen view — is the exception, and deals with
+            // them itself.
+            //
+            // And a width the content **chose** — a palette's 560, a dialog the application
+            // made 600 wide — is a wish like any other (milestone 866): the content is laid
+            // out again *forced* to the room, not merely offered it, since a width of its
+            // own would otherwise outrank the room and spill off both edges as before.
+            let fills_window = is_window(Size::new(size.width, size.height), self.available);
+            let bounds = if placement == Placement::Center && !fills_window {
+                crate::contextmenu::safe_window(window, full.safe())
+            } else {
+                window
+            };
             let inset = content.style_themed(&self.theme).margin;
-            let room = (self.available.width - inset.left - inset.right).max(0.0);
+            let room = (bounds.width - inset.left - inset.right).max(0.0);
             if free_x && !follows && size.width > room {
                 rects = self.cached_rects(
                     oid,
                     content,
-                    Constraints::scroll(room, self.available.height, false, free_y),
+                    Constraints {
+                        tight: true,
+                        ..Constraints::scroll(room, self.available.height, false, free_y)
+                    },
                 );
                 size = rects
                     .first()
@@ -8736,9 +8790,15 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // the panel's own room above its rows taken back (milestone 603).
                 Placement::Beside if self.rtl() => (anchor.x - size.width, anchor.y - 8.0),
                 Placement::Beside => (anchor.x + anchor.width, anchor.y - 8.0),
+                // Centred in what the window shows (milestone 866); a panel taller than that
+                // starts at its top rather than above it.
                 Placement::Center => (
-                    (self.available.width - size.width) * 0.5,
-                    (self.available.height - size.height) * 0.5,
+                    bounds.x + (bounds.width - size.width) * 0.5,
+                    if size.height > bounds.height {
+                        bounds.y
+                    } else {
+                        bounds.y + (bounds.height - size.height) * 0.5
+                    },
                 ),
                 Placement::Tooltip => (anchor_x, anchor.y - size.height - 6.0),
                 // The bar over a selection: on the desktops, a menu hanging from the pointer

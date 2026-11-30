@@ -489,11 +489,21 @@ impl<'a, T> Layout<'a, T> {
         {
             let current = self.tree.style(root);
             let mut style = current.clone();
+            // A floor of its own is overruled too (milestone 866): a dialog at least 360 wide
+            // forced into a window 328 wide is 328 wide, not 360 spilling past both edges.
+            let floor = |min: taffy::Dimension, forced: f32| match min {
+                taffy::Dimension::Length(at_least) if at_least > forced => {
+                    taffy::Dimension::Length(forced)
+                }
+                other => other,
+            };
             if !free_x {
                 style.size.width = taffy::Dimension::Length(width);
+                style.min_size.width = floor(style.min_size.width, width);
             }
             if !free_y {
                 style.size.height = taffy::Dimension::Length(height);
+                style.min_size.height = floor(style.min_size.height, height);
             }
             self.tree.set_style(root, style);
         }
