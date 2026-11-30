@@ -209,7 +209,30 @@ vendor's SDK ships the jar, and a plugin author who wants nothing compiled can s
 
 ## Device check
 
-RESULTS
+A third-party plugin crate, `ping-plugin`, made outside the repository with no change to frus:
+two Java classes (`Ping`, called from Rust; `PingReceiver`, a `BroadcastReceiver`), one Kotlin
+object they both call, and in its `Cargo.toml` a permission (`BLUETOOTH`), a `<uses-feature>`,
+the receiver with its intent filter, and a `<meta-data>` whose value uses `${applicationId}`;
+for iOS, an `Info.plist` key and an NFC entitlement. An application made with `frus create`
+added it as one path dependency.
+
+- `frus plugins` and `frus plugins ios` listed it and the merged manifest lines, `Info.plist`
+  key and entitlements file.
+- `frus build apk --debug` compiled the Java and Kotlin ("Compiling the plugins' Android code
+  (ping-plugin)…"): `classes2.dex`, 13 KB, holding `Ping`, `PingKotlin`, `PingReceiver` and the
+  few Kotlin standard library classes they reach. `aapt dump xmltree` of the APK shows the
+  permission, the feature, the receiver with its action, and the meta-data with
+  `hello from dev.example.pingapp`.
+- On the phone (Huawei STK-L21, Android 10), installed with `adb install -r`:
+  `adb shell am broadcast -a dev.example.ping.PING -n dev.example.pingapp/dev.example.ping.PingReceiver`
+  logged `PingReceiver got dev.example.ping.PING: Kotlin says hi to the receiver`. The system
+  made the receiver from the manifest entry, from the package's own dex, and its Java called
+  the Kotlin. `dumpsys package` lists the receiver's filter and
+  `android.permission.BLUETOOTH: granted=true`.
+- Not seen: the application's own window. The phone was locked with a PIN, so the activity
+  never drew a frame, and the Rust side of the call (`with_env` + `app_class` +
+  `Ping.hello`, shown on screen and logged as `PING-PLUGIN:`) did not run. It is compiled and
+  linted for Android (`clippy --target aarch64-linux-android`).
 
 ## What is left
 
