@@ -121,6 +121,7 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
         }
         Target::Installer => {
             let exe = cargo::build_desktop(&project, mode)?;
+            crate::plugins::desktop::place_beside(&project, &exe)?;
             let installer = crate::installer::make(&project, mode, &exe, format)?;
             println!("\nBuilt {} ({}).", installer.display(), size(&installer));
         }
@@ -147,6 +148,15 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
             if page_text {
                 crate::pagetext::write(&site);
             }
+            // The plugins' scripts, in the page and beside it (milestone 863).
+            let plugins = crate::plugins::web::page(&project)?;
+            if !plugins.head.is_empty() {
+                crate::plugins::web::place(&plugins, &site)?;
+                let index = site.join("index.html");
+                let html = std::fs::read_to_string(&index).map_err(|e| e.to_string())?;
+                std::fs::write(&index, crate::plugins::web::insert(&html, &plugins.head))
+                    .map_err(|e| e.to_string())?;
+            }
             let wasm = site.join("pkg").join(format!("{}_bg.wasm", project.lib));
             println!(
                 "\nBuilt the site: {} (the application is {}).\n\
@@ -164,6 +174,8 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
         Target::Desktop => {
             let exe = cargo::build_desktop(&project, mode)?;
             println!("\nBuilt {} ({}).", exe.display(), size(&exe));
+            // The plugins' files, beside the program (milestone 863).
+            crate::plugins::desktop::place_beside(&project, &exe)?;
             // On a Mac the application is a bundle: its Info.plist says why it asks for what it
             // declares, and macOS ends one that asks without it (milestone 744).
             if cfg!(target_os = "macos") {

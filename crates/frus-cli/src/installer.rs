@@ -184,11 +184,18 @@ fn windows(project: &Project, exe: &Path, dir: &Path, format: Format) -> Result<
     if let Some(bin) = exe.parent() {
         crate::setup::place_dxc(bin);
     }
-    let extra: Vec<PathBuf> = crate::setup::DXC_FILES
+    let mut extra: Vec<PathBuf> = crate::setup::DXC_FILES
         .iter()
         .filter_map(|f| exe.parent().map(|d| d.join(f)))
         .filter(|p| p.is_file())
         .collect();
+    // The plugins' files, beside the program as the build placed them (milestone 863).
+    if let Some(bin) = exe.parent() {
+        extra.extend(crate::plugins::desktop::place(
+            &crate::plugins::desktop::files(project)?,
+            bin,
+        )?);
+    }
     // The program is signed before it is packaged, so that what is installed is signed too.
     let signing = crate::windows_package::signing(project)?;
     if let Some(signing) = &signing {
@@ -480,6 +487,16 @@ fn linux_tree(project: &Project, exe: &Path, root: &Path) -> Result<Vec<String>,
         desktop_entry(project, &program).as_bytes(),
     )?;
     written.push(entry);
+    // The plugins' files (milestone 863), in the program's own library folder, where a
+    // plugin's `CHandler::load` looks after the program's folder.
+    for file in crate::plugins::desktop::files(project)? {
+        let path = format!("usr/lib/{program}/{}", file.name);
+        write(
+            &root.join(&path),
+            &std::fs::read(&file.source).map_err(|e| e.to_string())?,
+        )?;
+        written.push(path);
+    }
     if let Some(icon) = launcher_icon(project) {
         let path = format!("usr/share/icons/hicolor/192x192/apps/{program}.png");
         write(
