@@ -130,6 +130,7 @@ fn tool(command: &mut Command) -> Result<(), String> {
 /// bundle are made from them (`android_pack`).
 pub(crate) fn finish_package(
     project: &Project,
+    plugins: &[crate::plugins::Plugin],
     apk: &Path,
     mode: Mode,
     for_device: bool,
@@ -152,8 +153,13 @@ pub(crate) fn finish_package(
     // Headless entry points (milestone 828), when the application's library declares them.
     let jobs = crate::android_jobs::library_in(dir, &libraries);
     let with_activity = activity.is_some();
+    // What the plugins declare (milestone 862): their manifest entries, and their code.
+    let merged = crate::plugins::android::merge(plugins, &project.android_package)?;
+    let plugin_code = plugins.iter().any(|p| p.android.has_code());
+    let from_plugins = !merged.permissions.is_empty() || !merged.entries.is_empty() || plugin_code;
     let with_code = with_activity || billing.is_some();
-    let unchanged = (billing.is_some() || jobs.is_some()).then(|| current.to_string());
+    let unchanged =
+        (billing.is_some() || jobs.is_some() || from_plugins).then(|| current.to_string());
     let Some(mut patched) = activity.or(verified).or(unchanged) else {
         return Ok(false);
     };
@@ -164,6 +170,11 @@ pub(crate) fn finish_package(
     }
     if let Some(library) = &jobs {
         patched = crate::android_jobs::add_to_manifest(&patched, library);
+    }
+    patched = crate::plugins::android::apply(&patched, &merged)?;
+    if plugin_code {
+        patched =
+            crate::android_pack::set_attribute(&patched, "<application", "android:hasCode", "true");
     }
     if patched.contains("android:autoVerify") && !manifest.contains("android:autoVerify") {
         crate::report::say("Asking Android to verify the https links (android:autoVerify)…");
@@ -229,7 +240,15 @@ pub(crate) fn finish_package(
         ),
         None => with_code.then(|| crate::android_activity::DEX.to_vec()),
     };
-    let code = crate::android_jobs::dex_files(primary, jobs.is_some());
+    let mut code = crate::android_jobs::dex_files(primary, jobs.is_some());
+    // The plugins' code, numbered after frus's own.
+    if plugin_code {
+        let tools = crate::plugins::android::Tools::find(project.android_target_sdk)?;
+        let work = dir.join("frus-plugins").join(&project.package);
+        for dex in crate::plugins::android::code(plugins, &tools, &work)? {
+            code.push((dex_name(code.len() + 1), dex));
+        }
+    }
     for (name, bytes) in &code {
         std::fs::write(raw.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
     }
@@ -254,7 +273,10 @@ pub(crate) fn finish_package(
     std::fs::rename(&aligned, apk).map_err(|e| format!("{}: {e}", apk.display()))?;
     // What the package now holds, for the packages made again from it (`android_pack`).
     std::fs::write(&manifest_path, &patched).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(dir.join("classes2.dex"));
+    // Dex files of an earlier build that this one does not make again.
+    for n in 2..100 {
+        let _ = std::fs::remove_file(dir.join(dex_name(n)));
+    }
     for (name, bytes) in &code {
         std::fs::write(dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
     }
@@ -262,6 +284,15 @@ pub(crate) fn finish_package(
     let _ = std::fs::remove_dir_all(&patched_dir);
     let _ = std::fs::remove_file(dir.join("frus-relinked.apk.tmp.idsig"));
     Ok(true)
+}
+
+/// The name of a package's `n`th dex file: `classes.dex`, `classes2.dex`, ...
+pub(crate) fn dex_name(n: usize) -> String {
+    if n <= 1 {
+        "classes.dex".to_string()
+    } else {
+        format!("classes{n}.dex")
+    }
 }
 
 #[cfg(test)]

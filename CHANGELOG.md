@@ -8,11 +8,27 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 859 so far, each documenting the objective, the alternatives
+> record — one per step, 862 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
+  crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
+  (`manifest`, `application`; `${applicationId}` replaced), Java and Kotlin source folders, and
+  prebuilt dex, jars or aars; `.apple`, `.ios` and `.macos` declare `Info.plist` keys,
+  entitlements, Swift and Objective-C sources and frameworks; `.web` scripts and `.windows`,
+  `.linux` files. `frus build` and `frus run` walk the application's dependency graph for the
+  target (`cargo metadata --filter-platform`, normal dependencies only), merge every plugin's
+  manifest entries and permissions into the APK and its code into dex files of the package
+  (compiled with the JDK frus already uses; the Kotlin compiler fetched the first time it is
+  needed, its standard library shrunk by R8), and its keys and entitlements into the macOS
+  bundle. Two plugins declaring one thing differently stop the build with both named; the
+  application's own declaration wins, and an application can use the same table for its own
+  native code. `frus plugins [<platform>]` lists what each plugin adds, including what the iOS
+  bundle will take in. `frus::platform::android::app_class` finds a class of the package from
+  any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
+  checked; building them in is J863.
 - **`frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild**
   (J859, L-053, L-043). Resources: the running application's widget tree, log and screenshot
   (`frus://app/...`), the project (`frus://project`: package, platforms, the locked frus

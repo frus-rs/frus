@@ -610,6 +610,52 @@ fn jdk_in(dir: &Path, java_exe: &str) -> Option<PathBuf> {
         })
 }
 
+// --- Kotlin, for plugins written in it (milestone 862) ---
+
+/// The Kotlin compiler frus fetches when a plugin has Kotlin sources.
+const KOTLIN_VERSION: &str = "2.1.21";
+
+/// The Kotlin compiler's home (`lib/kotlin-compiler.jar`, `lib/kotlin-stdlib.jar`), fetched into
+/// `~/.frus/tools` the first time a plugin needs it (about 86 MB to download). It runs on the
+/// JDK [`java`] gives.
+pub(crate) fn kotlin_compiler() -> Result<PathBuf, String> {
+    let root = frus_home()
+        .join("tools")
+        .join(format!("kotlinc-{KOTLIN_VERSION}"));
+    let home = root.join("kotlinc");
+    let ready = |home: &Path| {
+        ["kotlin-compiler.jar", "kotlin-stdlib.jar"]
+            .iter()
+            .all(|jar| home.join("lib").join(jar).is_file())
+    };
+    if ready(&home) {
+        return Ok(home);
+    }
+    crate::report::say(&format!(
+        "A plugin is written in Kotlin: fetching the Kotlin compiler {KOTLIN_VERSION} into {} \
+         (about 86 MB, once)…",
+        root.display()
+    ));
+    let archive = frus_home().join("tools").join("kotlinc.zip");
+    download(
+        &format!(
+            "https://github.com/JetBrains/kotlin/releases/download/v{KOTLIN_VERSION}/kotlin-compiler-{KOTLIN_VERSION}.zip"
+        ),
+        &archive,
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    extract(&archive, &root)?;
+    let _ = std::fs::remove_file(&archive);
+    if ready(&home) {
+        Ok(home)
+    } else {
+        Err(format!(
+            "the Kotlin compiler was unpacked but {} lacks its jars",
+            home.display()
+        ))
+    }
+}
+
 // --- DXC, DirectX 12's fast shader compiler (Windows) ---
 
 /// The DXC release frus fetches: `dxcompiler.dll` and `dxil.dll`, which DirectX 12 compiles a

@@ -1185,7 +1185,12 @@ mod tests {
         let app = crate::project::Project::from_manifest(root, &uncommented).unwrap();
         let declared = app.permissions().unwrap();
         assert_eq!(declared.len(), 4);
-        let plist = crate::bundle::info_plist(&app, "my-app", &declared);
+        let plist = crate::bundle::info_plist(
+            &app,
+            "my-app",
+            &declared,
+            &crate::plugins::apple::Merged::default(),
+        );
         assert!(plist.contains("<string>Scans the code on your ticket.</string>"));
         assert!(plist.contains("<string>com.acme.my-app</string>"));
         let wanted = crate::permissions::android_permissions(&declared);

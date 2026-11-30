@@ -611,8 +611,9 @@ fn start_desktop(
     // what runs, and ends an application that asks without them (milestone 744).
     let copy = if cfg!(target_os = "macos") {
         let declared = project.permissions()?;
+        let plugins = crate::plugins::apple(project, crate::plugins::Platform::Macos)?;
         let bundle = format!("{name}-{generation}");
-        crate::bundle::make_app(runs, &bundle, built, project, &declared)?
+        crate::bundle::make_app(runs, &bundle, built, project, &declared, &plugins)?
     } else {
         std::fs::copy(built, &copy)
             .map_err(|e| format!("could not copy the program to run: {e}"))?;

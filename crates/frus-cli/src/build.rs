@@ -169,8 +169,15 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
             if cfg!(target_os = "macos") {
                 let dir = exe.parent().unwrap_or(&project.root);
                 let declared = project.permissions()?;
-                let inside =
-                    crate::bundle::make_app(dir, &project.package, &exe, &project, &declared)?;
+                let plugins = crate::plugins::apple(&project, crate::plugins::Platform::Macos)?;
+                let inside = crate::bundle::make_app(
+                    dir,
+                    &project.package,
+                    &exe,
+                    &project,
+                    &declared,
+                    &plugins,
+                )?;
                 println!(
                     "The application: {}.app (open it, or start {}).",
                     dir.join(&project.package).display(),

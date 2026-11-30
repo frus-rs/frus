@@ -42,6 +42,7 @@ mod mcp;
 mod pagetext;
 mod permissions;
 mod platforms;
+mod plugins;
 mod png;
 mod process;
 mod project;
@@ -81,6 +82,7 @@ Usage:
   frus analyze [--fix]                clippy and rustfmt, everything to fix listed together
   frus size <target|file>             what the shipped binary is made of, crate by crate
   frus fonts [--locale <tag>]         what a release build keeps of the fonts, and what they weigh
+  frus plugins [<platform>]           the plugins in the application's graph, and what they add
   frus daemon                         JSON lines for an editor: devices, as they come and go
   frus mcp                            an MCP server: AI agents run, inspect and drive the application
   frus help [<command>]               print this, or a command's options
@@ -258,6 +260,24 @@ Examples:
   frus size web --compare target/frus-size/web-01.json
 ";
 
+const PLUGINS_USAGE: &str = "\
+frus plugins — the plugins in the application's dependency graph, and what they add
+
+Usage:
+  frus plugins [android|ios|macos|web|windows|linux]
+
+A plugin is a crate that declares, in its Cargo.toml, what the platform's package needs
+beside its Rust: [package.metadata.frus.plugin.android] (permissions, manifest entries,
+Java, Kotlin, dex, jars), .apple / .ios / .macos (Info.plist keys, entitlements, Swift,
+Objective-C, frameworks), .web (scripts), .windows / .linux (files beside the program).
+The application can declare the same table for its own native code.
+
+This lists every package of the graph built for the platform (default: android) that
+declares something for it, then what the build merges: the manifest entries, or the
+Info.plist keys and the entitlements. Two plugins that declare one thing differently are
+reported here as they would stop the build.
+";
+
 const FONTS_USAGE: &str = "\
 frus fonts — what a release build keeps of the fonts, and what they weigh
 
@@ -382,6 +402,9 @@ enum Command {
         locales: Vec<String>,
     },
     FontsHelp,
+    /// `frus plugins` (milestone 862).
+    Plugins(plugins::Platform),
+    PluginsHelp,
 }
 
 fn main() -> ExitCode {
@@ -456,6 +479,11 @@ fn main() -> ExitCode {
             print!("{FONTS_USAGE}");
             ExitCode::SUCCESS
         }
+        Ok(Command::Plugins(platform)) => outcome(plugins::report(platform)),
+        Ok(Command::PluginsHelp) => {
+            print!("{PLUGINS_USAGE}");
+            ExitCode::SUCCESS
+        }
         Ok(Command::SizeHelp) => {
             print!("{SIZE_USAGE}");
             ExitCode::SUCCESS
@@ -525,6 +553,7 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
             Some("mcp") => Ok(Command::McpHelp),
             Some("size") => Ok(Command::SizeHelp),
             Some("fonts") => Ok(Command::FontsHelp),
+            Some("plugins") => Ok(Command::PluginsHelp),
             Some(other) => Err(format!("no command `{other}`")),
         },
         Some("-V" | "--version" | "version") => Ok(Command::Version),
@@ -574,6 +603,18 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
         Some("build") => parse_build(args),
         Some("size") => parse_size(args),
         Some("fonts") => parse_fonts(args),
+        Some("plugins") => match args.next().as_ref().and_then(|a| a.to_str()) {
+            None => Ok(Command::Plugins(plugins::Platform::Android)),
+            Some("-h" | "--help") => Ok(Command::PluginsHelp),
+            Some(word) => plugins::Platform::parse(word)
+                .map(Command::Plugins)
+                .ok_or_else(|| {
+                    format!(
+                        "frus plugins takes a platform: android, ios, macos, web, windows or \
+                         linux, not `{word}`"
+                    )
+                }),
+        },
         _ => Err(format!("no command `{}`", command.to_string_lossy())),
     }
 }
@@ -1392,6 +1433,16 @@ mod tests {
         assert_eq!(parse(args("emulators --help")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("help emulators")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("clean")), Ok(Command::Clean));
+        assert_eq!(
+            parse(args("plugins")),
+            Ok(Command::Plugins(plugins::Platform::Android))
+        );
+        assert_eq!(
+            parse(args("plugins ios")),
+            Ok(Command::Plugins(plugins::Platform::Ios))
+        );
+        assert_eq!(parse(args("help plugins")), Ok(Command::PluginsHelp));
+        assert!(parse(args("plugins ipados")).is_err());
         assert_eq!(
             parse(args("test")),
             Ok(Command::Test {

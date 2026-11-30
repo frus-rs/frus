@@ -417,6 +417,13 @@ pub(crate) fn cargo_apk(
     // Every configuration change the activity can follow in place, declared: an application
     // made before the line existed gets it (milestone 763).
     crate::config_changes::ensure(&project.root, project.android_target_sdk)?;
+    // The plugins in the application's graph (milestone 862), found and merged before the long
+    // build: two that disagree stop it now, not after the compile.
+    let target = only
+        .or(project.android_targets.first().map(String::as_str))
+        .unwrap_or(crate::plugins::Platform::Android.default_target());
+    let plugins = crate::plugins::load(project, target)?;
+    crate::plugins::android::merge(&plugins, &project.android_package)?;
 
     let started = SystemTime::now();
     let mut command = Command::new("cargo");
@@ -457,7 +464,7 @@ pub(crate) fn cargo_apk(
     // intents that open it again (milestone 801), and `autoVerify` on the filters of `https`
     // links (milestone 791). Without the activity a sign-in's redirect would end the
     // application, so a failure here fails the build.
-    crate::app_links::finish_package(project, &apk, mode, device_target.is_some())
+    crate::app_links::finish_package(project, &plugins, &apk, mode, device_target.is_some())
         .map_err(|error| format!("the package could not be finished: {error}"))?;
     Ok(apk)
 }
