@@ -24,6 +24,23 @@ any release may break.
   `CommandPalette::inset_padding`). The `DatePickerDialog` is held 16 off the sides, not 40, so
   its 360-wide calendar fits a phone (`DATE_PICKER_INSET_PADDING`,
   `DatePickerDialogTheme::inset_padding`, `DatePickerDialog::inset_padding`).
+- **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
+  crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
+  (`manifest`, `application`; `${applicationId}` replaced), Java and Kotlin source folders, and
+  prebuilt dex, jars or aars; `.apple`, `.ios` and `.macos` declare `Info.plist` keys,
+  entitlements, Swift and Objective-C sources and frameworks; `.web` scripts and `.windows`,
+  `.linux` files. `frus build` and `frus run` walk the application's dependency graph for the
+  target (`cargo metadata --filter-platform`, normal dependencies only), merge every plugin's
+  manifest entries and permissions into the APK and its code into dex files of the package
+  (compiled with the JDK frus already uses; the Kotlin compiler fetched the first time it is
+  needed, its standard library shrunk by R8), and its keys and entitlements into the macOS
+  bundle. Two plugins declaring one thing differently stop the build with both named; the
+  application's own declaration wins, and an application can use the same table for its own
+  native code; `handler` names, on each platform, the native entry point that will answer the
+  plugin's typed calls (J863). `frus plugins [<platform>]` lists what each plugin adds, including what the iOS
+  bundle will take in. `frus::platform::android::app_class` finds a class of the package from
+  any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
+  checked; building them in is J863.
 - **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
   scrolled the page behind it, and so did a finger dragged across the scrim: every point query
   the shell routes the pointer through, other than the press target, searched its own registry

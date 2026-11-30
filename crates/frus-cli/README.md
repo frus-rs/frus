@@ -21,6 +21,7 @@ frus run -d web           # in a browser
 | `frus run [-d <device>]` | builds it, starts it there, and shows its log in the terminal |
 | `frus build apk\|web\|desktop` | builds what you ship, in release, its fonts cut to the characters it can show |
 | `frus fonts` | what a release build keeps of each font, and what it then weighs |
+| `frus plugins [<platform>]` | the plugins in the application's dependency graph, and what each adds to the package |
 | `frus mcp` | an MCP server: an AI coding agent runs, inspects and drives the application |
 
 `frus create` writes an application that runs on Windows, macOS, Linux, Android and the web

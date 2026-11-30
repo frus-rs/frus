@@ -487,3 +487,46 @@ store.delete("token").unwrap();
 
 Every call answers a `Result`, and blocks while the system answers: read a token in `init`, and
 write one from an `async` handler.
+
+## Plugins
+
+A capability frus does not wrap can come from a **plugin**: a crate the application adds as
+one dependency. Beside its Rust, a plugin declares in its own `Cargo.toml` what the platform's
+package needs, and `frus build` and `frus run` take it in.
+
+```toml
+[package.metadata.frus.plugin.android]
+permissions = ["android.permission.BLUETOOTH_CONNECT"]
+manifest = ['<uses-feature android:name="android.hardware.bluetooth" android:required="false"/>']
+application = ['<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"/>']
+java = ["android/java"]
+kotlin = ["android/kotlin"]
+
+[package.metadata.frus.plugin.apple]
+info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your tags." }
+
+[package.metadata.frus.plugin.ios]
+entitlements = { "com.apple.developer.nfc.readersession.formats" = ["TAG"] }
+```
+
+| Table | Keys |
+| --- | --- |
+| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `handler` |
+| `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks`; `handler` |
+| `web` | `scripts`; `handler` |
+| `windows`, `linux` | `files`; `handler` |
+
+Paths are relative to the plugin's `Cargo.toml`. The plugin's Java and Kotlin are compiled into
+the package when the application is built, with the JDK frus installs if the machine has none
+(Kotlin's compiler is fetched the first time a plugin needs it): nobody needs Gradle or Android
+Studio. Rust finds a plugin's class with `frus::platform::android::app_class(env, activity,
+"com.acme.ping.Ping")`, inside `with_env`.
+
+Two plugins that declare one thing differently stop the build, naming both; the application
+chooses by declaring it in its own table, which it can also use for native code of its own.
+`frus plugins` (or `frus plugins ios`, `macos`...) lists every plugin of the application and
+what the build adds from it.
+
+Swift and Objective-C sources, `frameworks`, web `scripts` and desktop `files` are read and
+checked today; building them in comes next. So is `handler`, the native class or entry point
+that will answer the plugin's named, typed calls from Rust.
