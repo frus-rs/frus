@@ -1,74 +1,84 @@
-//! `{{project-name}}` — a frus plugin: something the platform does, called from Rust.
-//!
-//! One function for the application, the same on every platform:
+//! `{{project-name}}`: a frus plugin. It reads the device's battery: its charge and whether it
+//! charges, now and as it changes, on Android, iOS, macOS, Windows, Linux and the web.
 //!
 //! ```no_run
-//! match {{crate_name}}::platform_version() {
-//!     Ok(version) => println!("running on {version}"),
-//!     Err({{crate_name}}::PluginError::Unsupported(platform)) => println!("not on {platform}"),
-//!     Err(error) => eprintln!("{error}"),
+//! # async fn show() -> Result<(), frus::plugin::PluginError> {
+//! let battery = {{crate_name}}::battery().await?;
+//! println!("{:.0} % ({:?})", battery.level * 100.0, battery.state);
+//!
+//! let mut changes = {{crate_name}}::battery_changes();
+//! while let Some(Ok(battery)) = changes.next().await {
+//!     println!("now {:.0} %", battery.level * 100.0);
 //! }
+//! # Ok(()) }
 //! ```
 //!
-//! Each platform has its side: Android's is Java (`android/java`), reached through JNI from
-//! [`android`]; the others are Rust, below. A platform where the plugin cannot work returns
-//! [`PluginError::Unsupported`] — never a panic, never a value that pretends it worked.
+//! Each platform answers in its own language, by the method's name, through frus's plugin
+//! connector (`frus::plugin`): Kotlin or Java on Android (`android/java`), Swift on iOS and
+//! macOS (`apple`), JavaScript on the web (`web`), Rust on Windows and Linux (`src/windows.rs`,
+//! `src/linux.rs`). The tables in `Cargo.toml` tell frus where each side is.
+//!
+//! A computer without a battery answers the code `no_battery`; a browser without the battery
+//! API answers `unsupported`.
 
-use std::fmt;
+use frus::plugin::{Events, Invoke, Plugin};
+use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "android")]
-mod android;
+pub use frus::plugin::PluginError;
 
-/// Why the plugin could not answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginError {
-    /// The platform has no such thing, or the plugin has no side for it yet.
-    Unsupported(&'static str),
-    /// The platform was asked and failed: what it said.
-    Failed(String),
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(windows)]
+pub mod windows;
+
+/// The battery, as every platform reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Battery {
+    /// The charge, from 0.0 (empty) to 1.0 (full).
+    pub level: f64,
+    /// Whether it charges.
+    pub state: BatteryState,
 }
 
-impl fmt::Display for PluginError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            PluginError::Unsupported(platform) => {
-                write!(f, "{{project-name}} does not work on {platform}")
-            }
-            PluginError::Failed(why) => write!(f, "{{project-name}} failed: {why}"),
-        }
-    }
+/// Whether the battery charges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryState {
+    /// Plugged in, charging.
+    Charging,
+    /// On battery.
+    Discharging,
+    /// Plugged in, full.
+    Full,
+    /// The platform does not say.
+    Unknown,
 }
 
-impl std::error::Error for PluginError {}
+/// The error code of a device that has no battery.
+pub const NO_BATTERY: &str = "no_battery";
 
-/// The platform's own name for its version: `Android 10 (API 29)`.
-///
-/// Android only, for now; the desktops and the web say [`PluginError::Unsupported`]. Fill in
-/// their side below to support them.
-pub fn platform_version() -> Result<String, PluginError> {
-    #[cfg(target_os = "android")]
-    {
-        android::platform_version()
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        Err(PluginError::Unsupported(platform()))
-    }
+/// The plugin, by its package's name: what each platform's side is registered under.
+#[cfg(windows)]
+static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME")).with_handler(windows::handler);
+#[cfg(target_os = "linux")]
+static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME")).with_handler(linux::handler);
+#[cfg(not(any(windows, target_os = "linux")))]
+static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME"));
+
+/// The plugin's name: its package's.
+pub fn name() -> &'static str {
+    PLUGIN.name()
 }
 
-/// The platform this was built for, as a person names it.
-pub fn platform() -> &'static str {
-    if cfg!(target_os = "android") {
-        "Android"
-    } else if cfg!(target_arch = "wasm32") {
-        "the web"
-    } else if cfg!(target_os = "windows") {
-        "Windows"
-    } else if cfg!(target_os = "macos") {
-        "macOS"
-    } else if cfg!(target_os = "ios") {
-        "iOS"
-    } else {
-        "Linux"
-    }
+/// The battery, now.
+pub fn battery() -> Invoke<Battery> {
+    PLUGIN.invoke("battery", &())
+}
+
+/// The battery each time its charge or its state changes, delivered on the interface's thread.
+/// The platform watches only while a stream is kept.
+pub fn battery_changes() -> Events<Battery> {
+    PLUGIN.events("changed")
 }
