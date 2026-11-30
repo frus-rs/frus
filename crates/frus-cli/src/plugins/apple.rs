@@ -46,6 +46,7 @@ pub(crate) struct Key {
     pub name: String,
     pub value: Value,
     pub from: String,
+    pub from_app: bool,
 }
 
 /// Every plugin's Apple declarations for one platform, merged.
@@ -56,7 +57,36 @@ pub(crate) struct Merged {
     pub frameworks: Vec<String>,
 }
 
+/// Whether an entitlement needs a provisioning profile: macOS refuses to start a program
+/// signed for this machine alone (ad hoc) that claims one, though `codesign` signs it.
+pub(crate) fn is_restricted(entitlement: &str) -> bool {
+    entitlement.starts_with("com.apple.developer.")
+        || matches!(
+            entitlement,
+            "aps-environment"
+                | "application-identifier"
+                | "com.apple.application-identifier"
+                | "keychain-access-groups"
+                | "com.apple.developer.team-identifier"
+        )
+}
+
 impl Merged {
+    /// What a signature for this machine alone (ad hoc) can carry: the entitlements without the
+    /// restricted ones, and the names of those left out.
+    pub(crate) fn for_ad_hoc_signing(&self) -> (Merged, Vec<String>) {
+        let mut kept = self.clone();
+        let mut left_out = Vec::new();
+        kept.entitlements.retain(|key| {
+            let restricted = is_restricted(&key.name);
+            if restricted {
+                left_out.push(key.name.clone());
+            }
+            !restricted
+        });
+        (kept, left_out)
+    }
+
     /// The entitlements, as the property list `codesign --entitlements` reads; None when no
     /// plugin declares one.
     pub(crate) fn entitlements_plist(&self) -> Option<String> {
@@ -81,10 +111,21 @@ impl Merged {
     }
 }
 
-/// The plugins' declarations for `platform` (iOS or macOS), merged.
-pub(crate) fn merge(plugins: &[Plugin], platform: Platform) -> Result<Merged, String> {
+/// The plugins' declarations for `platform` (iOS or macOS), merged: the application's first,
+/// which win. `app_keys` are the `Info.plist` keys the application writes itself (its usage
+/// strings), which settle what plugins declare differently as well.
+pub(crate) fn merge(
+    plugins: &[Plugin],
+    platform: Platform,
+    app_keys: &[&str],
+) -> Result<Merged, String> {
     let mut merged = Merged::default();
-    for plugin in plugins {
+    let mut conflicts: Vec<(String, String)> = Vec::new();
+    let ordered = plugins
+        .iter()
+        .filter(|p| p.is_app)
+        .chain(plugins.iter().filter(|p| !p.is_app));
+    for plugin in ordered {
         let own = match platform {
             Platform::Ios => &plugin.ios,
             _ => &plugin.macos,
@@ -112,34 +153,53 @@ pub(crate) fn merge(plugins: &[Plugin], platform: Platform) -> Result<Merged, St
                 ));
             }
         }
-        add(&mut merged.info_plist, info, plugin, "Info.plist key")?;
+        add(
+            &mut merged.info_plist,
+            info,
+            plugin,
+            "Info.plist key",
+            &mut conflicts,
+        );
         add(
             &mut merged.entitlements,
             entitlements,
             plugin,
             "entitlement",
-        )?;
+            &mut conflicts,
+        );
         for framework in plugin.apple.frameworks.iter().chain(&own.frameworks) {
             if !merged.frameworks.contains(framework) {
                 merged.frameworks.push(framework.clone());
             }
         }
     }
+    let unsettled: Vec<String> = conflicts
+        .into_iter()
+        .filter(|(key, _)| !app_keys.contains(&key.as_str()))
+        .map(|(_, message)| message)
+        .collect();
+    if !unsettled.is_empty() {
+        return Err(unsettled.join("\n\n"));
+    }
     Ok(merged)
 }
 
+/// `declared` added to `merged`; what differs from another plugin's goes to `conflicts`, as
+/// `(key, message)`.
 fn add(
     merged: &mut Vec<Key>,
     declared: Vec<(String, Value)>,
     plugin: &Plugin,
     what: &str,
-) -> Result<(), String> {
+    conflicts: &mut Vec<(String, String)>,
+) {
     for (name, value) in declared {
         let Some(old) = merged.iter_mut().find(|k| k.name == name) else {
             merged.push(Key {
                 name,
                 value,
                 from: who(plugin),
+                from_app: plugin.is_app,
             });
             continue;
         };
@@ -154,12 +214,11 @@ fn add(
             }
             continue;
         }
-        if plugin.is_app {
-            old.value = value;
-            old.from = who(plugin);
+        // The application's own declaration, taken first, wins.
+        if old.from_app {
             continue;
         }
-        return Err(format!(
+        let message = format!(
             "two plugins declare the {what} {name} differently:\n  {}: {}\n  {}: {}\n\
              The application chooses by declaring it in its own [{}.<apple|ios|macos>].",
             old.from,
@@ -167,9 +226,9 @@ fn add(
             who(plugin),
             value.to_json(),
             super::SECTION
-        ));
+        );
+        conflicts.push((name, message));
     }
-    Ok(())
 }
 
 /// A value as property-list XML: `<string>`, `<integer>`, `<real>`, `<true/>`, `<array>`,
@@ -228,7 +287,7 @@ mod tests {
             "where",
             r#"{"apple": {"info_plist": {"UIBackgroundModes": ["location", "audio"], "Retries": 3, "Scale": 1.5}}}"#,
         );
-        let ios = merge(&[tags.clone(), where_.clone()], Platform::Ios).unwrap();
+        let ios = merge(&[tags.clone(), where_.clone()], Platform::Ios, &[]).unwrap();
         let names: Vec<_> = ios.info_plist.iter().map(|k| k.name.as_str()).collect();
         assert_eq!(
             names,
@@ -259,7 +318,7 @@ mod tests {
             "<key>com.apple.developer.nfc.readersession.formats</key>\n\t<array><string>TAG</string></array>"
         ), "{entitlements}");
         assert!(!entitlements.contains("bluetooth"));
-        let macos = merge(&[tags, where_], Platform::Macos).unwrap();
+        let macos = merge(&[tags, where_], Platform::Macos, &[]).unwrap();
         assert_eq!(
             macos.info_plist[0].value,
             Value::String("Reads tags.".into())
@@ -268,7 +327,7 @@ mod tests {
             .entitlements_plist()
             .unwrap()
             .contains("<key>com.apple.security.device.bluetooth</key>\n\t<true/>"));
-        assert!(merge(&[], Platform::Ios)
+        assert!(merge(&[], Platform::Ios, &[])
             .unwrap()
             .entitlements_plist()
             .is_none());
@@ -284,7 +343,7 @@ mod tests {
             "b",
             r#"{"apple": {"entitlements": {"aps-environment": "production"}}}"#,
         );
-        let error = merge(&[a.clone(), b], Platform::Ios).unwrap_err();
+        let error = merge(&[a.clone(), b.clone()], Platform::Ios, &[]).unwrap_err();
         assert!(
             error.contains("two plugins declare the entitlement aps-environment differently"),
             "{error}"
@@ -296,19 +355,48 @@ mod tests {
             r#"{"ios": {"entitlements": {"aps-environment": "production"}}}"#,
         );
         app.is_app = true;
-        let merged = merge(&[a, app], Platform::Ios).unwrap();
+        // A, B and the application, last as the walk orders them: the application settles it.
+        let merged = merge(&[a, b, app], Platform::Ios, &[]).unwrap();
         assert_eq!(
             merged.entitlements[0].value,
             Value::String("production".into())
         );
         assert!(merged.entitlements[0].from.contains("the application"));
+        // So do the usage strings of the application's own permissions table.
+        let c = plugin(
+            "c",
+            r#"{"apple": {"info_plist": {"NSCameraUsageDescription": "One."}}}"#,
+        );
+        let d = plugin(
+            "d",
+            r#"{"apple": {"info_plist": {"NSCameraUsageDescription": "Two."}}}"#,
+        );
+        assert!(merge(&[c.clone(), d.clone()], Platform::Ios, &[]).is_err());
+        assert!(merge(&[c, d], Platform::Ios, &["NSCameraUsageDescription"]).is_ok());
         let sneaky = plugin(
             "sneaky",
             r#"{"apple": {"info_plist": {"CFBundleIdentifier": "x"}}}"#,
         );
-        assert!(merge(&[sneaky], Platform::Macos)
+        assert!(merge(&[sneaky], Platform::Macos, &[])
             .unwrap_err()
             .contains("frus writes itself"));
+    }
+
+    #[test]
+    fn restricted_entitlements_are_left_out_of_an_ad_hoc_signature() {
+        let p = plugin(
+            "p",
+            r#"{"macos": {"entitlements": {"com.apple.developer.icloud-services": ["CloudKit"],
+                "aps-environment": "development", "com.apple.security.device.camera": true}}}"#,
+        );
+        let merged = merge(&[p], Platform::Macos, &[]).unwrap();
+        let (kept, left_out) = merged.for_ad_hoc_signing();
+        assert_eq!(
+            left_out,
+            ["com.apple.developer.icloud-services", "aps-environment"]
+        );
+        let names: Vec<_> = kept.entitlements.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["com.apple.security.device.camera"]);
     }
 
     #[test]

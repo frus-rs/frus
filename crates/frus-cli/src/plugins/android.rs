@@ -4,11 +4,15 @@
 //! **The plugins' Android side** (milestone 862): their manifest entries merged into the
 //! package's manifest, and their Java, Kotlin, dex and jars compiled into the package's code.
 //!
-//! The manifest is merged by element. An element is known by its tag and its `android:name`:
-//! the same element declared twice, as the same text, is taken once; two plugins declaring it
-//! differently stop the build, naming both; the application's own declaration, in its
-//! `Cargo.toml` table or in the manifest cargo-apk writes from it, wins. `${applicationId}` in
-//! an entry is the application's id, for a provider's authority.
+//! The manifest is merged by element, read as XML: an element is known by its tag and its
+//! `android:name`, and two declarations mean the same when they have the same attributes and
+//! children, whatever their quotes, spacing or attribute order. The application's own
+//! declarations are taken first and win: those of its `Cargo.toml` table, and those already in
+//! the manifest cargo-apk writes from its `[package.metadata.android]`. The same element
+//! declared twice is taken once. Two plugins declaring it differently stop the build, naming
+//! both, unless the application declares it. A permission is the widest declared: one without
+//! `maxSdkVersion` over one with, a higher one over a lower. `${applicationId}` in an entry is
+//! the application's id, for a provider's authority.
 //!
 //! The code is compiled at the application's build, with the JDK frus already runs the SDK's
 //! tools on (and installs when there is none): `javac` for Java, the Kotlin compiler (fetched
@@ -22,7 +26,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{collapse, who, Plugin};
+use super::xml::{self, Element};
+use super::{who, Plugin};
 
 /// Where an entry goes in the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +36,15 @@ pub(crate) enum Level {
     Manifest,
     /// Under `<application>`.
     Application,
+}
+
+impl Level {
+    fn key(self) -> &'static str {
+        match self {
+            Level::Manifest => "manifest",
+            Level::Application => "application",
+        }
+    }
 }
 
 const MANIFEST_TAGS: &[&str] = &[
@@ -59,6 +73,9 @@ const APPLICATION_TAGS: &[&str] = &[
     "profileable",
 ];
 
+const PERMISSION: &str = "uses-permission";
+const MAX_SDK: &str = "android:maxSdkVersion";
+
 /// One manifest element a plugin declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -66,37 +83,90 @@ pub(crate) struct Entry {
     pub tag: String,
     /// Its `android:name`, which makes two declarations the same element.
     pub name: Option<String>,
-    /// The element, whitespace runs made one space, `${applicationId}` replaced.
+    /// The element as written into the manifest: [`Element::canonical`], `${applicationId}`
+    /// replaced.
     pub xml: String,
     /// Who declared it, for messages.
     pub from: String,
     pub from_app: bool,
 }
 
+impl Entry {
+    /// The API level a permission stops at; None when it does not stop.
+    fn max_sdk(&self) -> Option<u32> {
+        max_sdk_of(&xml::one(&self.xml).ok()?)
+    }
+
+    fn same_element(&self, other: &Entry) -> bool {
+        self.level == other.level
+            && self.tag == other.tag
+            && match (&self.name, &other.name) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => self.xml == other.xml,
+                _ => false,
+            }
+    }
+}
+
+fn max_sdk_of(element: &Element) -> Option<u32> {
+    element.attribute(MAX_SDK)?.trim().parse().ok()
+}
+
+/// Whether permission `a` reaches further than `b`: no limit beats any, a higher one a lower.
+fn wider(a: Option<u32>, b: Option<u32>) -> bool {
+    match (a, b) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// Two plugins that declare one element differently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Conflict {
+    pub first: Entry,
+    pub second: Entry,
+}
+
+impl Conflict {
+    pub(crate) fn message(&self) -> String {
+        let (first, second) = (&self.first, &self.second);
+        format!(
+            "two plugins declare <{} android:name=\"{}\"> differently:\n  {}: {}\n  {}: {}\n\
+             The application chooses by declaring it in its own [{}.android] `{}`.",
+            first.tag,
+            first.name.as_deref().unwrap_or_default(),
+            first.from,
+            first.xml,
+            second.from,
+            second.xml,
+            super::SECTION,
+            first.level.key()
+        )
+    }
+}
+
 /// What every plugin declares for the manifest, merged.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Merged {
-    /// `<uses-permission>` names, each once.
-    pub permissions: Vec<String>,
     pub entries: Vec<Entry>,
+    /// What two plugins declare differently: the build stops unless the manifest cargo-apk
+    /// writes from the application's own tables declares the element ([`apply`]).
+    pub conflicts: Vec<Conflict>,
 }
 
 /// Reads one entry: a single element, of a tag that belongs at `level`.
 pub(crate) fn entry(raw: &str, level: Level, app_id: &str, from: &Plugin) -> Result<Entry, String> {
-    let xml = collapse(&raw.replace("${applicationId}", app_id));
+    let text = raw.replace("${applicationId}", app_id);
+    let shown = super::collapse(&text);
     let bad = |why: &str| {
         format!(
-            "{} declares the manifest entry `{xml}`, which {why}",
+            "{} declares the manifest entry `{shown}`, which {why}",
             who(from)
         )
     };
-    let body = xml
-        .strip_prefix('<')
-        .ok_or_else(|| bad("is not an element: it must start with `<`"))?;
-    let tag: String = body
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
-        .collect();
+    let element = xml::one(&text).map_err(|why| bad(&format!("is not one element: {why}")))?;
+    let tag = element.name.clone();
     let known = match level {
         Level::Manifest => MANIFEST_TAGS,
         Level::Application => APPLICATION_TAGS,
@@ -116,157 +186,152 @@ pub(crate) fn entry(raw: &str, level: Level, app_id: &str, from: &Plugin) -> Res
             known.join(", ")
         )));
     }
-    let closed = xml.ends_with("/>") && xml.matches('<').count() == 1;
-    let paired = xml.ends_with(&format!("</{tag}>"));
-    if !(closed || paired) {
-        return Err(bad(&format!(
-            "is not one whole element: it must end with `/>` or `</{tag}>`"
-        )));
-    }
-    let open_end = xml.find('>').unwrap_or(xml.len());
-    let name = attribute(&xml[..open_end], "android:name");
     Ok(Entry {
         level,
+        name: element.attribute("android:name").map(str::to_string),
         tag,
-        name,
-        xml,
+        xml: element.canonical(),
         from: who(from),
         from_app: from.is_app,
     })
 }
 
-/// The value of `attribute` in an opening tag.
-fn attribute(tag: &str, attribute: &str) -> Option<String> {
-    let at = tag.find(&format!("{attribute}=\""))? + attribute.len() + 2;
-    let end = tag[at..].find('"')?;
-    Some(tag[at..at + end].to_string())
-}
-
-/// Every plugin's manifest declarations, merged; an error names two plugins that declare one
-/// element differently.
+/// Every plugin's manifest declarations, merged: the application's first, then the plugins'.
+/// A mistake in an entry is an error; what two plugins declare differently is kept in
+/// [`Merged::conflicts`], for [`apply`] to judge against the application's manifest.
 pub(crate) fn merge(plugins: &[Plugin], app_id: &str) -> Result<Merged, String> {
     let mut merged = Merged::default();
-    for plugin in plugins {
-        for permission in &plugin.android.permissions {
-            if !merged.permissions.contains(permission) {
-                merged.permissions.push(permission.clone());
-            }
-        }
-        let declared = plugin
-            .android
-            .manifest
+    let ordered = plugins
+        .iter()
+        .filter(|p| p.is_app)
+        .chain(plugins.iter().filter(|p| !p.is_app));
+    for plugin in ordered {
+        let a = &plugin.android;
+        let permissions = a
+            .permissions
             .iter()
-            .map(|raw| entry(raw, Level::Manifest, app_id, plugin))
+            .map(|p| format!("<{PERMISSION} android:name=\"{p}\"/>"));
+        let declared = permissions
+            .map(|raw| entry(&raw, Level::Manifest, app_id, plugin))
             .chain(
-                plugin
-                    .android
-                    .application
+                a.manifest
+                    .iter()
+                    .map(|raw| entry(raw, Level::Manifest, app_id, plugin)),
+            )
+            .chain(
+                a.application
                     .iter()
                     .map(|raw| entry(raw, Level::Application, app_id, plugin)),
             );
         for new in declared {
             let new = new?;
-            let same = merged.entries.iter().position(|old| {
-                old.level == new.level
-                    && old.tag == new.tag
-                    && match (&old.name, &new.name) {
-                        (Some(a), Some(b)) => a == b,
-                        (None, None) => old.xml == new.xml,
-                        _ => false,
-                    }
-            });
-            match same {
-                None => merged.entries.push(new),
-                Some(at) if merged.entries[at].xml == new.xml => {}
-                // The application's own declaration wins: plugins come before it.
-                Some(at) if new.from_app => merged.entries[at] = new,
-                Some(at) => {
-                    let old = &merged.entries[at];
-                    return Err(format!(
-                        "two plugins declare <{} android:name=\"{}\"> differently:\n  \
-                         {}: {}\n  {}: {}\nThe application chooses by declaring it in its own \
-                         [{}.android] `{}`.",
-                        new.tag,
-                        new.name.as_deref().unwrap_or_default(),
-                        old.from,
-                        old.xml,
-                        new.from,
-                        new.xml,
-                        super::SECTION,
-                        match new.level {
-                            Level::Manifest => "manifest",
-                            Level::Application => "application",
-                        }
-                    ));
+            let Some(at) = merged.entries.iter().position(|old| old.same_element(&new)) else {
+                merged.entries.push(new);
+                continue;
+            };
+            let old = &merged.entries[at];
+            if old.xml == new.xml || old.from_app {
+                continue;
+            }
+            if new.tag == PERMISSION {
+                let (theirs, ours) = (old.max_sdk(), new.max_sdk());
+                if wider(ours, theirs) {
+                    merged.entries[at] = new;
+                    continue;
+                }
+                if wider(theirs, ours) {
+                    continue;
                 }
             }
+            merged.conflicts.push(Conflict {
+                first: old.clone(),
+                second: new,
+            });
         }
     }
-    // A permission also declared as an element (with `maxSdkVersion`, say) is the element's.
-    merged.permissions.retain(|p| {
-        !merged
-            .entries
-            .iter()
-            .any(|e| e.tag == "uses-permission" && e.name.as_deref() == Some(p))
-    });
     Ok(merged)
 }
 
-/// Whether `manifest` already has a `<tag>` named `name`.
-fn has_element(manifest: &str, tag: &str, name: &str) -> bool {
-    let open = format!("<{tag}");
-    let wanted = format!("android:name=\"{name}\"");
-    let mut rest = manifest;
-    while let Some(at) = rest.find(&open) {
-        let after = &rest[at + open.len()..];
-        // `<service` must not match `<services`.
-        if after.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
-            let end = after.find('>').unwrap_or(after.len());
-            if after[..end].contains(&wanted) {
-                return true;
-            }
-        }
-        rest = after;
-    }
-    false
+/// The manifest's root and its `<application>`.
+fn manifest_parts(manifest: &str) -> Result<(Element, Element), String> {
+    let root = xml::parse(manifest)
+        .map_err(|why| format!("the manifest cannot be read: {why}"))?
+        .into_iter()
+        .find(|e| e.name == "manifest")
+        .ok_or("the manifest has no <manifest>")?;
+    let application = root
+        .children
+        .iter()
+        .find(|e| e.name == "application")
+        .cloned()
+        .ok_or("the manifest has no <application>")?;
+    Ok((root, application))
 }
 
-/// `manifest` with the merged declarations added: permissions and manifest-level elements
-/// before `<application`, the rest before `</application>`. What the manifest already has —
-/// the application's own, written by cargo-apk — is left as it is.
+/// The element at `level` of the manifest (a direct child of `<manifest>` or of
+/// `<application>`, never one nested deeper) that is the same element as `entry`.
+fn existing<'a>(root: &'a Element, application: &'a Element, entry: &Entry) -> Option<&'a Element> {
+    let children = match entry.level {
+        Level::Manifest => &root.children,
+        Level::Application => &application.children,
+    };
+    children.iter().find(|e| {
+        e.name == entry.tag
+            && match &entry.name {
+                Some(name) => e.attribute("android:name") == Some(name),
+                None => e.canonical() == entry.xml,
+            }
+    })
+}
+
+/// `manifest` with the merged declarations added: manifest-level elements before
+/// `<application`, the rest before `</application>`. What the manifest already has (the
+/// application's own, written by cargo-apk) is left as it is, except a permission a plugin
+/// needs wider, which is widened. A conflict the manifest does not settle is an error.
 pub(crate) fn apply(manifest: &str, merged: &Merged) -> Result<String, String> {
-    let mut outside = String::new();
-    for permission in &merged.permissions {
-        if !has_element(manifest, "uses-permission", permission) {
-            outside.push_str(&format!("<uses-permission android:name=\"{permission}\"/>"));
-        }
+    let (root, application) = manifest_parts(manifest)?;
+    let unsettled: Vec<String> = merged
+        .conflicts
+        .iter()
+        .filter(|c| existing(&root, &application, &c.first).is_none())
+        .map(Conflict::message)
+        .collect();
+    if !unsettled.is_empty() {
+        return Err(unsettled.join("\n\n"));
     }
+    // Edits as (start, end, text), applied from the last.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut outside = String::new();
     let mut inside = String::new();
     for entry in &merged.entries {
-        let present = match &entry.name {
-            Some(name) => has_element(manifest, &entry.tag, name),
-            None => collapse(manifest).contains(&entry.xml),
-        };
-        if present {
-            continue;
-        }
-        match entry.level {
-            Level::Manifest => outside.push_str(&entry.xml),
-            Level::Application => inside.push_str(&entry.xml),
+        match existing(&root, &application, entry) {
+            Some(present) => {
+                if entry.tag == PERMISSION && wider(entry.max_sdk(), max_sdk_of(present)) {
+                    edits.push((present.start, present.end, entry.xml.clone()));
+                }
+            }
+            None => match entry.level {
+                Level::Manifest => outside.push_str(&entry.xml),
+                Level::Application => inside.push_str(&entry.xml),
+            },
         }
     }
-    let mut xml = manifest.to_string();
     if !outside.is_empty() {
-        let at = xml
-            .find("<application")
-            .ok_or("the manifest has no <application>")?;
-        xml.insert_str(at, &outside);
+        edits.push((application.start, application.start, outside));
     }
     if !inside.is_empty() {
-        let at = xml
-            .rfind("</application>")
-            .ok_or("the manifest's <application> has no closing tag")?;
-        xml.insert_str(at, &inside);
+        let closing = "</application>";
+        let text = &manifest[application.start..application.end];
+        if !text.ends_with(closing) {
+            return Err("the manifest's <application> has no closing tag".into());
+        }
+        let at = application.end - closing.len();
+        edits.push((at, at, inside));
+    }
+    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    let mut xml = manifest.to_string();
+    for (start, end, text) in edits {
+        xml.replace_range(start..end, &text);
     }
     Ok(xml)
 }
@@ -286,8 +351,9 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    /// The machine's: the JDK, the SDK's newest build tools, the platform the package targets.
-    pub(crate) fn find(target_sdk: u32) -> Result<Tools, String> {
+    /// The machine's: the JDK, the SDK's newest build tools, the platform the package targets,
+    /// and the oldest Android the application runs on (its `min_sdk_version`).
+    pub(crate) fn find(target_sdk: u32, min_sdk: u32) -> Result<Tools, String> {
         let sdk = crate::setup::existing_sdk().ok_or("no Android SDK")?;
         let build_tools = crate::setup::newest_version_dir(&sdk.join("build-tools"))
             .ok_or("the Android SDK has no build-tools")?;
@@ -298,8 +364,7 @@ impl Tools {
                 .join("platforms")
                 .join(format!("android-{target_sdk}"))
                 .join("android.jar"),
-            // cargo-apk's default `min_sdk_version`.
-            min_api: 23,
+            min_api: min_sdk,
         };
         for file in [&tools.d8_jar, &tools.android_jar] {
             if !file.is_file() {
@@ -343,7 +408,7 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                     dir.display()
                 ));
             }
-            inputs.extend(files_below(&dir, &["java", "kt"]));
+            inputs.extend(files_below(&dir, &["java", "kt"])?);
         }
         for file in a.dex.iter().chain(&a.jars) {
             let file = plugin.root.join(file);
@@ -393,18 +458,12 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
             programs.push(jar);
         }
         dex_inputs.extend(a.dex.iter().map(|d| plugin.root.join(d)));
-        let java: Vec<PathBuf> = a
-            .java
-            .iter()
-            .chain(&a.kotlin)
-            .flat_map(|d| files_below(&plugin.root.join(d), &["java"]))
-            .collect();
-        let kt: Vec<PathBuf> = a
-            .kotlin
-            .iter()
-            .chain(&a.java)
-            .flat_map(|d| files_below(&plugin.root.join(d), &["kt"]))
-            .collect();
+        let mut java: Vec<PathBuf> = Vec::new();
+        let mut kt: Vec<PathBuf> = Vec::new();
+        for dir in a.java.iter().chain(&a.kotlin) {
+            java.extend(files_below(&plugin.root.join(dir), &["java"])?);
+            kt.extend(files_below(&plugin.root.join(dir), &["kt"])?);
+        }
         if java.is_empty() && kt.is_empty() {
             continue;
         }
@@ -421,10 +480,13 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                 .args(["-no-reflect", "-no-stdlib", "-jvm-target", "1.8", "-d"])
                 .arg(&classes)
                 .arg("-classpath")
-                .arg(join_paths(&classpath))
-                .args(&kt)
-                // Java beside the Kotlin, which the Kotlin may call: read, not compiled.
-                .args(&java);
+                .arg(join_paths(&classpath)?)
+                // The sources, and the Java beside them which the Kotlin may call (read, not
+                // compiled), in a file: a long list passes Windows' 32 KB command line.
+                .arg(argfile(
+                    &work.join(format!("kotlin{index}.args")),
+                    &[kt.clone(), java.clone()].concat(),
+                )?);
             run(
                 &mut command,
                 &format!("the Kotlin compiler, for {}", who(plugin)),
@@ -446,8 +508,8 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                 .arg("-cp")
                 .arg(join_paths(
                     &[classpath.clone(), vec![classes.clone()]].concat(),
-                ))
-                .args(&java);
+                )?)
+                .arg(argfile(&work.join(format!("javac{index}.args")), &java)?);
             run(&mut command, &format!("javac, for {}", who(plugin)))?;
         }
         let jar = work.join(format!("plugin{index}.jar"));
@@ -622,12 +684,13 @@ fn fingerprint(inputs: &[PathBuf], tools: &Tools, kotlin: Option<&Path>) -> Stri
 }
 
 /// The files below `dir` with one of `extensions`, sorted.
-fn files_below(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+fn files_below(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
             if path.is_dir() {
                 dirs.push(path);
             } else if path
@@ -639,11 +702,29 @@ fn files_below(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
         }
     }
     found.sort();
-    found
+    Ok(found)
 }
 
-fn join_paths(paths: &[PathBuf]) -> std::ffi::OsString {
-    std::env::join_paths(paths).unwrap_or_default()
+fn join_paths(paths: &[PathBuf]) -> Result<std::ffi::OsString, String> {
+    std::env::join_paths(paths)
+        .map_err(|e| format!("a class path cannot hold one of these paths ({e}): {paths:?}"))
+}
+
+/// `@file`, the file listing `paths` for javac or the Kotlin compiler: each quoted, with `/`
+/// for separators (a `\` inside quotes is an escape to both).
+fn argfile(file: &Path, paths: &[PathBuf]) -> Result<std::ffi::OsString, String> {
+    let mut text = String::new();
+    for path in paths {
+        let path = path.to_string_lossy().replace('\\', "/");
+        if path.contains('"') {
+            return Err(format!("{path}: a source's path cannot hold a quote"));
+        }
+        text.push_str(&format!("\"{path}\"\n"));
+    }
+    std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut arg = std::ffi::OsString::from("@");
+    arg.push(file);
+    Ok(arg)
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
@@ -678,7 +759,21 @@ mod tests {
         plugin
     }
 
-    const WRITTEN: &str = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.app"><uses-permission android:name="android.permission.INTERNET"/><application android:hasCode="true"><activity android:name="dev.frus.FrusActivity"></activity></application></manifest>"#;
+    fn app(manifest: &[&str], application: &[&str], permissions: &[&str]) -> Plugin {
+        let mut app = plugin("app", manifest, application, permissions);
+        app.is_app = true;
+        app
+    }
+
+    const WRITTEN: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.app">
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <application android:hasCode="true">
+    <activity android:name="dev.frus.FrusActivity">
+      <meta-data android:name="android.app.lib_name" android:value="app"/>
+    </activity>
+  </application>
+</manifest>"#;
 
     #[test]
     fn every_plugin_s_entries_reach_the_manifest_once() {
@@ -699,44 +794,36 @@ mod tests {
                 "android.permission.INTERNET",
             ],
         );
+        // The same receiver, its attributes in another order and quoted otherwise.
         let other = plugin(
             "other",
             &[],
             &[
-                r#"<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"> <intent-filter><action android:name="com.acme.PING"/></intent-filter> </receiver>"#,
+                r#"<receiver android:exported='false' android:name = "com.acme.ping.PingReceiver"><intent-filter><action android:name="com.acme.PING"/></intent-filter></receiver>"#,
             ],
             &["android.permission.BLUETOOTH_CONNECT"],
         );
         let merged = merge(&[other, ping], "com.acme.app").unwrap();
-        assert_eq!(
-            merged.permissions,
-            [
-                "android.permission.BLUETOOTH_CONNECT",
-                "android.permission.INTERNET"
-            ]
-        );
-        assert_eq!(
-            merged.entries.len(),
-            3,
-            "the same receiver, written two ways, is one"
-        );
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.entries.len(), 5, "{:#?}", merged.entries);
         let patched = apply(WRITTEN, &merged).unwrap();
         assert_eq!(patched.matches("android.permission.INTERNET").count(), 1);
         assert_eq!(patched.matches("BLUETOOTH_CONNECT").count(), 1);
+        assert_eq!(patched.matches("<receiver").count(), 1);
         let application = patched.find("<application").unwrap();
         assert!(patched.find("BLUETOOTH_CONNECT").unwrap() < application);
         assert!(patched.find("<uses-feature").unwrap() < application);
         let receiver = patched.find("<receiver").unwrap();
-        assert!(receiver > patched.find("dev.frus.FrusActivity").unwrap());
+        assert!(receiver > patched.find("</activity>").unwrap());
         assert!(receiver < patched.find("</application>").unwrap());
-        assert!(patched.contains(r#"<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"> <intent-filter><action android:name="com.acme.PING"/></intent-filter> </receiver>"#), "{patched}");
         assert!(patched.contains(r#"android:authorities="com.acme.app.ping""#));
+        xml::parse(&patched).expect("the manifest stays well formed");
         // Applied again, nothing more.
         assert_eq!(apply(&patched, &merged).unwrap(), patched);
     }
 
     #[test]
-    fn two_plugins_declaring_one_element_differently_stop_the_build() {
+    fn two_plugins_that_differ_stop_the_build_unless_the_application_chooses() {
         let a = plugin(
             "a-plugin",
             &[],
@@ -749,7 +836,9 @@ mod tests {
             &[r#"<meta-data android:name="com.acme.key" android:value="2"/>"#],
             &[],
         );
-        let error = merge(&[a.clone(), b.clone()], "x").unwrap_err();
+        let merged = merge(&[a.clone(), b.clone()], "x").unwrap();
+        assert_eq!(merged.conflicts.len(), 1);
+        let error = apply(WRITTEN, &merged).unwrap_err();
         assert!(
             error.contains(
                 "two plugins declare <meta-data android:name=\"com.acme.key\"> differently"
@@ -769,19 +858,24 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("`application`"), "{error}");
-        // The application's own declaration chooses.
-        let mut app = plugin(
-            "app",
+
+        // A, B and the application, the application last as the walk orders them: its own
+        // declaration settles it.
+        let own = app(
             &[],
             &[r#"<meta-data android:name="com.acme.key" android:value="3"/>"#],
             &[],
         );
-        app.is_app = true;
-        let merged = merge(&[a.clone(), app], "x").unwrap();
+        let merged = merge(&[a.clone(), b.clone(), own], "x").unwrap();
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
         assert_eq!(merged.entries.len(), 1);
         assert!(merged.entries[0].xml.contains("android:value=\"3\""));
-        // And so does the manifest cargo-apk wrote from the application's own tables.
-        let merged = merge(&[a], "x").unwrap();
+        assert!(apply(WRITTEN, &merged)
+            .unwrap()
+            .contains("android:value=\"3\""));
+
+        // So does the manifest cargo-apk wrote from the application's own tables.
+        let merged = merge(&[a, b], "x").unwrap();
         let written = WRITTEN.replace(
             "</application>",
             r#"<meta-data android:name="com.acme.key" android:value="0"/></application>"#,
@@ -790,28 +884,54 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_written_as_an_element_is_the_element_s() {
-        let a = plugin(
-            "a",
-            &[
-                r#"<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>"#,
-            ],
-            &[],
-            &[],
+    fn the_widest_permission_wins() {
+        let limited = |name: &str, max: u32| {
+            plugin(
+                name,
+                &[&format!(
+                    r#"<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="{max}"/>"#
+                )],
+                &[],
+                &[],
+            )
+        };
+        let open = plugin("open", &[], &[], &["android.permission.BLUETOOTH"]);
+        for plugins in [
+            vec![limited("a", 30), open.clone()],
+            vec![open.clone(), limited("a", 30)],
+        ] {
+            let merged = merge(&plugins, "x").unwrap();
+            assert!(merged.conflicts.is_empty());
+            assert_eq!(merged.entries.len(), 1);
+            assert_eq!(merged.entries[0].max_sdk(), None, "no limit beats any");
+        }
+        let merged = merge(&[limited("a", 28), limited("b", 30)], "x").unwrap();
+        assert_eq!(merged.entries[0].max_sdk(), Some(30), "the higher limit");
+        let merged = merge(&[limited("b", 30), limited("a", 28)], "x").unwrap();
+        assert_eq!(merged.entries[0].max_sdk(), Some(30));
+
+        // The manifest's own permission is widened when a plugin needs more of it.
+        let written = WRITTEN.replace(
+            r#"<uses-permission android:name="android.permission.INTERNET"/>"#,
+            r#"<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="28"/>"#,
         );
-        let b = plugin("b", &[], &[], &["android.permission.BLUETOOTH"]);
-        let merged = merge(&[a, b], "x").unwrap();
-        assert!(merged.permissions.is_empty());
-        let patched = apply(WRITTEN, &merged).unwrap();
-        assert_eq!(patched.matches("android.permission.BLUETOOTH\"").count(), 1);
-        assert!(patched.contains("android:maxSdkVersion=\"30\""));
+        let patched = apply(&written, &merge(&[open], "x").unwrap()).unwrap();
+        assert_eq!(
+            patched.matches("android.permission.BLUETOOTH").count(),
+            1,
+            "{patched}"
+        );
+        assert!(!patched.contains("maxSdkVersion"), "{patched}");
+        // And left alone when it already reaches as far.
+        let patched = apply(&written, &merge(&[limited("a", 28)], "x").unwrap()).unwrap();
+        assert_eq!(patched, written);
     }
 
     #[test]
     fn an_entry_must_be_one_element_of_its_level() {
         let p = plugin("p", &[], &[], &[]);
         let error = |raw: &str, level| entry(raw, level, "x", &p).unwrap_err();
-        assert!(error("service", Level::Application).contains("must start with `<`"));
+        assert!(error("service", Level::Application).contains("is not one element"));
         assert!(error("<service android:name=\"a.B\"/>", Level::Manifest)
             .contains("it goes in `application`"));
         assert!(
@@ -821,13 +941,14 @@ mod tests {
         assert!(
             error("<application/>", Level::Application).contains("not an element of <application>")
         );
-        assert!(error("<service android:name=\"a.B\">", Level::Application)
-            .contains("one whole element"));
+        assert!(
+            error("<service android:name=\"a.B\">", Level::Application).contains("never closed")
+        );
         assert!(error(
             "<service android:name=\"a.B\"/><service/>",
             Level::Application
         )
-        .contains("one whole element"));
+        .contains("2 elements"));
         let ok = entry(
             "<queries><package android:name=\"com.x\"/></queries>",
             Level::Manifest,
@@ -854,10 +975,27 @@ mod tests {
     }
 
     #[test]
-    fn an_element_is_found_by_its_tag_and_name() {
-        let xml = r#"<services android:name="a.B"/><service android:exported="false" android:name="a.C"/>"#;
-        assert!(!has_element(xml, "service", "a.B"));
-        assert!(has_element(xml, "service", "a.C"));
-        assert!(!has_element(xml, "receiver", "a.C"));
+    fn only_an_element_of_the_same_level_counts_as_present() {
+        // The activity's own meta-data is not the application's.
+        let p = plugin(
+            "p",
+            &[],
+            &[r#"<meta-data android:name="android.app.lib_name" android:value="x"/>"#],
+            &[],
+        );
+        let patched = apply(WRITTEN, &merge(&[p], "x").unwrap()).unwrap();
+        assert_eq!(
+            patched.matches("android.app.lib_name").count(),
+            2,
+            "{patched}"
+        );
+        let services = plugin("s", &[], &[r#"<service android:name="a.B"/>"#], &[]);
+        let written = WRITTEN.replace(
+            "</application>",
+            r#"<services android:name="a.B"/></application>"#,
+        );
+        assert!(apply(&written, &merge(&[services], "x").unwrap())
+            .unwrap()
+            .contains("<service android:name=\"a.B\"/>"));
     }
 }

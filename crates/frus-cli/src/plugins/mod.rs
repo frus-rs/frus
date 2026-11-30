@@ -38,6 +38,7 @@
 
 pub(crate) mod android;
 pub(crate) mod apple;
+pub(crate) mod xml;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -202,7 +203,17 @@ impl Platform {
 /// What the plugins declare for an Apple `platform`, merged: what its bundle takes in.
 pub(crate) fn apple(project: &Project, platform: Platform) -> Result<apple::Merged, String> {
     let plugins = load(project, platform.default_target())?;
-    apple::merge(&plugins, platform)
+    apple::merge(&plugins, platform, &app_usage_keys(project)?)
+}
+
+/// The `Info.plist` keys the application's `[package.metadata.frus.permissions]` writes: its
+/// own, which settle what plugins declare differently.
+fn app_usage_keys(project: &Project) -> Result<Vec<&'static str>, String> {
+    let declared = project.permissions()?;
+    Ok(crate::permissions::usage_strings(&declared)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect())
 }
 
 /// `frus plugins [<platform>]`: the plugins of the application here, and what the build for
@@ -210,31 +221,38 @@ pub(crate) fn apple(project: &Project, platform: Platform) -> Result<apple::Merg
 pub(crate) fn report(platform: Platform) -> Result<std::process::ExitCode, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let project = Project::find(&here)?;
-    let target = match platform {
-        Platform::Android => project
-            .android_targets
-            .first()
-            .map(String::as_str)
-            .unwrap_or(platform.default_target()),
-        _ => platform.default_target(),
+    let targets: Vec<&str> = match platform {
+        Platform::Android if !project.android_targets.is_empty() => {
+            project.android_targets.iter().map(String::as_str).collect()
+        }
+        _ => vec![platform.default_target()],
     };
-    let plugins = load(&project, target)?;
+    let plugins = load_all(&project, &targets)?;
     print!("{}", describe(&plugins, platform));
     match platform {
         Platform::Android => {
             let merged = android::merge(&plugins, &project.android_package)?;
-            if !merged.permissions.is_empty() || !merged.entries.is_empty() {
+            if !merged.entries.is_empty() {
                 println!("\nThe manifest gains (where the application's own does not have them):");
-                for permission in &merged.permissions {
-                    println!("  <uses-permission android:name=\"{permission}\"/>");
-                }
                 for entry in &merged.entries {
                     println!("  {}", entry.xml);
                 }
             }
+            if !merged.conflicts.is_empty() {
+                let messages: Vec<String> = merged
+                    .conflicts
+                    .iter()
+                    .map(android::Conflict::message)
+                    .collect();
+                return Err(format!(
+                    "{}\n\nThe build stops here unless the manifest cargo-apk writes from \
+                     [package.metadata.android] declares the element.",
+                    messages.join("\n\n")
+                ));
+            }
         }
         Platform::Ios | Platform::Macos => {
-            let merged = apple::merge(&plugins, platform)?;
+            let merged = apple::merge(&plugins, platform, &app_usage_keys(&project)?)?;
             if !merged.info_plist.is_empty() {
                 println!("\nThe Info.plist gains (where frus's own keys do not have them):");
                 for key in &merged.info_plist {
@@ -273,6 +291,7 @@ pub(crate) fn report(platform: Platform) -> Result<std::process::ExitCode, Strin
 /// The plugins of `project` when built for `target` (a Rust target triple): the packages of its
 /// dependency graph that declare the table, plugins first by name, the application last.
 pub(crate) fn load(project: &Project, target: &str) -> Result<Vec<Plugin>, String> {
+    let built = built_packages(project, target)?;
     let output = Command::new("cargo")
         .args([
             "metadata",
@@ -294,13 +313,85 @@ pub(crate) fn load(project: &Project, target: &str) -> Result<Vec<Plugin>, Strin
     let text = String::from_utf8_lossy(&output.stdout);
     let metadata = crate::json::parse(&text)
         .map_err(|e| format!("cargo metadata wrote what is not JSON: {e}"))?;
-    walk(&metadata, &project.root.join("Cargo.toml"))
+    walk(&metadata, &project.root.join("Cargo.toml"), Some(&built))
+}
+
+/// The plugins of `project` built for each of `targets` (an APK's processors), each once.
+pub(crate) fn load_all(project: &Project, targets: &[&str]) -> Result<Vec<Plugin>, String> {
+    let mut all: Vec<Plugin> = Vec::new();
+    for target in targets {
+        for plugin in load(project, target)? {
+            if !all
+                .iter()
+                .any(|p| p.name == plugin.name && p.version == plugin.version)
+            {
+                all.push(plugin);
+            }
+        }
+    }
+    all.sort_by(|a, b| (a.is_app, &a.name).cmp(&(b.is_app, &b.name)));
+    Ok(all)
+}
+
+/// The packages the application's build for `target` compiles, along normal dependencies, as
+/// `(name, version)`: what `cargo tree -e normal` lists, which resolves features as that build
+/// does. `cargo metadata`'s graph unifies them across the workspace and the dev-dependencies,
+/// so an optional plugin turned on by a test helper or a sibling package would be taken in.
+fn built_packages(project: &Project, target: &str) -> Result<Vec<(String, String)>, String> {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "-e",
+            "normal",
+            "--target",
+            target,
+            "-p",
+            &project.package,
+        ])
+        .args(["--prefix", "none", "-f", "{p}"])
+        .args(project.feature_args())
+        .current_dir(&project.root)
+        .output()
+        .map_err(|e| format!("could not run cargo: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo tree failed, so the plugins could not be found:\n{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(tree_packages(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// `name v1.2.3 (path)` lines, as `cargo tree --prefix none -f {p}` writes them.
+fn tree_packages(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(name), Some(version)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Some(version) = version.strip_prefix('v') else {
+            continue;
+        };
+        let package = (name.to_string(), version.to_string());
+        if !found.contains(&package) {
+            found.push(package);
+        }
+    }
+    found
 }
 
 /// The plugins in `metadata` (what `cargo metadata` wrote) reachable from the package whose
 /// manifest is `app_manifest`, along normal dependencies: build and dev dependencies never end
 /// up in the application.
-pub(crate) fn walk(metadata: &Value, app_manifest: &Path) -> Result<Vec<Plugin>, String> {
+///
+/// `built`, when given, is what the build really compiles (`cargo tree`): a package of the
+/// graph outside it is left out.
+pub(crate) fn walk(
+    metadata: &Value,
+    app_manifest: &Path,
+    built: Option<&[(String, String)]>,
+) -> Result<Vec<Plugin>, String> {
     let packages = metadata
         .get("packages")
         .and_then(Value::as_array)
@@ -356,6 +447,19 @@ pub(crate) fn walk(metadata: &Value, app_manifest: &Path) -> Result<Vec<Plugin>,
         let Some(id) = id_of(package) else { continue };
         if !reached.contains(&id) {
             continue;
+        }
+        if let Some(built) = built {
+            let name = package
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let version = package
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !built.iter().any(|(n, v)| n == name && v == version) {
+                continue;
+            }
         }
         let Some(table) = package
             .get("metadata")
@@ -840,19 +944,37 @@ mod tests {
 
     #[test]
     fn the_walk_follows_normal_dependencies_and_puts_the_application_last() {
-        let plugins = walk(&graph(), Path::new("/w/app/Cargo.toml")).unwrap();
+        let plugins = walk(&graph(), Path::new("/w/app/Cargo.toml"), None).unwrap();
         let names: Vec<_> = plugins.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["deep", "ping", "app"]);
         assert!(plugins[2].is_app);
         assert!(!plugins[0].is_app);
         assert_eq!(plugins[1].root, PathBuf::from("/w/ping"));
         // From another package, its own graph.
-        let from_ping = walk(&graph(), Path::new("/w/ping/Cargo.toml")).unwrap();
+        let from_ping = walk(&graph(), Path::new("/w/ping/Cargo.toml"), None).unwrap();
         let names: Vec<_> = from_ping.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["deep", "ping"]);
-        assert!(walk(&graph(), Path::new("/w/none/Cargo.toml"))
+        assert!(walk(&graph(), Path::new("/w/none/Cargo.toml"), None)
             .unwrap_err()
             .contains("does not list the application"));
+    }
+
+    #[test]
+    fn what_the_build_compiles_narrows_the_graph() {
+        let tree = "app v1.0.0 (/w/app)\nping v0.1.0 (/w/ping)\nserde v1.0.200\nping v0.1.0 (/w/ping) (*)\n\n";
+        let built = tree_packages(tree);
+        assert_eq!(
+            built,
+            [
+                ("app".to_string(), "1.0.0".to_string()),
+                ("ping".to_string(), "0.1.0".to_string()),
+                ("serde".to_string(), "1.0.200".to_string())
+            ]
+        );
+        // `deep` is in cargo metadata's graph, but not in what is built.
+        let plugins = walk(&graph(), Path::new("/w/app/Cargo.toml"), Some(&built)).unwrap();
+        let names: Vec<_> = plugins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["ping", "app"]);
     }
 
     #[test]

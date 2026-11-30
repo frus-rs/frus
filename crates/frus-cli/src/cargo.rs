@@ -417,12 +417,17 @@ pub(crate) fn cargo_apk(
     // Every configuration change the activity can follow in place, declared: an application
     // made before the line existed gets it (milestone 763).
     crate::config_changes::ensure(&project.root, project.android_target_sdk)?;
-    // The plugins in the application's graph (milestone 862), found and merged before the long
-    // build: two that disagree stop it now, not after the compile.
-    let target = only
-        .or(project.android_targets.first().map(String::as_str))
-        .unwrap_or(crate::plugins::Platform::Android.default_target());
-    let plugins = crate::plugins::load(project, target)?;
+    // The plugins in the application's graph for every processor built (milestone 862), read
+    // before the long build: a mistake in a plugin's table stops it now. What two plugins
+    // declare differently is judged once the manifest is written, which may settle it.
+    let targets: Vec<&str> = match only {
+        Some(target) => vec![target],
+        None if project.android_targets.is_empty() => {
+            vec![crate::plugins::Platform::Android.default_target()]
+        }
+        None => project.android_targets.iter().map(String::as_str).collect(),
+    };
+    let plugins = crate::plugins::load_all(project, &targets)?;
     crate::plugins::android::merge(&plugins, &project.android_package)?;
 
     let started = SystemTime::now();

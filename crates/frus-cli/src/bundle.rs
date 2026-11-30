@@ -180,7 +180,19 @@ pub(crate) fn make_app(
     .map_err(|e| format!("could not write the Info.plist of {}: {e}", app.display()))?;
     std::fs::write(contents.join("PkgInfo"), "APPL????")
         .map_err(|e| format!("could not write the PkgInfo of {}: {e}", app.display()))?;
-    // The plugins' entitlements (milestone 862), beside the bundle, for the signature.
+    // The plugins' entitlements (milestone 862), beside the bundle, for the signature. The
+    // signature is for this machine alone (ad hoc), which macOS refuses to start a program
+    // with when it claims an entitlement only a provisioning profile grants: those are left
+    // out, and said.
+    let (plugins, left_out) = plugins.for_ad_hoc_signing();
+    if !left_out.is_empty() {
+        crate::report::warn(&format!(
+            "left out of {name}.app's signature: {}. They need a provisioning profile, and \
+             macOS will not start a program signed for this machine that claims them; sign \
+             with your team's identity and profile to keep them",
+            left_out.join(", ")
+        ));
+    }
     let entitlements = match plugins.entitlements_plist() {
         Some(plist) => {
             let file = dir.join(format!("{name}.entitlements"));

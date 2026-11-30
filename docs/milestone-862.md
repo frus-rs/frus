@@ -74,23 +74,28 @@ handler = "ping_plugin::windows::handler"
 
 ### How the build finds plugins
 
-`frus build` and `frus run` ask cargo for the graph as it is built for the target:
-`cargo metadata --format-version 1 --filter-platform <triple>` with the build's features. They
-start at the application's package (found by its manifest path, so workspaces work) and walk
-**normal** dependencies only: a dev dependency or a build dependency never ends up in the
-application, so their tables are ignored. `cfg(target_os = "android")` dependencies count for
-Android and not for iOS, because the filter is cargo's own. Every reached package with the
-table is a plugin; they are ordered by name, the application last.
+`frus build` and `frus run` ask cargo which packages the application's build compiles, for
+each target it builds (every processor of an APK): `cargo tree -e normal --target <triple> -p
+<app>` with the build's features. That resolves features as the build does. `cargo metadata`'s
+graph does not: it unifies features across the dev-dependencies and the workspace, so an
+optional plugin that only a test helper or a sibling package turns on would be taken in (the
+review of #528 caught it; `tests/plugins.rs` holds the case). Normal dependencies only: a dev or
+build dependency never ends up in the application. `cfg(target_os = "android")` dependencies
+count for Android and not for iOS. The tables themselves come from `cargo metadata
+--filter-platform <triple>`, which hands every package's `[package.metadata]` as JSON, read
+with the JSON reader frus already has; a package is a plugin when it has the table and the
+build compiles it. They are ordered by name, the application last.
 
-No new file format, no registry, no build-script handshake: cargo already hands every
-package's `[package.metadata]` to `cargo metadata` as JSON, which frus reads with the JSON
-reader it already has.
+No new file format, no registry, no build-script handshake.
 
 ### Merging, and conflicts
 
-- **Android manifest**: an element is known by its tag and `android:name`. The same element
-  declared twice with the same text (whitespace ignored) is added once. Two plugins that
-  declare it differently stop the build with both texts and both crates:
+- **Android manifest**: entries and the manifest are read as XML (a small reader in
+  `plugins::xml`), so quotes, spacing around `=` and attribute order do not matter. An element
+  is known by its tag and `android:name`, and only a direct child of `<manifest>` or
+  `<application>` counts as the same element: an activity's own `<meta-data>` is not the
+  application's. The same element declared twice is added once. Two plugins that declare it
+  differently stop the build with both texts and both crates:
 
   ```text
   two plugins declare <meta-data android:name="com.acme.key"> differently:
@@ -99,18 +104,23 @@ reader it already has.
   The application chooses by declaring it in its own [package.metadata.frus.plugin.android] `application`.
   ```
 
-  The application's declaration wins, whether in its own table or already in the manifest
-  cargo-apk wrote from its `[package.metadata.android]`. Elements without a name (`<queries>`)
-  are kept once per distinct text. Permissions are deduplicated; one also written as an element
-  (`maxSdkVersion`) is the element's. An entry must be exactly one element of a tag that
-  belongs at its level; a `<service>` in `manifest` is told it goes in `application`.
+  The application's declarations are taken first and win, whether in its own table or already
+  in the manifest cargo-apk wrote from its `[package.metadata.android]`: a conflict between two
+  plugins is kept until the manifest is written, and only one the application does not settle
+  stops the build. Elements without a name (`<queries>`) are kept once per distinct text. A
+  permission is the widest declared: one without `maxSdkVersion` over one with, a higher limit
+  over a lower; the manifest's own is widened when a plugin needs more of it. An entry must be
+  exactly one element of a tag that belongs at its level; a `<service>` in `manifest` is told it
+  goes in `application`.
 - **Apple**: `apple`, then the platform's own table over it, per plugin. Across plugins a key
   with the same value is taken once; lists are joined (`UIBackgroundModes`: one plugin plays
   audio, another follows the location); any other difference stops the build, naming both. The
-  application wins. The keys frus writes itself (`CFBundleIdentifier`, versions, minimum OS...)
-  are refused. The application's `[package.metadata.frus.permissions]` usage strings win over a
-  plugin's text for the same key.
-- The merge runs **before** cargo-apk compiles, so a conflict costs a second, not a build.
+  application's declarations are taken first and win, and so do the usage strings of its
+  `[package.metadata.frus.permissions]`, settling two plugins that disagree on the key. The keys
+  frus writes itself (`CFBundleIdentifier`, versions, minimum OS...) are refused.
+- The plugins' tables are read **before** cargo-apk compiles, so a mistake in one costs a
+  second. A conflict between two plugins is judged once cargo-apk has written the manifest,
+  which may settle it; `frus plugins` reports it at once.
 
 ### What the build does with it
 
@@ -122,7 +132,10 @@ reader it already has.
   Bundle (`android_pack`) carry the same files.
 - **macOS** (`frus build desktop`, `frus run`, the installer): the merged keys go into the
   bundle's `Info.plist`, the merged entitlements into `<name>.entitlements`, which `codesign`
-  is given.
+  is given. That signature is for this machine alone (ad hoc), and macOS refuses to start a
+  program signed so that claims an entitlement only a provisioning profile grants
+  (`com.apple.developer.*`, `aps-environment`, `keychain-access-groups`...), though `codesign`
+  succeeds: those are left out of the ad-hoc signature, with a warning naming them.
 - **iOS**: frus does not build for iOS yet (#19). The merge and the iOS `Info.plist` are
   written and tested (`bundle::info_plist_for(Platform::Ios, ...)`), and `frus plugins ios`
   prints the keys and the entitlements file the bundle will take in. The iOS build step, when
@@ -148,7 +161,12 @@ programs, and `setup::java` finds a JDK or installs one into `~/.frus/jdk` (the 
 what it needs" rule). A full JDK has `javac`, so Java costs the consumer nothing more. For
 Kotlin, frus fetches the Kotlin compiler (2.1.21, about 86 MB, once) into `~/.frus/tools` the
 first time a plugin has `.kt` sources, and compiles with it on the same JDK; Java and Kotlin
-in one plugin can call each other. Then:
+in one plugin can call each other. The archive is checked against the SHA-256 JetBrains
+publishes beside it (a pure-Rust SHA-256: the tool takes no dependency for it), unpacked into a
+folder of its own, renamed into place and marked whole by a file written last; two builds that
+need it at once take turns on a lock. The source lists go to `javac` and the Kotlin compiler in
+argument files, past Windows' 32 KB command line. The code is compiled for the application's
+`min_sdk_version`. Then:
 
 - Java only: D8 turns every class, jar and prebuilt dex into dex files.
 - With Kotlin: R8 does, keeping every class the plugins wrote or shipped whole (a class Rust

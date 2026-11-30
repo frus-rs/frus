@@ -156,7 +156,7 @@ pub(crate) fn finish_package(
     // What the plugins declare (milestone 862): their manifest entries, and their code.
     let merged = crate::plugins::android::merge(plugins, &project.android_package)?;
     let plugin_code = plugins.iter().any(|p| p.android.has_code());
-    let from_plugins = !merged.permissions.is_empty() || !merged.entries.is_empty() || plugin_code;
+    let from_plugins = !merged.entries.is_empty() || plugin_code;
     let with_code = with_activity || billing.is_some();
     let unchanged =
         (billing.is_some() || jobs.is_some() || from_plugins).then(|| current.to_string());
@@ -243,7 +243,10 @@ pub(crate) fn finish_package(
     let mut code = crate::android_jobs::dex_files(primary, jobs.is_some());
     // The plugins' code, numbered after frus's own.
     if plugin_code {
-        let tools = crate::plugins::android::Tools::find(project.android_target_sdk)?;
+        let tools = crate::plugins::android::Tools::find(
+            project.android_target_sdk,
+            project.android_min_sdk,
+        )?;
         let work = dir.join("frus-plugins").join(&project.package);
         for dex in crate::plugins::android::code(plugins, &tools, &work)? {
             code.push((dex_name(code.len() + 1), dex));

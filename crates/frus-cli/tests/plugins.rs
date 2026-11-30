@@ -121,7 +121,7 @@ info_plist = { UIBackgroundModes = ["audio"] }
     assert!(!out.contains("test-plugin"), "{out}");
     assert!(!out.contains("DUMP"), "{out}");
 
-    // iOS: deep-plugin is not in that graph; the lists are joined.
+    // iOS: deep-plugin is not in that graph; the lists are joined, the application's first.
     let (ok, out) = plugins(&app, "ios");
     assert!(ok, "{out}");
     assert!(!out.contains("deep-plugin"), "{out}");
@@ -134,7 +134,7 @@ info_plist = { UIBackgroundModes = ["audio"] }
     );
     assert!(
         out.contains(
-            "<key>UIBackgroundModes</key><array><string>bluetooth-central</string><string>audio</string></array>"
+            "<key>UIBackgroundModes</key><array><string>audio</string><string>bluetooth-central</string></array>"
         ),
         "{out}"
     );
@@ -172,6 +172,20 @@ fn two_plugins_that_disagree_are_both_named() {
     assert!(out.contains("left-plugin 0.1.0: <meta-data"), "{out}");
     assert!(out.contains("right-plugin 0.1.0: <meta-data"), "{out}");
 
+    // The application declaring the element settles it, though the walk puts it last.
+    krate(
+        &root,
+        "app",
+        "[workspace]\n\n[dependencies]\nleft-plugin = { path = \"../left-plugin\" }\nright-plugin = { path = \"../right-plugin\" }\n\n[package.metadata.frus.plugin.android]\napplication = ['<meta-data android:name=\"com.acme.key\" android:value=\"3\"/>']\n",
+    );
+    let (ok, out) = plugins(&root.join("app"), "android");
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("<meta-data android:name=\"com.acme.key\" android:value=\"3\"/>"),
+        "{out}"
+    );
+    assert!(!out.contains("differently"), "{out}");
+
     // A typo in a plugin's table is named with its crate.
     krate(
         &root,
@@ -184,5 +198,38 @@ fn two_plugins_that_disagree_are_both_named() {
         out.contains("left-plugin: [package.metadata.frus.plugin.android] has `permision`"),
         "{out}"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A plugin that only a test helper turns on (an optional dependency of a shared crate, whose
+/// feature a dev-dependency asks for) is not in the application's build, and not taken in:
+/// cargo's graph unifies features across dev-dependencies, the build does not.
+#[test]
+fn a_plugin_only_a_test_helper_turns_on_is_left_out() {
+    let root = scratch("features");
+    krate(
+        &root,
+        "optional-plugin",
+        "[package.metadata.frus.plugin.android]\npermissions = [\"android.permission.NFC\"]\n",
+    );
+    krate(
+        &root,
+        "shared",
+        "[dependencies]\noptional-plugin = { path = \"../optional-plugin\", optional = true }\n\n[features]\nplug = [\"dep:optional-plugin\"]\n",
+    );
+    krate(
+        &root,
+        "helper",
+        "[dependencies]\nshared = { path = \"../shared\", features = [\"plug\"] }\n",
+    );
+    krate(
+        &root,
+        "app",
+        "[workspace]\n\n[dependencies]\nshared = { path = \"../shared\" }\n\n[dev-dependencies]\nhelper = { path = \"../helper\" }\n\n[features]\nplug = [\"shared/plug\"]\n",
+    );
+    let (ok, out) = plugins(&root.join("app"), "android");
+    assert!(ok, "{out}");
+    assert!(!out.contains("optional-plugin"), "{out}");
+    assert!(!out.contains("NFC"), "{out}");
     let _ = std::fs::remove_dir_all(&root);
 }
