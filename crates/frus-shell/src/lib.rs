@@ -141,6 +141,8 @@ mod open_url;
 #[cfg(test)]
 mod fingerprint_tests;
 #[cfg(test)]
+mod modal_scroll_tests;
+#[cfg(test)]
 mod overlay_scope_tests;
 pub mod platform;
 #[cfg(test)]
