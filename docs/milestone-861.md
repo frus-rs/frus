@@ -78,7 +78,41 @@ and its release used to land on the barrier and close the dialog: the shell clic
 and release land on the same target. In the reference a barrier listens for a tap, which a
 drag past the slop is not. The shell now remembers a finger that came down on a barrier
 (`Ui::is_overlay_barrier`, a new list of the frame's barriers) and lets the press go once the
-finger has moved past the touch slop. A mouse keeps the click rule it has everywhere else.
+pointer has moved past the touch slop, with a finger or a mouse: the reference's tap takes the
+same slop for every kind of pointer, so a hand that shakes a little on a click still closes the
+dialog, and a mouse dragged across the scrim does not.
+
+### What holds the page: modals and menus, not popovers
+
+A window cover is laid by every overlay with a dismissal, whatever its placement: a dialog, a
+drawer, a menu, but also a popover and a persistent rich tooltip, whose barrier is there only to
+take the press that closes them. Only some of them hold the page still:
+
+- a **modal** (a scrimmed placement) and a **menu** (an anchored overlay that traps the focus,
+  `Widget::overlay_traps_focus`, which every menu, dropdown menu, context menu and command
+  palette of the library does) hold the whole page behind their window barrier, as the
+  reference's dialog and popup routes take the page's input;
+- a **popover** or a **persistent rich tooltip** (dismissible, no focus trap) takes the press
+  that closes it and nothing else: the page behind its barrier still scrolls, hovers, drags and
+  answers a long press, as before this milestone. Its own box still covers what is under it.
+
+`BehindCover::blocks` says which. `Ui::page_holds` counts the covers that hold the page.
+
+### A drawer keeps its own drag
+
+A drawer or a side sheet that closes under a swipe (`Drawer::drag_to_dismiss`) is its own drag
+detector: it answers `pan_axis`, so its entry is registered in the page's walk, before the cover
+its overlay lays later. Cut off with the rest of the page, the swipe found nothing and the panel
+could no longer be dragged shut. Each overlay now carries the widget that declared it (its
+*host*), and `pan_at` keeps the host's own entry under its cover.
+
+### A gesture under way is given up when a modal opens over it
+
+A finger already scrolling the page (or dragging anything on it) when a modal or a menu opens —
+a long press on a row that opens a dialog, a timer — went on moving the page under the scrim:
+the drag was decided at the press, before the cover existed. The shell now notes how many covers
+held the page at the press, and once more of them hold it, cancels the gesture as a cancelled
+touch is (the offset settles where it is, nothing flings, the release is no tap).
 
 ### Hover behind an anchored menu
 
@@ -122,11 +156,21 @@ own list scrolls under both, the page scrolls again once the dialog is closed, a
 scrim closes only the dismissible dialog, and a drag across it closes neither.
 
 The full check: `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings`;
-`cargo test -p frus-widgets --lib` (2671 passed); `cargo test -p frus-shell --lib` (719
-passed, 5 ignored); `cargo clippy -p frus-shell --target aarch64-linux-android --no-deps -- -D
+`cargo test -p frus-widgets --lib` (2677 passed, 1 ignored); `cargo test -p frus-shell --lib`
+(723 passed, 5 ignored); `cargo clippy -p frus-shell --target aarch64-linux-android --no-deps -- -D
 warnings`; `cargo doc --workspace --no-deps` under `-D warnings`. Goldens (`frus-test`, advisory):
 all pass but `custom_shaders::gradient_noise_matches_golden` (1098 pixels over the tolerance),
 which draws a shader and no overlay and no input; this milestone changes no painting.
+
+A review then found four holes, each now covered by a test: a drawer that could no longer be
+dragged shut (`a_drawer_that_closes_under_a_swipe_keeps_its_drag`, and through the shell's
+`pan_target`, `a_drawer_still_closes_under_a_swipe`); popovers and persistent rich tooltips
+that froze the page (`a_popover_takes_the_press_that_closes_it_and_nothing_else`,
+`a_persistent_rich_tooltip_leaves_the_page_scrolling`); a page scroll under way that went on
+under a dialog opened meanwhile (`a_scroll_under_way_stops_when_a_dialog_opens_over_it`); and a
+mouse drag across the scrim that still closed the dialog
+(`a_mouse_drag_across_the_scrim_closes_nothing`). These four were written with their fixes and
+were not run against the build without them.
 
 ## What was not done
 

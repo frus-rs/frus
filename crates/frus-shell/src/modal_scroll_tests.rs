@@ -13,8 +13,8 @@
 use std::cell::RefCell;
 
 use frus_widgets::{
-    component, BuildContext, Callback, Container, Dialog, ListView, Model, Point, Rect, Scoped,
-    Text, Widget,
+    component, BuildContext, Callback, Container, Dialog, Drawer, ListView, Model, Point, Rect,
+    Scoped, Text, Widget,
 };
 
 use crate::app::testing::Driver;
@@ -25,6 +25,8 @@ struct Shown {
     open: bool,
     /// Whether a press on the scrim closes the dialog.
     must_answer: bool,
+    /// A drawer that closes under a swipe instead of the dialog.
+    drawer: bool,
 }
 
 thread_local! {
@@ -36,14 +38,33 @@ const WIDTH: f32 = 400.0;
 const HEIGHT: f32 = 800.0;
 
 fn driver(open: bool, must_answer: bool) -> Driver<FrusApp> {
+    driver_of(Shown {
+        open,
+        must_answer,
+        drawer: false,
+    })
+}
+
+fn driver_of(shown: Shown) -> Driver<FrusApp> {
     frus_widgets::__use_memory_prefs();
-    let shown = Model::new(Shown { open, must_answer });
+    let shown = Model::new(shown);
     SHOWN.with(|s| *s.borrow_mut() = Some(shown.clone()));
     let app = FrusApp::from_fn(move |_cx| {
         let close = shown.clone();
         let screen = component(move |cx: &BuildContext| {
-            let (open, must_answer) = cx.select(|s: &Shown| (s.open, s.must_answer));
+            let (open, must_answer, drawer) =
+                cx.select(|s: &Shown| (s.open, s.must_answer, s.drawer));
             let page = ListView::new(200, 56.0, |i| Text::new(format!("Page row {i}")));
+            if drawer {
+                let close = close.clone();
+                return Box::new(
+                    Drawer::new(open)
+                        .on_dismiss(Callback::new(move || close.update(|s| s.open = false)))
+                        .drag_to_dismiss(true)
+                        .panel(Text::new("Drawer"))
+                        .body(page),
+                ) as Box<dyn Widget>;
+            }
             let list = Container::new()
                 .width(240.0)
                 .height(160.0)
@@ -204,4 +225,83 @@ fn a_tap_on_the_scrim_closes_only_a_dialog_that_may_be_closed() {
     d.release(ON_SCRIM);
     settle(&mut d);
     assert!(dialog_list(&d).is_none(), "the scrim closed it");
+}
+
+fn is_open() -> bool {
+    SHOWN.with(|s| s.borrow().as_ref().unwrap().with(|s| s.open))
+}
+
+/// A drawer that closes under a swipe still does, its scrim over the page notwithstanding: its
+/// drag detector is the overlay's own, registered with the page.
+#[test]
+fn a_drawer_still_closes_under_a_swipe() {
+    let mut d = driver_of(Shown {
+        open: true,
+        must_answer: false,
+        drawer: true,
+    });
+    assert!(is_open());
+    // On the panel, dragged towards the edge it lives on.
+    drag_left(&mut d, Point::new(200.0, 400.0), 250.0);
+    assert!(!is_open(), "the swipe closed it");
+}
+
+fn drag_left(driver: &mut Driver<FrusApp>, from: Point, by: f32) {
+    driver.press(from);
+    driver.frame(1.0 / 60.0);
+    for step in 1..=10 {
+        driver.move_to(Point::new(from.x - by * step as f32 / 10.0, from.y));
+        driver.frame(1.0 / 60.0);
+    }
+    driver.release(Point::new(from.x - by, from.y));
+    settle(driver);
+}
+
+/// A mouse dragged across the scrim and let go there closes nothing; a click there does.
+#[test]
+fn a_mouse_drag_across_the_scrim_closes_nothing() {
+    let mut d = driver(true, false);
+    d.press_mouse(ON_SCRIM);
+    d.move_mouse(Point::new(ON_SCRIM.x, ON_SCRIM.y + 200.0));
+    d.release_mouse(Point::new(ON_SCRIM.x, ON_SCRIM.y + 200.0));
+    settle(&mut d);
+    assert!(is_open(), "a drag is not a click");
+    d.press_mouse(ON_SCRIM);
+    d.release_mouse(ON_SCRIM);
+    settle(&mut d);
+    assert!(!is_open(), "a click closes it");
+}
+
+/// A finger already scrolling the page when a dialog opens over it — a long press on a row
+/// that opens one — stops scrolling it.
+#[test]
+fn a_scroll_under_way_stops_when_a_dialog_opens_over_it() {
+    let mut d = driver(false, false);
+    let from = Point::new(20.0, 600.0);
+    d.press(from);
+    d.frame(1.0 / 60.0);
+    for step in 1..=4 {
+        d.move_to(Point::new(from.x, from.y - 20.0 * step as f32));
+        d.frame(1.0 / 60.0);
+    }
+    let before = page(&d).1;
+    assert!(before > 20.0, "the finger is scrolling the page: {before}");
+    SHOWN.with(|s| s.borrow().as_ref().unwrap().update(|s| s.open = true));
+    for _ in 0..30 {
+        d.frame(1.0 / 60.0);
+    }
+    assert!(dialog_list(&d).is_some(), "the dialog opened");
+    let held = page(&d).1;
+    for step in 1..=10 {
+        d.move_to(Point::new(from.x, from.y - 80.0 - 30.0 * step as f32));
+        d.frame(1.0 / 60.0);
+    }
+    d.release(Point::new(from.x, from.y - 380.0));
+    settle(&mut d);
+    assert!(
+        (page(&d).1 - held).abs() < 1.0,
+        "the page went on scrolling under the dialog: {held} then {}",
+        page(&d).1
+    );
+    assert!(is_open(), "and the release closed nothing");
 }

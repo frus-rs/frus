@@ -283,42 +283,150 @@ fn a_dismissible_row_behind_a_dialog_does_not_swipe() {
     assert!(open.dismissable_at(ON_SCRIM).is_none());
 }
 
-/// An anchored menu's window-wide barrier keeps the page behind it still as well; its own
-/// rows answer. The pointer still hovers what is behind the barrier: in a menu bar,
-/// coming onto another word switches menus.
+/// An anchored menu: a trigger with a panel below it that traps the focus, as every menu of
+/// the library does, and that a press outside closes.
+struct TrapMenu {
+    anchor: Vec<Box<dyn Widget<u8>>>,
+    panel: Box<dyn Widget<u8>>,
+    traps: bool,
+}
+
+fn trap_menu(traps: bool) -> TrapMenu {
+    TrapMenu {
+        anchor: vec![Box::new(Container::new().width(100.0).height(40.0))],
+        panel: Box::new(
+            Container::new()
+                .width(150.0)
+                .height(100.0)
+                .child(probe(150.0, 100.0)),
+        ),
+        traps,
+    }
+}
+
+impl Widget<u8> for TrapMenu {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: frus_layout::FlexDirection::Column,
+            ..Style::default()
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<u8>>] {
+        &self.anchor
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<u8> {
+        None
+    }
+
+    fn overlay(&self) -> Option<(&dyn Widget<u8>, Placement)> {
+        Some((self.panel.as_ref(), Placement::Below))
+    }
+
+    fn overlay_dismiss(&self) -> Option<u8> {
+        Some(9)
+    }
+
+    fn overlay_traps_focus(&self) -> bool {
+        self.traps
+    }
+}
+
+/// A page with `over` at its top and a long list under it.
+fn under(over: impl Widget<u8> + 'static) -> Flex<u8> {
+    Flex::<u8>::column().child(over).child(
+        SingleChildScrollView::new()
+            .width(WINDOW.width)
+            .height(WINDOW.height - 40.0)
+            .child(probe(WINDOW.width, 2000.0)),
+    )
+}
+
+/// Far from the menu, over the page's list.
+const FAR: Point = Point::new(300.0, 600.0);
+
+/// An anchored menu's window-wide barrier keeps the page behind it still, as the reference's
+/// popup route does; its own rows answer. The pointer still hovers what is behind the barrier:
+/// in a menu bar, coming onto another word switches menus.
 #[test]
 fn an_anchored_menu_blocks_the_page_under_its_barrier() {
-    let menu = |open: bool| {
-        let anchor = OverlayPortal::new(Container::<u8>::new().width(100.0).height(40.0));
-        let anchor = if open {
-            anchor
-                .overlay(
-                    Container::new()
-                        .width(150.0)
-                        .height(100.0)
-                        .child(probe(150.0, 100.0)),
-                    Placement::Below,
-                )
-                .dismiss(9u8)
-        } else {
-            anchor
-        };
-        Flex::<u8>::column().child(anchor).child(
-            SingleChildScrollView::new()
-                .width(WINDOW.width)
-                .height(WINDOW.height - 40.0)
-                .child(probe(WINDOW.width, 2000.0)),
-        )
-    };
-    let far = Point::new(300.0, 600.0);
     let on_menu = Point::new(50.0, 80.0);
-    assert_eq!(missing(&ui_of(&menu(false)), far), Vec::<&str>::new());
-    let ui = ui_of(&menu(true));
-    assert_eq!(leaking(&ui, far), vec!["hover_regions_at"]);
+    let ui = ui_of(&under(trap_menu(true)));
+    assert_eq!(leaking(&ui, FAR), vec!["hover_regions_at"]);
     assert!(
         ui.long_press_at(on_menu).is_some(),
         "the menu's own content"
     );
+    assert_eq!(ui.page_holds(), 1, "a menu holds the page");
+}
+
+/// A popover — a panel that a press outside closes, and that does not trap the focus — only
+/// takes that press: the page behind its barrier still scrolls, drags and hovers. Its own box
+/// covers what is under it.
+#[test]
+fn a_popover_takes_the_press_that_closes_it_and_nothing_else() {
+    let ui = ui_of(&under(trap_menu(false)));
+    assert_eq!(
+        missing(&ui, FAR),
+        Vec::<&str>::new(),
+        "the page still answers"
+    );
+    assert_eq!(
+        ui.hit(FAR).and_then(|id| ui.msg_for(id)),
+        Some(9),
+        "a press outside it closes it"
+    );
+    assert!(
+        ui.scroll_hit(Point::new(50.0, 80.0)).is_none(),
+        "its box covers the page"
+    );
+    assert_eq!(ui.page_holds(), 0);
+    // A portal with a dismissal is one as well.
+    let portal = OverlayPortal::new(Container::<u8>::new().width(100.0).height(40.0))
+        .overlay(
+            Container::new().width(150.0).height(100.0),
+            Placement::Below,
+        )
+        .dismiss(9u8);
+    assert_eq!(missing(&ui_of(&under(portal)), FAR), Vec::<&str>::new());
+}
+
+/// A persistent rich tooltip, which a press outside closes, leaves the page scrolling under it.
+#[test]
+fn a_persistent_rich_tooltip_leaves_the_page_scrolling() {
+    let tip = crate::RichTooltip::<u8>::new(Container::new().width(100.0).height(40.0))
+        .text("Held open")
+        .persistent(true, 9u8);
+    let ui = ui_of(&under(tip));
+    assert_eq!(missing(&ui, FAR), Vec::<&str>::new());
+    assert_eq!(
+        ui.hit(FAR).and_then(|id| ui.msg_for(id)),
+        Some(9),
+        "a press outside closes it"
+    );
+}
+
+/// A drawer that closes under a swipe keeps its own drag detector, registered in the page's
+/// walk before its scrim: the pointer on its panel or its scrim finds it.
+#[test]
+fn a_drawer_that_closes_under_a_swipe_keeps_its_drag() {
+    let drawer = crate::Drawer::<u8>::new(true)
+        .on_dismiss(4u8)
+        .drag_to_dismiss(true)
+        .panel(Container::new().width(200.0).height(100.0))
+        .body(page());
+    let ui = ui_of(&drawer);
+    for at in [Point::new(100.0, 400.0), Point::new(380.0, 400.0)] {
+        assert!(ui.pan_at(at).is_some(), "the drawer's drag at {at:?}");
+        assert!(
+            ui.scroll_hit(at).is_none(),
+            "and the page behind it is held"
+        );
+    }
+    assert_eq!(ui.page_holds(), 1);
 }
 
 /// A tooltip blocks nothing: the page under it, and everywhere else, still answers.

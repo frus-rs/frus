@@ -690,6 +690,17 @@ struct BehindCover {
     /// barrier round an anchored menu: in a menu bar, the pointer coming onto another word
     /// behind it switches menus, as menus that hold no modal barrier let it.
     hides_hover: bool,
+    /// Whether what is behind it takes nothing at all. Not the barrier round a popover or a
+    /// persistent rich tooltip: it takes the press that dismisses it, and the page behind it
+    /// still scrolls, hovers and drags, as before milestone 861.
+    blocks: bool,
+    /// Whether it holds the whole page still: the window under a modal or a menu. Counted by
+    /// [`Ui::page_holds`], which tells the shell a gesture under way has been covered.
+    holds_page: bool,
+    /// The widget that declared the overlay. Its own drag detector — a drawer's, a side
+    /// sheet's, which close under a swipe — is registered in the page's walk, before the cover,
+    /// and is not behind it.
+    host: Option<WidgetId>,
 }
 
 struct XformBase {
@@ -1382,8 +1393,18 @@ impl<Msg: Clone> Ui<Msg> {
             .iter()
             .zip(&self.cover_below)
             .rev()
-            .find(|(rect, _)| rect.contains(point))
+            .find(|(rect, below)| below.blocks && rect.contains(point))
             .map_or_else(BehindCover::default, |(_, below)| *below)
+    }
+
+    /// How many covers hold the whole page still: the windows under the open modals and menus
+    /// (milestone 861). A gesture the page took before one more of them opened — a finger held
+    /// on a list whose long press opens a dialog — is given up by the shell.
+    pub fn page_holds(&self) -> usize {
+        self.cover_below
+            .iter()
+            .filter(|below| below.holds_page)
+            .count()
     }
 
     /// Identity of the topmost clickable widget containing `point`.
@@ -2390,7 +2411,7 @@ impl<Msg: Clone> Ui<Msg> {
             .iter()
             .zip(&self.cover_below)
             .rev()
-            .find(|(rect, below)| below.hides_hover && rect.contains(point))
+            .find(|(rect, below)| below.blocks && below.hides_hover && rect.contains(point))
             .map_or(0, |(_, below)| below.hover_regions);
         let on_cover = on_top(&self.hover_regions, behind);
         for region in on_cover.iter().rev() {
@@ -2450,9 +2471,14 @@ impl<Msg: Clone> Ui<Msg> {
     /// The innermost detector that takes a drag under `point`, and its box (milestone 582):
     /// the one drawn last, as the hit-test chooses.
     pub fn pan_at(&self, point: Point) -> Option<(WidgetId, Rect)> {
-        on_top(&self.pans, self.behind(point).pans)
+        // The overlay's host keeps its own detector: a drawer still closes under a swipe.
+        let behind = self.behind(point);
+        self.pans
             .iter()
+            .enumerate()
             .rev()
+            .filter(|(i, (id, _, _))| *i >= behind.pans || behind.host == Some(*id))
+            .map(|(_, pan)| pan)
             .find(|(_, seen, _)| seen.contains(point))
             .map(|(id, seen, _)| (*id, *seen))
     }
@@ -3808,7 +3834,19 @@ type Overlay<'a, Msg> = (
     Option<crate::OverlayPresentation>,
     // The values in scope where it was declared (milestone 854).
     Option<std::rc::Rc<[crate::scoped::ScopedValue]>>,
+    // The widget that declared it, when one did (milestone 861).
+    Option<WidgetId>,
 );
+
+/// What an overlay's cover over the pages does to what is behind it (milestone 861): see
+/// [`BehindCover`].
+#[derive(Clone, Copy)]
+struct Cover {
+    blocks: bool,
+    hides_hover: bool,
+    holds_page: bool,
+    host: Option<WidgetId>,
+}
 
 struct Builder<'a, Msg> {
     scene: Scene,
@@ -4583,7 +4621,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
     /// What is registered **so far** is behind it (milestone 861) — the point queries leave it
     /// out wherever this cover is the topmost one — and what is registered from here on, the
     /// overlay's content, is on it.
-    fn push_cover(&mut self, rect: Rect, hides_hover: bool) {
+    fn push_cover(&mut self, rect: Rect, cover: Cover) {
         self.overlay_cover.push(rect);
         self.cover_below.push(BehindCover {
             hits: self.hits.len(),
@@ -4601,7 +4639,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             text_stops: self.text_stops.len(),
             sheets: self.sheets.len(),
             dismissables: self.dismissables.len(),
-            hides_hover,
+            hides_hover: cover.hides_hover,
+            blocks: cover.blocks,
+            holds_page: cover.holds_page,
+            host: cover.host,
         });
     }
 
@@ -7733,6 +7774,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     self.theme.clone(),
                     widget.overlay_presentation(),
                     self.runtime.states.scopes().capture(),
+                    Some(id),
                 ));
             }
         } else {
@@ -8359,6 +8401,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.theme.clone(),
             None,
             self.runtime.states.scopes().capture(),
+            None,
         ));
     }
 
@@ -8481,6 +8524,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.theme.clone(),
             None,
             self.runtime.states.scopes().capture(),
+            None,
         ));
     }
 
@@ -8501,6 +8545,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             theme,
             presentation,
             scope,
+            host,
         )) = self.overlays.pop()
         {
             // **What was in scope where it was declared**, for the whole of its layout and
@@ -8805,7 +8850,20 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             );
             let dismiss = dismiss.filter(|_| anchor_on_screen);
             if dismiss.is_some() || (modal && anchor_on_screen) {
-                self.push_cover(window, modal);
+                // What it holds still behind it (milestone 861): the whole page under a modal
+                // and under a menu (an overlay that traps the focus, as the reference's popup
+                // route takes the page's input); nothing under a popover or a persistent rich
+                // tooltip, whose barrier only takes the press that closes it.
+                let holds = modal || traps;
+                self.push_cover(
+                    window,
+                    Cover {
+                        blocks: holds,
+                        hides_hover: modal,
+                        holds_page: holds,
+                        host,
+                    },
+                );
                 if let Some(msg) = &dismiss {
                     self.dismisses.push(msg.clone());
                 }
@@ -8838,7 +8896,15 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
 
             // Where a press is the overlay's and not the pages' — a tooltip takes none.
             if placement != Placement::Tooltip && anchor_on_screen {
-                self.push_cover(Rect::new(pos.0, pos.1, size.width, size.height), true);
+                self.push_cover(
+                    Rect::new(pos.0, pos.1, size.width, size.height),
+                    Cover {
+                        blocks: true,
+                        hides_hover: true,
+                        holds_page: false,
+                        host,
+                    },
+                );
             }
             // And what it paints, a tooltip included (milestone 802).
             #[cfg(not(target_os = "android"))]

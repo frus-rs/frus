@@ -22,12 +22,15 @@ any release may break.
   `draggable_at`, `drag_source_at`, `drop_zone_at`, `reorderable_at`, `reorderables_at`,
   `scrollbar_at`, `scrollbar_near`, `dismissable_at`, `sheet_at`, `text_stop_at` and `hits_at`
   leave it out under the topmost cover: under a dialog, a drawer or a menu's barrier, nothing on
-  the page scrolls, zooms, drags, hovers or answers a long press, while what the overlay holds
-  (a list inside the dialog) still does. A modal with no dismissal message (a `Dialog` without
+  the page scrolls, zooms, drags or answers a long press (behind a menu the page still hovers, so
+  a menu bar switches menus), while what the overlay holds (a list inside the dialog) still
+  does, and a drawer or side sheet still closes under a swipe. A popover or a persistent rich
+  tooltip, which a press outside closes, takes that press and nothing else, as before. A gesture
+  the page took before a dialog or a menu opened over it is cancelled. A modal with no dismissal message (a `Dialog` without
   `on_dismiss`, `Scaffold::drawer_barrier_dismissible(false)`) now covers the window too and
   swallows a press on its scrim, which reached the page's buttons before. A finger dragged
-  across a scrim past the slop no longer closes the dialog on release. `Ui::is_overlay_barrier`
-  is new. Tooltips still block nothing.
+  across a scrim past the slop no longer closes the dialog on release, with a finger or a mouse.
+  `Ui::is_overlay_barrier` and `Ui::page_holds` are new. Tooltips still block nothing.
 - **`frus mcp` offers resources, prompts and progress; a cancelled reload abandons its rebuild**
   (J859, L-053, L-043). Resources: the running application's widget tree, log and screenshot
   (`frus://app/...`), the project (`frus://project`: package, platforms, the locked frus
