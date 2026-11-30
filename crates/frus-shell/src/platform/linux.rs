@@ -34,6 +34,8 @@ pub enum Display {
 }
 
 /// The application's window and display, once the window exists.
+// An Xlib window is a `c_ulong`: already `u64` on 64-bit targets, `u32` on 32-bit ones.
+#[allow(clippy::useless_conversion)]
 pub fn display() -> Option<Display> {
     use winit::raw_window_handle::{
         HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
