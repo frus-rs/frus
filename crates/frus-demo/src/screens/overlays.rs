@@ -72,7 +72,7 @@ impl StatefulWidget for OverlaysPage {
             rows: ResizablePanelsState::new([0.65, 0.35]),
             wrap: true,
             sort: 0,
-            log: vec!["Press Ctrl+K, right-click the canvas, rest on a name.".into()],
+            log: Vec::new(),
         }
     }
 }
@@ -105,6 +105,17 @@ impl State for OverlaysState {
 
     fn build(&self, cx: &StateContext<Self>) -> Box<dyn Widget> {
         let theme = cx.theme().clone();
+        // The words follow the device: a desktop has a keyboard and a mouse, a phone a finger
+        // (milestone 860). The palette's keys are this platform's (Cmd+K on a Mac).
+        let desktop = theme.platform.is_desktop();
+        let palette_keys = KeyStroke::new(ShortcutKey::Char('k'))
+            .primary()
+            .label_on(theme.platform);
+        let hint = if desktop {
+            format!("Press {palette_keys}, right-click the canvas, rest on a name.")
+        } else {
+            "Open the palette with its button, press and hold the canvas or a name.".to_string()
+        };
 
         // The sidebar: a name each, with its card.
         let sidebar = PEOPLE.iter().fold(
@@ -136,9 +147,13 @@ impl State for OverlaysState {
                 .color(theme.scheme.surface_container_low)
                 .padding(16.0)
                 .child(
-                    text("Canvas: right-click, or press and hold, for its menu")
-                        .size(15.0)
-                        .color(theme.muted),
+                    text(if desktop {
+                        "Canvas: right-click it for its menu"
+                    } else {
+                        "Canvas: press and hold it for its menu"
+                    })
+                    .size(15.0)
+                    .color(theme.muted),
                 ),
             &self.menu,
             cx.handler(|s, state: ContextMenuState| s.menu = state),
@@ -177,6 +192,7 @@ impl State for OverlaysState {
         let console = self
             .log
             .iter()
+            .chain((self.log.len() < 6).then_some(&hint))
             .fold(Flex::column().gap(4.0).padding(12.0), |list, line| {
                 list.child(text(line.clone()).size(13.0).color(theme.on_surface))
             });
@@ -220,7 +236,11 @@ impl State for OverlaysState {
                     .padding(12.0)
                     .child(
                         button(
-                            "Command palette (Ctrl+K)",
+                            if desktop {
+                                format!("Command palette ({palette_keys})")
+                            } else {
+                                "Command palette".to_string()
+                            },
                             cx.callback(|s| {
                                 s.people_mode = false;
                                 s.palette = CommandPaletteState::opened();

@@ -31,6 +31,21 @@ use crate::runtime::Runtime;
 use crate::theme::Theme;
 use crate::widget::Widget;
 
+/// The edges of the system's padding an overlay placed at `placement` has dealt with, for
+/// its content (milestone 860): every edge for one placed inside the window, the top for a
+/// bottom sheet, none for one against the window's edges (a drawer, a snack bar), which
+/// keeps clear of the bars itself.
+fn overlay_consumes(placement: Placement) -> Option<crate::Edges> {
+    match placement {
+        Placement::Left | Placement::Right | Placement::Notification => None,
+        Placement::Bottom => Some(crate::Edges {
+            top: true,
+            ..crate::Edges::NONE
+        }),
+        _ => Some(crate::Edges::ALL),
+    }
+}
+
 #[cfg(test)]
 mod overlay_cost_tests;
 #[cfg(test)]
@@ -484,7 +499,14 @@ struct Hit<Msg> {
     /// What a click sends told the modifiers held, when the target says
     /// ([`Widget::on_modified_click`], milestone 855).
     modified: Option<crate::rowkeys::ModifiedClick<Msg>>,
+    /// What a long press (in the long-press registry) or a secondary tap (in the targets)
+    /// at a point sends, kept from the widget (milestone 860): see
+    /// [`Widget::on_long_press_point`].
+    at: Option<PointMessage<Msg>>,
 }
+
+/// What a press at a point sends, kept by the frame (milestone 860).
+type PointMessage<Msg> = std::rc::Rc<dyn Fn(Point) -> Option<Msg>>;
 
 impl<Msg> Hit<Msg> {
     /// `true` when `point` (in screen coordinates) falls inside the target, taking any
@@ -1669,6 +1691,32 @@ impl<Msg: Clone> Ui<Msg> {
             .rev()
             .find(|hit| hit.contains(point))
             .map(|hit| hit.id)
+    }
+
+    /// **What a long press at `point` sends, told the point** (milestone 860): the topmost
+    /// target's [`Widget::on_long_press_point`] closure, kept by this frame, when it has one;
+    /// `None` otherwise (its [`long_press_at`](Self::long_press_at) message needs no point).
+    /// What the shell asks when the hold fires, since a widget built during layout is no
+    /// longer in the tree it holds.
+    pub fn long_press_with_point(&self, point: Point) -> Option<Msg> {
+        self.long_presses
+            .iter()
+            .rev()
+            .find(|hit| hit.contains(point))
+            .and_then(|hit| hit.at.as_ref())
+            .and_then(|at| at(point))
+    }
+
+    /// **What a secondary tap at `point` on target `id` sends, told the point** (milestone
+    /// 860): its [`Widget::on_secondary_tap_point`] closure, kept by this frame, when it has
+    /// one and answers.
+    pub fn secondary_tap_with_point(&self, id: WidgetId, point: Point) -> Option<Msg> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|hit| hit.id == id)
+            .and_then(|hit| hit.at.as_ref())
+            .and_then(|at| at(point))
     }
 
     /// **Long-press** message of the topmost target containing `point`.
@@ -4805,6 +4853,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 msg: None,
                 xform: None,
                 modified: None,
+                at: None,
             });
         }
         if barrier.paint {
@@ -5912,6 +5961,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: None,
                     xform: None,
                     modified: None,
+                    at: None,
                 });
             }
             // A target for a press: something that answers a tap, or a double or a secondary
@@ -5927,6 +5977,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: tap,
                     xform: None,
                     modified: widget.on_modified_click(),
+                    at: widget.on_secondary_tap_point(),
                 });
             }
             // A detector that takes a drag (milestone 582).
@@ -5955,6 +6006,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: Some(msg),
                     xform: None,
                     modified: None,
+                    at: widget.on_long_press_point(),
                 });
             }
             if let Some(action) = widget.edit_action() {
@@ -8414,6 +8466,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // painting; whatever was in force when the walk ended is put back after it,
             // so two overlays declared under two themes do not bleed into each other.
             let outer = std::mem::replace(&mut self.theme, theme);
+            // **The system's bars are dealt with where the overlay is placed** (milestone
+            // 860): a dialog, a menu or an anchored panel is placed inside the window, so its
+            // content is told nothing covers it, on any edge; a bottom sheet is told so for
+            // its top, and keeps its bottom to pad its end above the navigation bar; a drawer
+            // and a snack bar, against the window's edges, keep all of it. Without this a
+            // scroll area in a dialog padded its ends by the status and navigation bars. The
+            // window's own description places the overlay, below.
+            let full = crate::MediaQuery::of();
+            let _surface = overlay_consumes(placement)
+                .filter(|edges| edges.select(full.padding) != frus_core::Insets::ZERO)
+                .map(|edges| full.remove_padding(edges).install());
             // **Its components are built first**, under that theme and that scope. Content an
             // overlay holds outside its children (a dialog's panel, a drawer's, a sheet's) is
             // reached by no walk before this one, and the layout cache's fingerprint, taken
@@ -8561,7 +8624,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 ),
                 Placement::Notification => (
                     0.0,
-                    self.available.height - size.height - crate::MediaQuery::of().safe().bottom,
+                    self.available.height - size.height - full.safe().bottom,
                 ),
                 // Against the anchor, flipped and moved along inside the window (milestone 809).
                 Placement::Card(side, align) => crate::hovercard::place_card(
@@ -8572,11 +8635,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     align,
                     self.rtl(),
                 ),
-                // At the point, flipped where there is no room (milestone 809).
+                // At the point, flipped where there is no room (milestone 809), inside the
+                // window less what the system draws over it: the status bar, the navigation
+                // bar, a cutout, the keyboard (milestone 860).
                 Placement::Pointer => crate::contextmenu::place_at_point(
                     Point::new(anchor.x, anchor.y),
                     Size::new(size.width, size.height),
-                    window,
+                    crate::contextmenu::safe_window(window, full.safe()),
                     self.rtl(),
                 ),
             };
@@ -8594,7 +8659,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     | Placement::Card(..)
                     | Placement::Pointer
             );
+            // A point (a menu at the pointer) is on screen on the window's edge too: a menu
+            // opened in its corner was taken for one whose anchor had left, and was given
+            // neither its press outside nor Back nor Escape (milestone 860).
+            let point_on_screen = placement == Placement::Pointer
+                && (0.0..=self.available.width).contains(&anchor.x)
+                && (0.0..=self.available.height).contains(&anchor.y);
             let anchor_on_screen = !anchored
+                || point_on_screen
                 || (anchor.x < self.available.width
                     && anchor.x + anchor.width > 0.0
                     && anchor.y < self.available.height
@@ -8689,6 +8761,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     msg: Some(msg),
                     xform: None,
                     modified: None,
+                    at: None,
                 });
             }
 

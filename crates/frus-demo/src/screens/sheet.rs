@@ -160,14 +160,9 @@ fn places_panel(theme: &Theme) -> Container {
                         .child(text("Nearby places").size(20.0).color(theme.on_surface)),
                 )
                 // The sheet reaches the bottom of the window, under the system's navigation
-                // bar, and draws there — as the reference's does. What must stay clear of
-                // the bar is the content, so the list's end is padded by the bottom inset:
-                // seen on a phone, the last place sat under the buttons, out of reach.
-                .child(
-                    SingleChildScrollView::new()
-                        .flex(1.0)
-                        .padding_each(0.0, 0.0, MediaQuery::of().padding.bottom, 0.0)
-                        .child(list),
-                ),
+                // bar, and draws there. What must stay clear of the bar is the content: a
+                // scroll area pads its end by the bottom inset on its own (milestone 860), so
+                // the last place can be scrolled above the buttons.
+                .child(SingleChildScrollView::new().flex(1.0).child(list)),
         )
 }

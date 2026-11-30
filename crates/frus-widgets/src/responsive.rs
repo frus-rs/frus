@@ -778,12 +778,31 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.on_long_press())
     }
 
+    /// The point is forwarded with the press (milestone 860).
+    fn on_long_press_at(&self, at: frus_core::Point) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_long_press_at(at))
+    }
+
+    fn on_long_press_point(&self) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        self.inner.as_ref().and_then(|w| w.on_long_press_point())
+    }
+
+    fn on_secondary_tap_point(
+        &self,
+    ) -> Option<std::rc::Rc<dyn Fn(frus_core::Point) -> Option<Msg>>> {
+        self.inner.as_ref().and_then(|w| w.on_secondary_tap_point())
+    }
+
     fn on_double_tap(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_double_tap())
     }
 
     fn on_secondary_tap(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_secondary_tap())
+    }
+
+    fn on_secondary_tap_at(&self, at: frus_core::Point) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_secondary_tap_at(at))
     }
 
     fn pan_axis(&self) -> Option<crate::PanAxis> {

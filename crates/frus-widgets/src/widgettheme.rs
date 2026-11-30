@@ -1232,6 +1232,11 @@ pub struct MenuTheme {
     pub border: Option<frus_core::BorderSide>,
     /// **How much room a separator takes**, its line in the middle. Unset, the divider's own.
     pub divider_height: Option<f32>,
+    /// **Whether a row shows the keys of its shortcut** on its right (milestone 860). Unset,
+    /// the platform decides: shown on the desktops, whose menus all show them, and left out
+    /// on Android and iOS, whose own menus show none — a phone's reader has no keys to press.
+    /// An application that knows a keyboard is plugged in says `Some(true)`.
+    pub show_shortcuts: Option<bool>,
 }
 
 impl MenuTheme {
@@ -1249,6 +1254,7 @@ impl MenuTheme {
             item_height: self.item_height.or(other.item_height),
             border: self.border.or(other.border),
             divider_height: self.divider_height.or(other.divider_height),
+            show_shortcuts: self.show_shortcuts.or(other.show_shortcuts),
         }
     }
 
@@ -1272,6 +1278,7 @@ impl MenuTheme {
                 1.0,
             )),
             divider_height: Some(9.0),
+            show_shortcuts: None,
         }
     }
 }

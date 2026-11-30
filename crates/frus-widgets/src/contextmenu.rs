@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use frus_core::{Point, Rect, Scene, Size};
+use frus_core::{Insets, Point, Rect, Scene, Size};
 use frus_layout::Style;
 
 use crate::interaction::Status;
@@ -63,6 +63,19 @@ pub(crate) fn place_at_point(at: Point, size: Size, window: Rect, rtl: bool) -> 
         x.min(right - w).max(left.min(right - w).max(window.x)),
         y.min(bottom - h).max(top.min(bottom - h).max(window.y)),
     )
+}
+
+/// **The part of `window` a menu at the pointer may cover**: the window less the `safe`
+/// insets — the status bar, the navigation bar, a cutout, the keyboard — as a platform's own
+/// context menus keep clear of them (milestone 860). Insets that leave no room at all are
+/// ignored, so a menu is still shown on a window too small for them.
+pub(crate) fn safe_window(window: Rect, safe: Insets) -> Rect {
+    let width = window.width - safe.left - safe.right;
+    let height = window.height - safe.top - safe.bottom;
+    if width <= 0.0 || height <= 0.0 {
+        return window;
+    }
+    Rect::new(window.x + safe.left, window.y + safe.top, width, height)
 }
 
 /// **Whether a [`ContextMenu`] is open, where, and how deep**: the point it was opened at, in
@@ -218,6 +231,16 @@ impl<Msg: Clone + 'static> ContextMenu<Msg> {
         self.rebuilt()
     }
 
+    /// What opens the menu at a point, as a closure that outlives the menu.
+    #[allow(clippy::type_complexity)]
+    fn point_opener(&self) -> Option<Rc<dyn Fn(Point) -> Option<Msg>>> {
+        (self.enabled && !self.entries.is_empty()).then(|| {
+            let on_change = self.on_change.clone();
+            Rc::new(move |at: Point| Some(on_change(ContextMenuState::open_at(at))))
+                as Rc<dyn Fn(Point) -> Option<Msg>>
+        })
+    }
+
     /// The message that opens the menu at `at`.
     fn opening(&self, at: Point) -> Option<Msg> {
         (self.enabled && !self.entries.is_empty())
@@ -292,6 +315,17 @@ impl<Msg: Clone + 'static> Widget<Msg> for ContextMenu<Msg> {
 
     fn on_long_press_at(&self, at: Point) -> Option<Msg> {
         self.opening(at)
+    }
+
+    /// The same, kept by the frame: a menu built during layout (inside panels whose sizes
+    /// are worked out from the room, a list's row) is gone from the shell's tree by the time
+    /// the hold fires (milestone 860).
+    fn on_long_press_point(&self) -> Option<Rc<dyn Fn(Point) -> Option<Msg>>> {
+        self.point_opener()
+    }
+
+    fn on_secondary_tap_point(&self) -> Option<Rc<dyn Fn(Point) -> Option<Msg>>> {
+        self.point_opener()
     }
 
     fn overlay(&self) -> Option<(&dyn Widget<Msg>, Placement)> {
@@ -480,6 +514,86 @@ mod tests {
         let keys = text_at(&ui, "Ctrl+C").unwrap();
         assert!(copy.x < at.x, "towards the left: {copy:?}");
         assert!(keys.x < copy.x, "the keys on the left: {keys:?} {copy:?}");
+    }
+
+    /// **A phone's menu shows no keys** (milestone 860): Android's and iOS's own menus show
+    /// none, a desktop's all do; the theme, then the caller, can say otherwise.
+    #[test]
+    fn the_keys_are_shown_where_the_platform_shows_them() {
+        let at = Point::new(20.0, 20.0);
+        let on = |platform, theme_says: Option<bool>, caller_says: Option<bool>| {
+            let mut theme = Theme::default().with_platform(platform);
+            theme.widgets.context_menu.show_shortcuts = theme_says;
+            let mut menu = menu(&ContextMenuState::open_at(at));
+            if caller_says.is_some() {
+                menu = menu.menu_style(crate::MenuTheme {
+                    show_shortcuts: caller_says,
+                    ..Default::default()
+                });
+            }
+            text_at(&frame(&menu, &theme), "Ctrl+C").is_some()
+        };
+        use frus_core::TargetPlatform::*;
+        for desktop in [Windows, MacOs, Linux] {
+            assert!(on(desktop, None, None), "{desktop:?} shows the keys");
+        }
+        for phone in [Android, Ios] {
+            assert!(!on(phone, None, None), "{phone:?} shows none");
+            assert!(
+                on(phone, Some(true), None),
+                "{phone:?}: the theme asks for them"
+            );
+            assert!(
+                on(phone, Some(false), Some(true)),
+                "{phone:?}: the caller outranks the theme"
+            );
+        }
+        assert!(
+            !on(Windows, None, Some(false)),
+            "a desktop can leave them out"
+        );
+    }
+
+    /// **The menu keeps clear of the system's bars** (milestone 860): a press near the top
+    /// opens it below the status bar, near the bottom above the navigation bar.
+    #[test]
+    fn a_menu_at_the_pointer_keeps_clear_of_the_system_bars() {
+        let size = Size::new(100.0, 80.0);
+        let window = Rect::new(0.0, 0.0, 400.0, 800.0);
+        let safe = Insets::new(24.0, 0.0, 48.0, 0.0);
+        let room = safe_window(window, safe);
+        assert_eq!(room, Rect::new(0.0, 24.0, 400.0, 728.0));
+        let (_, y) = place_at_point(Point::new(50.0, 2.0), size, room, false);
+        assert!(y >= 24.0 + EDGE, "below the status bar: {y}");
+        let (_, y) = place_at_point(Point::new(50.0, 790.0), size, room, false);
+        assert!(
+            y + 80.0 <= 800.0 - 48.0 - EDGE,
+            "above the navigation bar: {y}"
+        );
+        // Insets that leave no room are not kept.
+        assert_eq!(
+            safe_window(window, Insets::new(500.0, 0.0, 500.0, 0.0)),
+            window
+        );
+
+        // Through a frame: the surface's insets are read where the menu is placed.
+        let ui = crate::MediaQuery::new(Size::new(400.0, 300.0))
+            .with_insets(crate::WindowInsets {
+                padding: Insets::new(40.0, 0.0, 0.0, 0.0),
+                ..crate::WindowInsets::ZERO
+            })
+            .scope(|| {
+                frame(
+                    &menu(&ContextMenuState::open_at(Point::new(0.0, 0.0))),
+                    &Theme::default(),
+                )
+            });
+        let copy = text_at(&ui, "Copy").expect("the menu is open in the corner");
+        assert!(copy.y > 40.0, "under the status bar: {copy:?}");
+        assert!(
+            ui.top_dismiss().is_some(),
+            "a menu opened in the corner is still closed by Back and Escape"
+        );
     }
 
     /// The menu answers to its own style, then the theme's context menu.
