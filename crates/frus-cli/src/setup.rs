@@ -768,10 +768,13 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     }
     tail.extend_from_slice(&bits.to_be_bytes());
     let whole = &data[..data.len() - data.len() % 64];
-    for block in whole.chunks_exact(64).chain(tail.chunks_exact(64)) {
+    let (blocks, _) = whole.as_chunks::<64>();
+    let (padded, _) = tail.as_chunks::<64>();
+    for block in blocks.iter().chain(padded) {
         let mut w = [0u32; 64];
-        for (i, word) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        let (words, _) = block.as_chunks::<4>();
+        for (i, word) in words.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
