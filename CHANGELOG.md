@@ -8,10 +8,17 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 862 so far, each documenting the objective, the alternatives
+> record — one per step, 865 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
+
+- **The front camera's preview stands upright on Android** (J865). It showed the face upside
+  down on nearly every phone (any front sensor mounted at 90° or 270°); the back camera was
+  right. A frame's orientation mirrors before it turns, and a mirror reverses a turn, so the
+  selfie view, the upright picture mirrored, is a mirror then the opposite turn. The preview
+  and the image stream now turn the front camera's frames by `-(sensor + display)`; the
+  JPEG's orientation is computed on its own, unmirrored, and is unchanged.
 
 - **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
   crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
