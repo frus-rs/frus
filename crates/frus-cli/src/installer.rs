@@ -357,7 +357,15 @@ fn macos(project: &Project, exe: &Path, dir: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let declared = project.permissions()?;
-    crate::bundle::make_app(&stage, &project.display_name(), exe, project, &declared)?;
+    let plugins = crate::plugins::apple(project, crate::plugins::Platform::Macos)?;
+    crate::bundle::make_app(
+        &stage,
+        &project.display_name(),
+        exe,
+        project,
+        &declared,
+        &plugins,
+    )?;
     // The usual shape of a disk image: the application, and a link to drag it onto.
     #[cfg(unix)]
     {

@@ -32,6 +32,9 @@ pub(crate) struct Project {
     pub android_targets: Vec<String>,
     /// The Android API the APK targets: `[package.metadata.android.sdk] target_sdk_version`.
     pub android_target_sdk: u32,
+    /// The oldest Android API the APK runs on: `[package.metadata.android.sdk]
+    /// min_sdk_version`, or cargo-apk's default, 23.
+    pub android_min_sdk: u32,
     /// The devices the project describes, each a table of `[[package.metadata.frus.devices]]`
     /// written as `key=value;…`, the way the shell reads one (milestone 727).
     pub devices: Vec<String>,
@@ -129,6 +132,7 @@ impl Project {
         let mut has_web_release = false;
         let mut android_targets = None;
         let mut android_target_sdk = None;
+        let mut android_min_sdk = None;
         let mut devices: Vec<Vec<String>> = Vec::new();
         let mut version = None;
         let mut permission_lines = Vec::new();
@@ -190,6 +194,9 @@ impl Project {
                 }
                 ("package.metadata.android.sdk", "target_sdk_version") => {
                     android_target_sdk = value.split('#').next().unwrap_or("").trim().parse().ok();
+                }
+                ("package.metadata.android.sdk", "min_sdk_version") => {
+                    android_min_sdk = value.split('#').next().unwrap_or("").trim().parse().ok();
                 }
                 (FRUS, "platforms") => platforms = Some(string_list(value)),
                 (FRUS, "deeplink") => deeplink = string_value(value),
@@ -254,6 +261,7 @@ impl Project {
                 .filter(|targets: &Vec<String>| !targets.is_empty())
                 .unwrap_or_else(|| vec!["aarch64-linux-android".to_string()]),
             android_target_sdk: android_target_sdk.unwrap_or(34),
+            android_min_sdk: android_min_sdk.unwrap_or(23),
             devices: devices.into_iter().map(|pairs| pairs.join(";")).collect(),
             version,
             permission_lines,
@@ -554,6 +562,7 @@ notifications = true
             ["aarch64-linux-android", "x86_64-linux-android"]
         );
         assert_eq!(project.android_target_sdk, 33);
+        assert_eq!(project.android_min_sdk, 24);
         assert_eq!(project.version.as_deref(), Some("0.1.0"));
         assert_eq!(project.bundle_identifier(), "com.acme.my-app");
     }

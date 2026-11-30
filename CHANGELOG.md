@@ -20,6 +20,41 @@ any release may break.
   and the image stream now turn the front camera's frames by `-(sensor + display)`; the
   JPEG's orientation is computed on its own, unmirrored, and is unchanged.
 
+- **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
+  crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
+  (`manifest`, `application`; `${applicationId}` replaced), Java and Kotlin source folders, and
+  prebuilt dex, jars or aars; `.apple`, `.ios` and `.macos` declare `Info.plist` keys,
+  entitlements, Swift and Objective-C sources and frameworks; `.web` scripts and `.windows`,
+  `.linux` files. `frus build` and `frus run` walk the application's dependency graph for the
+  target (`cargo metadata --filter-platform`, normal dependencies only), merge every plugin's
+  manifest entries and permissions into the APK and its code into dex files of the package
+  (compiled with the JDK frus already uses; the Kotlin compiler fetched the first time it is
+  needed, its standard library shrunk by R8), and its keys and entitlements into the macOS
+  bundle. Two plugins declaring one thing differently stop the build with both named; the
+  application's own declaration wins, and an application can use the same table for its own
+  native code; `handler` names, on each platform, the native entry point that will answer the
+  plugin's typed calls (J863). `frus plugins [<platform>]` lists what each plugin adds, including what the iOS
+  bundle will take in. `frus::platform::android::app_class` finds a class of the package from
+  any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
+  checked; building them in is J863.
+- **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
+  scrolled the page behind it, and so did a finger dragged across the scrim: every point query
+  the shell routes the pointer through, other than the press target, searched its own registry
+  and knew nothing of overlays. Each cover an overlay lays over the pages now remembers what was
+  registered behind it, and `Ui::scroll_hit`, `scroll_chain`, `interactive_at`, `pan_at`,
+  `pointer_listeners_at`, `hover_regions_at`, `long_press_at`, `long_press_target_at`,
+  `draggable_at`, `drag_source_at`, `drop_zone_at`, `reorderable_at`, `reorderables_at`,
+  `scrollbar_at`, `scrollbar_near`, `dismissable_at`, `sheet_at`, `text_stop_at` and `hits_at`
+  leave it out under the topmost cover: under a dialog, a drawer or a menu's barrier, nothing on
+  the page scrolls, zooms, drags or answers a long press (behind a menu the page still hovers, so
+  a menu bar switches menus), while what the overlay holds (a list inside the dialog) still
+  does, and a drawer or side sheet still closes under a swipe. A popover or a persistent rich
+  tooltip, which a press outside closes, takes that press and nothing else, as before. A gesture
+  the page took before a dialog or a menu opened over it is cancelled. A modal with no dismissal message (a `Dialog` without
+  `on_dismiss`, `Scaffold::drawer_barrier_dismissible(false)`) now covers the window too and
+  swallows a press on its scrim, which reached the page's buttons before. A finger dragged
+  across a scrim past the slop no longer closes the dialog on release, with a finger or a mouse.
+  `Ui::is_overlay_barrier` and `Ui::page_holds` are new. Tooltips still block nothing.
 - **The end of a page clears the navigation bar, a menu opens at the finger, and Back closes
   only the top overlay** (J860). A `SingleChildScrollView` or a `ListView` (so a `GridView`)
   given no padding now pads its ends, inside the viewport, by what the system's bars cover

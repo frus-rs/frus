@@ -128,6 +128,50 @@ pub fn with_env<R>(
     })
 }
 
+/// A class of the application's package, by its Java name (`com.acme.ping.Ping`): the code
+/// a plugin declares in `[package.metadata.frus.plugin.android]`, which `frus build` compiles
+/// into the package (milestone 862).
+///
+/// `env.find_class` cannot find it from a thread Rust started, the interface's included: JNI
+/// looks there with the system's class loader, which knows only Android's own classes. This
+/// asks the activity's class loader, which knows the package's.
+///
+/// ```no_run
+/// use frus_shell::platform::android::{app_class, jni::objects::JValue, with_env};
+///
+/// let answer = with_env(|env, activity| {
+///     let class = app_class(env, activity, "com.acme.ping.Ping")?;
+///     let text = env
+///         .call_static_method(
+///             &class,
+///             "hello",
+///             "(Landroid/content/Context;)Ljava/lang/String;",
+///             &[JValue::Object(activity)],
+///         )?
+///         .l()?;
+///     Ok(env.get_string(&text.into())?.to_str().unwrap_or_default().to_owned())
+/// });
+/// ```
+pub fn app_class<'l>(
+    env: &mut JNIEnv<'l>,
+    activity: &JObject,
+    name: &str,
+) -> Result<JClass<'l>, PlatformError> {
+    let loader = env
+        .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+        .l()?;
+    let name = env.new_string(name.replace('/', "."))?;
+    let class = env
+        .call_method(
+            &loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    Ok(JClass::from(class))
+}
+
 /// Clears a pending Java exception and gives its text.
 fn take_exception(env: &mut JNIEnv) -> Option<String> {
     if !env.exception_check().unwrap_or(false) {

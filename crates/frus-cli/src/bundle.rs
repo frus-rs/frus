@@ -12,13 +12,35 @@
 use std::path::{Path, PathBuf};
 
 use crate::permissions::{usage_strings, xml_escape, Declared};
+use crate::plugins::{apple, Platform};
 use crate::project::Project;
 
 /// The oldest macOS the bundle says it runs on: what the GPU layer needs.
 const MINIMUM_MACOS: &str = "10.15";
 
-/// The bundle's `Info.plist`, for a program called `executable`.
-pub(crate) fn info_plist(project: &Project, executable: &str, declared: &[Declared]) -> String {
+/// The oldest iOS the bundle says it runs on.
+const MINIMUM_IOS: &str = "13.0";
+
+/// The macOS bundle's `Info.plist`, for a program called `executable`, with what the plugins
+/// declare for macOS (milestone 862).
+pub(crate) fn info_plist(
+    project: &Project,
+    executable: &str,
+    declared: &[Declared],
+    plugins: &apple::Merged,
+) -> String {
+    info_plist_for(Platform::Macos, project, executable, declared, plugins)
+}
+
+/// The `Info.plist` of the bundle for `platform`, macOS or iOS. frus does not build for iOS
+/// yet (#19): `frus plugins ios` shows what its bundle will hold.
+pub(crate) fn info_plist_for(
+    platform: Platform,
+    project: &Project,
+    executable: &str,
+    declared: &[Declared],
+    plugins: &apple::Merged,
+) -> String {
     // The version people see and the build's number, `--build-name` and `--build-number`
     // when given (milestone 790); the name, a flavor's when it has one.
     let version = project.version_name();
@@ -43,10 +65,24 @@ pub(crate) fn info_plist(project: &Project, executable: &str, declared: &[Declar
         ("CFBundlePackageType", Entry::Text("APPL")),
         ("CFBundleShortVersionString", Entry::Text(&version)),
         ("CFBundleVersion", Entry::Text(&build)),
-        ("LSMinimumSystemVersion", Entry::Text(MINIMUM_MACOS)),
-        ("NSPrincipalClass", Entry::Text("NSApplication")),
-        ("NSHighResolutionCapable", Entry::True),
     ];
+    if platform == Platform::Ios {
+        entries.extend([
+            ("MinimumOSVersion", Entry::Text(MINIMUM_IOS)),
+            ("LSRequiresIPhoneOS", Entry::True),
+            ("UILaunchScreen", Entry::Raw("<dict/>")),
+            (
+                "UIDeviceFamily",
+                Entry::Raw("<array><integer>1</integer><integer>2</integer></array>"),
+            ),
+        ]);
+    } else {
+        entries.extend([
+            ("LSMinimumSystemVersion", Entry::Text(MINIMUM_MACOS)),
+            ("NSPrincipalClass", Entry::Text("NSApplication")),
+            ("NSHighResolutionCapable", Entry::True),
+        ]);
+    }
     // The application's own link scheme (milestone 791): macOS opens `myapp://…` with it.
     let scheme = project
         .deeplink
@@ -73,6 +109,17 @@ pub(crate) fn info_plist(project: &Project, executable: &str, declared: &[Declar
             entries.push(("NSLocationUsageDescription", Entry::Text(reason)));
         }
     }
+    // What the plugins declare, after frus's own keys: the application's usage strings win.
+    let from_plugins: Vec<(&str, String)> = plugins
+        .info_plist
+        .iter()
+        .map(|key| (key.name.as_str(), apple::plist_value(&key.value)))
+        .collect();
+    for (key, xml) in &from_plugins {
+        if !entries.iter().any(|(k, _)| k == key) {
+            entries.push((key, Entry::Raw(xml)));
+        }
+    }
     let mut plist = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -96,7 +143,7 @@ pub(crate) fn info_plist(project: &Project, executable: &str, declared: &[Declar
 enum Entry<'a> {
     Text(&'a str),
     True,
-    /// A value written as XML already: an array.
+    /// A value written as XML already: an array, a plugin's value.
     Raw(&'a str),
 }
 
@@ -108,6 +155,7 @@ pub(crate) fn make_app(
     program: &Path,
     project: &Project,
     declared: &[Declared],
+    plugins: &apple::Merged,
 ) -> Result<PathBuf, String> {
     let app = dir.join(format!("{name}.app"));
     if app.exists() {
@@ -127,26 +175,51 @@ pub(crate) fn make_app(
         .map_err(|e| format!("could not copy the program into {}: {e}", app.display()))?;
     std::fs::write(
         contents.join("Info.plist"),
-        info_plist(project, &executable, declared),
+        info_plist(project, &executable, declared, plugins),
     )
     .map_err(|e| format!("could not write the Info.plist of {}: {e}", app.display()))?;
     std::fs::write(contents.join("PkgInfo"), "APPL????")
         .map_err(|e| format!("could not write the PkgInfo of {}: {e}", app.display()))?;
-    seal(&app);
+    // The plugins' entitlements (milestone 862), beside the bundle, for the signature. The
+    // signature is for this machine alone (ad hoc), which macOS refuses to start a program
+    // with when it claims an entitlement only a provisioning profile grants: those are left
+    // out, and said.
+    let (plugins, left_out) = plugins.for_ad_hoc_signing();
+    if !left_out.is_empty() {
+        crate::report::warn(&format!(
+            "left out of {name}.app's signature: {}. They need a provisioning profile, and \
+             macOS will not start a program signed for this machine that claims them; sign \
+             with your team's identity and profile to keep them",
+            left_out.join(", ")
+        ));
+    }
+    let entitlements = match plugins.entitlements_plist() {
+        Some(plist) => {
+            let file = dir.join(format!("{name}.entitlements"));
+            std::fs::write(&file, plist)
+                .map_err(|e| format!("could not write {}: {e}", file.display()))?;
+            Some(file)
+        }
+        None => None,
+    };
+    seal(&app, entitlements.as_deref());
     Ok(inside)
 }
 
 /// Signs the bundle for this machine (an ad-hoc signature), so that the system takes the
-/// `Info.plist` as the program's own. Only on a Mac, and a failure is said, not fatal: an
-/// unsigned bundle still runs where it was built.
-fn seal(app: &Path) {
+/// `Info.plist` as the program's own, with the plugins' entitlements when they declare any.
+/// Only on a Mac, and a failure is said, not fatal: an unsigned bundle still runs where it was
+/// built.
+fn seal(app: &Path, entitlements: Option<&Path>) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let signed = std::process::Command::new("codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(app)
-        .output();
+    let mut codesign = std::process::Command::new("codesign");
+    codesign.args(["--force", "--sign", "-"]);
+    if let Some(entitlements) = entitlements {
+        codesign.arg("--entitlements").arg(entitlements);
+    }
+    let signed = codesign.arg(app).output();
     match signed {
         Ok(output) if output.status.success() => {}
         Ok(output) => crate::report::warn(&format!(
@@ -201,7 +274,7 @@ app_name = \"Tides Dev\"
         }
         .apply(crate::cargo::Mode::Release, &mut project, Path::new("."))
         .unwrap();
-        let plist = info_plist(&project, "tides", &[]);
+        let plist = info_plist(&project, "tides", &[], &apple::Merged::default());
         for entry in [
             "	<key>CFBundleName</key>
 	<string>Tides Dev</string>
@@ -239,7 +312,12 @@ app_name = \"Tides Dev\"
     #[test]
     fn the_info_plist_says_why() {
         let project = project();
-        let plist = info_plist(&project, "tides", &project.permissions().unwrap());
+        let plist = info_plist(
+            &project,
+            "tides",
+            &project.permissions().unwrap(),
+            &apple::Merged::default(),
+        );
         assert!(plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"));
         for entry in [
             "\t<key>CFBundleExecutable</key>\n\t<string>tides</string>\n",
@@ -270,7 +348,12 @@ app_name = \"Tides Dev\"
         assert!(!plist.contains("& "), "{plist}");
 
         // Nothing declared: no usage string, and the bundle is still whole.
-        let none = info_plist(&project, "tides", &parse(&[]).unwrap());
+        let none = info_plist(
+            &project,
+            "tides",
+            &parse(&[]).unwrap(),
+            &apple::Merged::default(),
+        );
         assert!(!none.contains("UsageDescription"));
         assert!(none.contains("CFBundleExecutable"));
         assert!(!none.contains("CFBundleURLTypes"));
@@ -278,7 +361,7 @@ app_name = \"Tides Dev\"
         // The application's own links (milestone 791): macOS hands it `tides://…`.
         let mut linked = project.clone();
         linked.deeplink = Some("tides".into());
-        let plist = info_plist(&linked, "tides", &[]);
+        let plist = info_plist(&linked, "tides", &[], &apple::Merged::default());
         assert!(
             plist.contains(
                 "<key>CFBundleURLSchemes</key>
@@ -297,7 +380,10 @@ app_name = \"Tides Dev\"
         );
         // A host's https links are not a scheme of the application's.
         linked.deeplink = Some("https://tides.example".into());
-        assert!(!info_plist(&linked, "tides", &[]).contains("CFBundleURLTypes"));
+        assert!(
+            !info_plist(&linked, "tides", &[], &apple::Merged::default())
+                .contains("CFBundleURLTypes")
+        );
     }
 
     /// **The bundle is laid out as macOS reads it**, made again over an old one, on any system.
@@ -309,7 +395,15 @@ app_name = \"Tides Dev\"
         let program = dir.join("tides");
         std::fs::write(&program, b"program").unwrap();
         let declared = project.permissions().unwrap();
-        let inside = make_app(&dir, "Tides", &program, &project, &declared).unwrap();
+        let inside = make_app(
+            &dir,
+            "Tides",
+            &program,
+            &project,
+            &declared,
+            &apple::Merged::default(),
+        )
+        .unwrap();
         assert_eq!(
             inside,
             dir.join("Tides.app")
@@ -329,7 +423,15 @@ app_name = \"Tides Dev\"
 
         // Made again: what the old one held is gone.
         std::fs::write(contents.join("stale"), b"x").unwrap();
-        make_app(&dir, "Tides", &program, &project, &[]).unwrap();
+        make_app(
+            &dir,
+            "Tides",
+            &program,
+            &project,
+            &[],
+            &apple::Merged::default(),
+        )
+        .unwrap();
         assert!(!contents.join("stale").exists());
         let plist = std::fs::read_to_string(contents.join("Info.plist")).unwrap();
         assert!(!plist.contains("UsageDescription"));
