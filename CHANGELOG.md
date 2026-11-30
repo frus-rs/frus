@@ -19,7 +19,11 @@ any release may break.
   A centred overlay is now held inside what the window shows (the window less the system's
   bars, a cutout and the keyboard; a panel that is the whole window is exempt) and centred
   there, and content wider than that room less its margin is laid out again forced to it: an
-  explicit width, or a `min_width`, the window has no room for is clamped. The palette keeps
+  explicit width, or a `min_width`, the window has no room for is clamped. The forced relayout
+  applies to every placement: a drawer, a menu or a hover card wider than the window is now as
+  wide as the window. A panel counts as the window only when it is its size to within half a
+  pixel. A centred panel's content is also told the keyboard covers none of it, so a `Scaffold`
+  or a `SafeArea` inside a dialog no longer makes room for the keyboard twice. The palette keeps
   24 from the edges (`COMMAND_PALETTE_INSET_PADDING`, `CommandPaletteTheme::inset_padding`,
   `CommandPalette::inset_padding`). The `DatePickerDialog` is held 16 off the sides, not 40, so
   its 360-wide calendar fits a phone (`DATE_PICKER_INSET_PADDING`,

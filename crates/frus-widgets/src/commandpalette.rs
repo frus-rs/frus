@@ -1651,6 +1651,23 @@ mod fits_window_tests {
         assert_eq!((rect.x, rect.width), (8.0, 384.0), "{rect:?}");
     }
 
+    /// **A palette bigger than a small window is not full-screen** (milestone 866): in a
+    /// split-screen window 360 × 380, laid out free it is far larger than the window, and it
+    /// is still held under the status bar and inside its margin.
+    #[test]
+    fn a_palette_in_a_small_window_stays_under_the_status_bar() {
+        let window = Size::new(360.0, 380.0);
+        let ui = crate::MediaQuery::new(window)
+            .with_insets(crate::WindowInsets {
+                padding: Insets::new(24.0, 0.0, 0.0, 0.0),
+                ..crate::WindowInsets::ZERO
+            })
+            .scope(|| build_ui(&palette(), window, &Runtime::default(), &Theme::default()));
+        let rect = surface(&ui);
+        assert_eq!((rect.x, rect.width), (24.0, 312.0), "{rect:?}");
+        assert!(rect.y >= 24.0, "under the status bar: {rect:?}");
+    }
+
     /// A cutout on the side, the status bar and the keyboard are not room.
     #[test]
     fn it_stays_inside_the_safe_area_and_above_the_keyboard() {

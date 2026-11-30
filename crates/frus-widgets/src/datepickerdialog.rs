@@ -1509,10 +1509,18 @@ mod tests {
     }
 
     fn picker_rect(picker: DatePickerDialog<DatePickerEvent>, theme: &Theme) -> Rect {
+        picker_rect_in(picker, theme, 423.0)
+    }
+
+    fn picker_rect_in(
+        picker: DatePickerDialog<DatePickerEvent>,
+        theme: &Theme,
+        width: f32,
+    ) -> Rect {
         let dialog = picker.body(crate::Container::new());
         let ui = crate::build_ui(
             &dialog,
-            frus_core::Size::new(423.0, 900.0),
+            frus_core::Size::new(width, 900.0),
             &crate::Runtime::default(),
             theme,
         );
@@ -1537,6 +1545,10 @@ mod tests {
                 && rect.x + rect.width <= 423.0 - DATE_PICKER_INSET_PADDING.right,
             "{rect:?}"
         );
+        // On a window 400 wide the inset decides: held 40 off the sides the room would be
+        // 320 and the picker clamped to it; held 16 off, 368 is room enough for all 360.
+        let rect = picker_rect_in(picker(), &Theme::default(), 400.0);
+        assert_eq!((rect.x, rect.width), (20.0, DATE_PICKER_WIDTH), "{rect:?}");
         // A theme's inset that leaves no room squeezes it to the room there is.
         let mut theme = Theme::default();
         theme.widgets.date_picker_dialog.inset_padding = Some(Insets::symmetric(60.0, 24.0));

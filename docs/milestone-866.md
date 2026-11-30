@@ -52,6 +52,23 @@ inset, 16 across and 24 down, precisely so its 360-wide calendar fits a phone.
    `min_width` above the forced width comes down to it.
 3. **Centred in the bounds**, and a panel taller than them starts at their top rather than
    above it.
+4. **The keyboard is not counted twice.** A centred panel is placed above the keyboard, so its
+   content is told the keyboard covers none of it: the overlay's description has its
+   `view_insets` removed as well as its padding (J860 removed only the padding, and installed
+   nothing when the padding was zero). A `Scaffold` or a `SafeArea` built inside a dialog
+   shrank for the keyboard a second time. The reference does the same inside a dialog.
+
+**What counts as the window.** A panel is the window only when it is the window's size to
+within half a pixel on both axes, laid out (for placing it) or as its root asks (for the
+keyboard, decided before it is built): a full-screen `SearchView`, an open `OpenContainer`. A
+panel merely *bigger* than the window — a 560-wide palette in a split-screen window 360 × 380
+— is not, and is held inside what the window shows. A `FullScreenDialog` builds its panel on
+the page, with the page's insets, and is unaffected.
+
+**Every placement is clamped, not only `Center`.** The forced relayout applies to whatever
+overlay is wider than the window less its margin: a drawer, an anchored menu or a hover card
+wider than the window is now as wide as the window, where before its own width won and it ran
+off the edge. That is what the reference's constraints do too.
 
 **What happens when the application asks for more than fits: it is clamped.** The width the
 application gives is honoured exactly where the window has room for it, and becomes the room
@@ -91,6 +108,12 @@ and the calendar inside it is not yet made to shrink (left for a later step).
 
 ## Tests
 
+- `commandpalette::fits_window_tests::a_palette_in_a_small_window_stays_under_the_status_bar`:
+  in a window 360 × 380 with a 24 status bar the palette is at x = 24, 312 wide, below the bar.
+- `dialog::a_scaffold_in_a_dialog_does_not_make_room_for_the_keyboard_again`: a 200-tall
+  scaffold built inside a dialog keeps its 200-tall body with a 400 keyboard up, and the dialog
+  sits between the status bar and the keyboard.
+
 - `commandpalette::fits_window_tests`: on a 400-wide window the palette is at x = 24 and
   352 wide; on a 1000-wide window it keeps 560, centred; `width(900)` on 600 is clamped to
   552, `width(300)` is kept and centred; the margin is the palette's, then the theme's; with
@@ -99,7 +122,8 @@ and the calendar inside it is not yet made to shrink (left for a later step).
 - `dialog::a_dialog_wider_than_the_window_is_clamped_inside_its_inset`: a `min_width(600)`
   alert on 400 is at 40, 320 wide; on 1000 it is 600.
 - `datepickerdialog::the_picker_fits_a_phone_and_its_inset_is_themeable`: on 423 the picker
-  is 360 wide inside its 16; a theme inset of 60 squeezes it to 303; the picker's own inset
+  is 360 wide inside its 16, and on 400 it is at x = 20, 360 wide (held 40 off, it would be
+  clamped to 320); a theme inset of 60 squeezes it to 303; the picker's own inset
   beats the theme's.
 
 ## Goldens

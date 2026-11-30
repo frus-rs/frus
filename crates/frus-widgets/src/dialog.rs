@@ -1347,4 +1347,55 @@ mod tests {
         let rect = panel_rect(&wide, Size::new(1000.0, 800.0));
         assert_eq!((rect.x, rect.width), (200.0, 600.0), "{rect:?}");
     }
+
+    /// **The keyboard is not counted twice** (milestone 866): a dialog is placed above the
+    /// keyboard, so a scaffold built inside it is told the keyboard covers none of it, and does
+    /// not shrink its body a second time.
+    #[test]
+    fn a_scaffold_in_a_dialog_does_not_make_room_for_the_keyboard_again() {
+        let mark = frus_core::Color::rgb(0.9, 0.2, 0.6);
+        let dialog = Dialog::<Msg>::new(true)
+            .child(crate::themebuilder::ThemeBuilder::boxed(move |_| {
+                Box::new(
+                    crate::Scaffold::<Msg>::new()
+                        .size(240.0, 200.0)
+                        .body(Container::new().color(mark)),
+                ) as Box<dyn Widget<Msg>>
+            }))
+            .body(Container::new());
+        let media =
+            crate::MediaQuery::new(Size::new(400.0, 900.0)).with_insets(frus_core::WindowInsets {
+                padding: Insets::new(24.0, 0.0, 0.0, 0.0),
+                view_insets: Insets::new(0.0, 0.0, 400.0, 0.0),
+                ..frus_core::WindowInsets::ZERO
+            });
+        let ui = media.scope(|| {
+            build_ui(
+                &dialog,
+                Size::new(400.0, 900.0),
+                &Runtime::default(),
+                &Theme::default(),
+            )
+        });
+        let body = ui
+            .scene()
+            .primitives()
+            .iter()
+            .find_map(|p| match p {
+                frus_core::Primitive::Rect { rect, color, .. } if *color == mark => Some(*rect),
+                _ => None,
+            })
+            .expect("the scaffold's body is drawn");
+        assert_eq!(body.height, 200.0, "{body:?}");
+        let panel = ui
+            .semantics()
+            .iter()
+            .find(|(_, _, s)| s.role == frus_core::Role::Dialog)
+            .map(|(_, rect, _)| *rect)
+            .expect("open");
+        assert!(
+            panel.y >= 24.0 && panel.y + panel.height <= 500.0,
+            "the dialog is above the keyboard: {panel:?}"
+        );
+    }
 }
