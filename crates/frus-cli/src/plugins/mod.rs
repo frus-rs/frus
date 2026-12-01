@@ -39,6 +39,7 @@
 
 pub(crate) mod android;
 pub(crate) mod apple;
+pub(crate) mod declare;
 pub(crate) mod desktop;
 pub(crate) mod swift;
 pub(crate) mod web;
@@ -364,7 +365,22 @@ pub(crate) fn load(project: &Project, target: &str) -> Result<Vec<Plugin>, Strin
     let text = String::from_utf8_lossy(&output.stdout);
     let metadata = crate::json::parse(&text)
         .map_err(|e| format!("cargo metadata wrote what is not JSON: {e}"))?;
-    walk(&metadata, &project.root.join("Cargo.toml"), Some(&built))
+    let plugins = walk(&metadata, &project.root.join("Cargo.toml"), Some(&built))?;
+    warn_declarations(&plugins);
+    Ok(plugins)
+}
+
+/// Says, once per build, which plugins' native sides do not follow their `#[frus::plugin]`
+/// declaration (milestone 864): stubs that are not what it gives, a web script missing a name.
+fn warn_declarations(plugins: &[Plugin]) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    for warning in declare::warnings(plugins) {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if !said.contains(&warning) {
+            crate::report::warn(&format!("warning: {warning}"));
+            said.push(warning);
+        }
+    }
 }
 
 /// The plugins of `project` built for each of `targets` (an APK's processors), each once.

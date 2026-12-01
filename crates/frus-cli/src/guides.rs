@@ -35,6 +35,7 @@ pub(crate) const GUIDES: &[(&str, &str)] = &[
     ("navigation", include_str!("../guides/navigation.md")),
     ("network", include_str!("../guides/network.md")),
     ("platform", include_str!("../guides/platform.md")),
+    ("plugins", include_str!("../guides/plugins.md")),
     ("purchases", include_str!("../guides/purchases.md")),
     ("rendering", include_str!("../guides/rendering.md")),
     ("running", include_str!("../guides/running.md")),

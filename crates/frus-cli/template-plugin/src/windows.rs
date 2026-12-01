@@ -2,7 +2,7 @@
 
 use frus::plugin::{Handler, PluginError};
 
-use crate::{Battery, BatteryState, NO_BATTERY};
+use crate::{Battery, BatteryState, {{ClassName}}Api, NO_BATTERY};
 
 /// `SYSTEM_POWER_STATUS`.
 #[repr(C)]
@@ -22,10 +22,11 @@ extern "system" {
     fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
 }
 
-/// What answers the plugin on Windows: given to `Plugin::with_handler` in `src/lib.rs`, and
-/// named by `[package.metadata.frus.plugin.windows] handler`.
+/// What answers the plugin on Windows: the declaration's trait, implemented by
+/// `crate::desktop::Desktop`, given to `PLUGIN` by `#[frus::plugin(windows = windows::handler)]` in
+/// `src/lib.rs`, and named by `[package.metadata.frus.plugin.windows] handler`.
 pub fn handler() -> Box<dyn Handler> {
-    Box::new(crate::desktop::Desktop::new(read))
+    Box::new(crate::desktop::Desktop::new(read).into_handler())
 }
 
 /// The battery, now.

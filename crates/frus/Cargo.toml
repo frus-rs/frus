@@ -125,6 +125,8 @@ frus-shell = { path = "../frus-shell", version = "0.6", default-features = false
 frus-widgets = { path = "../frus-widgets", version = "0.6", default-features = false }
 # Directly, for `frus::fonts`: registering the application's own faces.
 frus-text = { path = "../frus-text", version = "0.6", default-features = false }
+# `#[frus::plugin]`: a plugin's calls and events declared once (milestone 864).
+frus-macros = { path = "../frus-macros", version = "0.6" }
 # `l10n` only: Fluent files, and `messages!`.
 frus-l10n = { path = "../frus-l10n", version = "0.6", optional = true }
 

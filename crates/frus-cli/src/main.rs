@@ -83,6 +83,7 @@ Usage:
   frus size <target|file>             what the shipped binary is made of, crate by crate
   frus fonts [--locale <tag>]         what a release build keeps of the fonts, and what they weigh
   frus plugins [<platform>]           the plugins in the application's graph, and what they add
+  frus plugins stubs [--check]        a plugin's Java, Swift and TypeScript base, from its declaration
   frus daemon                         JSON lines for an editor: devices, as they come and go
   frus mcp                            an MCP server: AI agents run, inspect and drive the application
   frus help [<command>]               print this, or a command's options
@@ -265,6 +266,7 @@ frus plugins — the plugins in the application's dependency graph, and what the
 
 Usage:
   frus plugins [android|ios|macos|web|windows|linux]
+  frus plugins stubs [--check]
 
 A plugin is a crate that declares, in its Cargo.toml, what the platform's package needs
 beside its Rust: [package.metadata.frus.plugin.android] (permissions, manifest entries,
@@ -278,6 +280,13 @@ declares something for it, then what the build merges: the manifest entries (wit
 handler's meta-data), the Info.plist keys and the entitlements, the page's scripts, or the
 files placed beside the program. Two plugins that declare one thing differently are
 reported here as they would stop the build.
+
+`frus plugins stubs`, in a plugin's folder, reads its `#[frus::plugin]` trait (the calls
+and events it declares once, with their types) and writes each native side's typed base
+from it: a Java class the Android handler extends, a Swift protocol and dispatch for the
+Apple handler, a TypeScript declaration of the web handler. A method the declaration has
+and a side lacks is then a compile error. `--check` writes nothing and fails when a stub
+is out of date; `frus build` and `frus run` warn about it.
 ";
 
 const FONTS_USAGE: &str = "\
@@ -407,6 +416,10 @@ enum Command {
     FontsHelp,
     /// `frus plugins` (milestone 862).
     Plugins(plugins::Platform),
+    /// `frus plugins stubs [--check]` (milestone 864).
+    PluginStubs {
+        check: bool,
+    },
     PluginsHelp,
 }
 
@@ -483,6 +496,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::Plugins(platform)) => outcome(plugins::report(platform)),
+        Ok(Command::PluginStubs { check }) => outcome(plugins::declare::command(check)),
         Ok(Command::PluginsHelp) => {
             print!("{PLUGINS_USAGE}");
             ExitCode::SUCCESS
@@ -609,6 +623,12 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
         Some("plugins") => match args.next().as_ref().and_then(|a| a.to_str()) {
             None => Ok(Command::Plugins(plugins::Platform::Android)),
             Some("-h" | "--help") => Ok(Command::PluginsHelp),
+            Some("stubs") => match args.next().as_ref().and_then(|a| a.to_str()) {
+                None => Ok(Command::PluginStubs { check: false }),
+                Some("--check") => Ok(Command::PluginStubs { check: true }),
+                Some("-h" | "--help") => Ok(Command::PluginsHelp),
+                Some(other) => Err(format!("frus plugins stubs takes `--check`, not `{other}`")),
+            },
             Some(word) => plugins::Platform::parse(word)
                 .map(Command::Plugins)
                 .ok_or_else(|| {
@@ -1445,6 +1465,15 @@ mod tests {
             Ok(Command::Plugins(plugins::Platform::Ios))
         );
         assert_eq!(parse(args("help plugins")), Ok(Command::PluginsHelp));
+        assert_eq!(
+            parse(args("plugins stubs")),
+            Ok(Command::PluginStubs { check: false })
+        );
+        assert_eq!(
+            parse(args("plugins stubs --check")),
+            Ok(Command::PluginStubs { check: true })
+        );
+        assert!(parse(args("plugins stubs --write")).is_err());
         assert!(parse(args("plugins ipados")).is_err());
         assert_eq!(
             parse(args("test")),

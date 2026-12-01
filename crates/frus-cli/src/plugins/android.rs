@@ -273,7 +273,19 @@ const RUNTIME_META_DATA: &str = "dev.frus.plugin.";
 
 /// The plugin runtime's Java (milestone 863): what a plugin's handler extends and what Rust
 /// calls. Compiled into every package with plugin code, beside the plugins'.
-const RUNTIME: &[(&str, &str)] = &[
+pub(crate) const RUNTIME: &[(&str, &str)] = &[
+    (
+        "Answer.java",
+        include_str!("../../java/dev/frus/plugin/Answer.java"),
+    ),
+    (
+        "Emitter.java",
+        include_str!("../../java/dev/frus/plugin/Emitter.java"),
+    ),
+    (
+        "Encoder.java",
+        include_str!("../../java/dev/frus/plugin/Encoder.java"),
+    ),
     (
         "FrusPlugin.java",
         include_str!("../../java/dev/frus/plugin/FrusPlugin.java"),
@@ -297,6 +309,10 @@ const RUNTIME: &[(&str, &str)] = &[
     (
         "PluginRuntime.java",
         include_str!("../../java/dev/frus/plugin/PluginRuntime.java"),
+    ),
+    (
+        "PluginValues.java",
+        include_str!("../../java/dev/frus/plugin/PluginValues.java"),
     ),
 ];
 

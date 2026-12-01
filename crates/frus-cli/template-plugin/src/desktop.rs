@@ -1,15 +1,15 @@
-//! What the Windows and Linux sides share: a [`Handler`] around a function that reads the
-//! battery, and a watcher that reads it again every few seconds while someone listens,
-//! emitting when it changed. Neither system tells a program without a window of its own
-//! about the battery, and a read costs microseconds; nothing runs while nobody listens.
+//! What the Windows and Linux sides share: the declaration's trait around a function that
+//! reads the battery, and a watcher that reads it again every few seconds while someone
+//! listens, emitting when it changed. Neither system tells a program without a window of its
+//! own about the battery, and a read costs microseconds; nothing runs while nobody listens.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use frus::plugin::{Call, EventSink, Handler, PluginError, Reply};
+use frus::plugin::{Answer, Emitter, PluginError};
 
-use crate::Battery;
+use crate::{Battery, {{ClassName}}Api};
 
 /// How often a watched battery is read again.
 const EVERY: Duration = Duration::from_secs(5);
@@ -29,20 +29,15 @@ impl Desktop {
     }
 }
 
-impl Handler for Desktop {
-    fn call(&self, call: Call, reply: Reply) {
-        match call.method() {
-            "battery" => reply.send((self.read)().and_then(|b| frus::plugin::to_value(&b))),
-            other => reply.error(PluginError::unimplemented(format!("no method `{other}`"))),
+impl {{ClassName}}Api for Desktop {
+    fn battery(&self, answer: Answer<Battery>) {
+        match (self.read)() {
+            Ok(battery) => answer.ok(&battery),
+            Err(error) => answer.error(error),
         }
     }
 
-    fn listen(&self, event: &str, sink: EventSink) {
-        if event != "changed" {
-            sink.error(PluginError::unimplemented(format!("no event `{event}`")));
-            sink.end();
-            return;
-        }
+    fn listen_battery_changes(&self, events: Emitter<Battery>) {
         let on = Arc::new(AtomicBool::new(true));
         if let Some(old) = self.watching.lock().unwrap().replace(on.clone()) {
             old.store(false, Ordering::Relaxed);
@@ -53,14 +48,14 @@ impl Handler for Desktop {
             while on.load(Ordering::Relaxed) {
                 match read() {
                     Ok(battery) if Some(battery) != last => {
-                        sink.emit(&battery);
+                        events.emit(&battery);
                         last = Some(battery);
                     }
                     Ok(_) => {}
                     Err(error) => {
                         // No battery to watch: said once, and the stream ends.
-                        sink.error(error);
-                        sink.end();
+                        events.error(error);
+                        events.end();
                         return;
                     }
                 }
@@ -69,7 +64,7 @@ impl Handler for Desktop {
         });
     }
 
-    fn cancel(&self, _event: &str) {
+    fn cancel_battery_changes(&self) {
         if let Some(on) = self.watching.lock().unwrap().take() {
             on.store(false, Ordering::Relaxed);
         }

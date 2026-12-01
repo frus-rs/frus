@@ -124,6 +124,9 @@ pub struct GuideWeb;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/guide/mobile.md")]
 pub struct GuideMobile;
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guide/plugins.md")]
+pub struct GuidePlugins;
 
 // Widgets, theming, layout, and the DSL (`row!` / `column!`) — all of `frus-widgets`.
 pub use frus_widgets::*;
@@ -232,6 +235,13 @@ pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification
 
 // Secrets kept by the system (feature `secure-store`, milestone 776): `secure_store()`. The
 // preferences, `prefs()`, come with the widgets.
+/// **A plugin declared once** (milestone 864): `#[frus::plugin] pub trait BatteryApi { async fn
+/// battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
+/// application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
+/// `Events<Battery>`), the `PLUGIN` static, and the trait a side written in Rust implements.
+/// `frus plugins stubs` writes the Java, Swift and TypeScript sides' typed base from the same
+/// declaration.
+pub use frus_macros::plugin;
 /// **Haptic feedback** (milestone 777): `frus::haptics::light()`, `medium()`, `heavy()`,
 /// `selection()`, `success()`, `warning()`, `error()` and `vibrate(duration)`.
 ///

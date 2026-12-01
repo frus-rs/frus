@@ -13,15 +13,17 @@
 //! # Ok(()) }
 //! ```
 //!
-//! Each platform answers in its own language, by the method's name, through frus's plugin
-//! connector (`frus::plugin`): Kotlin or Java on Android (`android/java`), Swift on iOS and
-//! macOS (`apple`), JavaScript on the web (`web`), Rust on Windows and Linux (`src/windows.rs`,
-//! `src/linux.rs`). The tables in `Cargo.toml` tell frus where each side is.
+//! The plugin's calls and events are declared once, in the trait [`{{ClassName}}Api`] below.
+//! `#[frus::plugin]` writes the functions above from it, and `frus plugins stubs` writes each
+//! native side's typed base: the Java class `{{ClassName}}Api` the Android side extends
+//! (`android/java`), the Swift protocol the iOS and macOS side conforms to (`apple`), the
+//! TypeScript types of the web side (`web`). Windows and Linux answer in Rust, implementing the
+//! trait (`src/windows.rs`, `src/linux.rs`). The tables in `Cargo.toml` tell frus where each
+//! side is.
 //!
 //! A computer without a battery answers the code `no_battery`; a browser without the battery
 //! API answers `unsupported`.
 
-use frus::plugin::{Events, Invoke, Plugin};
 use serde::{Deserialize, Serialize};
 
 pub use frus::plugin::PluginError;
@@ -59,26 +61,15 @@ pub enum BatteryState {
 /// The error code of a device that has no battery.
 pub const NO_BATTERY: &str = "no_battery";
 
-/// The plugin, by its package's name: what each platform's side is registered under.
-#[cfg(windows)]
-static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME")).with_handler(windows::handler);
-#[cfg(target_os = "linux")]
-static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME")).with_handler(linux::handler);
-#[cfg(not(any(windows, target_os = "linux")))]
-static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME"));
+/// The device's battery: what every side of the plugin answers. After a change here, run
+/// `frus plugins stubs` to write the Java, Swift and TypeScript sides' base again.
+#[frus::plugin(windows = windows::handler, linux = linux::handler)]
+pub trait {{ClassName}}Api {
+    /// The battery, now.
+    async fn battery() -> Battery;
 
-/// The plugin's name: its package's.
-pub fn name() -> &'static str {
-    PLUGIN.name()
-}
-
-/// The battery, now.
-pub fn battery() -> Invoke<Battery> {
-    PLUGIN.invoke("battery", &())
-}
-
-/// The battery each time its charge or its state changes, delivered on the interface's thread.
-/// The platform watches only while a stream is kept.
-pub fn battery_changes() -> Events<Battery> {
-    PLUGIN.events("changed")
+    /// The battery each time its charge or its state changes, delivered on the interface's
+    /// thread. The platform watches only while a stream is kept.
+    #[event]
+    fn battery_changes() -> Battery;
 }
