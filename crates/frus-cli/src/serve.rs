@@ -221,6 +221,8 @@ pub(crate) struct Site {
     /// Under `frus build web` (milestones 830, 833): the page is asked for its text, and each
     /// answer it posts is put here, in order. The page then has nothing else added.
     pub page_text: Option<Arc<Mutex<Vec<String>>>>,
+    /// The plugins' scripts (milestone 863): added at the end of the page's `<head>`.
+    pub head: String,
 }
 
 /// The latest hot-reload patch, as the engine sent it, and how many there were: what a page
@@ -439,6 +441,7 @@ fn handle(
                     if let Some(device) = &site.device {
                         page = with_device(&page, device);
                     }
+                    page = crate::plugins::web::insert(&page, &site.head);
                     if site.hot {
                         page = with_patches(&page);
                     }
@@ -745,6 +748,7 @@ mod tests {
             hot: true,
             device: None,
             page_text: None,
+            head: String::new(),
         };
         assert_eq!(site_file(&site, "/"), Some(web.join("index.html")));
         assert_eq!(site_file(&site, "/pkg/app.js"), Some(built.join("app.js")));

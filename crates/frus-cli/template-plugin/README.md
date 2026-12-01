@@ -1,34 +1,53 @@
 # {{project-name}}
 
-A [frus](https://github.com/frus-rs/frus) plugin: something the platform does, called from Rust.
+A [frus](https://github.com/frus-rs/frus) plugin: the device's battery, its charge and whether
+it charges, now and as it changes, on Android, iOS, macOS, Windows, Linux and the web.
 
 ```rust
-let version = {{crate_name}}::platform_version()?;   // "Android 10 (API 29)"
+let battery = {{crate_name}}::battery().await?;          // Battery { level: 0.8, state: Charging }
+let mut changes = {{crate_name}}::battery_changes();     // a stream, on the interface's thread
+while let Some(Ok(battery)) = changes.next().await { /* … */ }
 ```
 
-| platform | side | today |
-|---|---|---|
-| Android | `android/java/…/{{ClassName}}Plugin.java`, called from `src/android.rs` | answers |
-| Windows, macOS, Linux, the web, iOS | Rust, in `src/lib.rs` | `PluginError::Unsupported` |
-
-## Android
-
-`build.rs` compiles `android/java` with `javac` (a JDK) against the SDK's `android.jar`, and
-`d8` makes the dex the library carries. At run time the dex is loaded into the application's
-activity and the Java methods are called through JNI: the application adds nothing to its
-manifest or its build. `frus build apk` and `frus run -d android` find the SDK; by hand, set
-`ANDROID_HOME` (and `JAVA_HOME` if `javac` is not on the `PATH`).
-
-A new Java method is a `public static` one on the class, called from `src/android.rs` like
-`platformVersion`. A method that needs a permission declares it in the application's
-`Cargo.toml` (`[package.metadata.frus.permissions]`).
-
 ## Using it
+
+An application adds one dependency, and nothing else: `frus build` and `frus run` find the
+plugin's native sides through the tables in its `Cargo.toml`.
 
 ```toml
 [dependencies]
 {{project-name}} = { path = "../{{project-name}}" }
 ```
 
-`frus test` runs the tests in `tests/` on this computer; `cargo run --example demo` prints what
-this platform answers.
+## How it is made
+
+The Rust API (`src/lib.rs`) calls the platform **by name** through frus's plugin connector,
+`frus::plugin`: `PLUGIN.invoke("battery", &())` and `PLUGIN.events("changed")`, with `serde`
+types. Each platform answers in its own language, through the class or object the `handler` key
+of its table names:
+
+| platform | side | how frus takes it in |
+|---|---|---|
+| Android | `android/java/…/{{ClassName}}Plugin.java`, extends `dev.frus.plugin.FrusPlugin` | compiled into the application's package |
+| iOS, macOS | `apple/{{ClassName}}Plugin.swift`, conforms to `FrusPluginHandler` | compiled and linked on a Mac |
+| the web | `web/{{crate_name}}.js`, the object `{{ClassName}}Plugin` | the script added to the page |
+| Windows, Linux | `src/windows.rs`, `src/linux.rs`, Rust | given to `Plugin::with_handler` |
+
+A new method is a new name: a `case` in the Java and Swift `switch`, a method of the JavaScript
+object, a `match` arm in Rust, and a function in `src/lib.rs` that invokes it. A failure is an
+error with a code (`result.error("no_battery", …)`, `throw {code, message}`), which Rust
+receives as `PluginError`. A method that needs a permission declares it in the table
+(`[package.metadata.frus.plugin.android] permissions = [...]`).
+
+## Testing
+
+`frus test` runs `tests/` on this computer: `plugin_test.rs` stands a Rust handler in for the
+platform (`frus::plugin::register`), so the typed API is tested anywhere;
+`this_computer_test.rs` asks this computer's own side. `cargo run --example demo` prints what
+this computer answers. On a phone or in a browser, add the plugin to an application and
+`frus run -d <device>`.
+
+## Publishing
+
+`include` in `Cargo.toml` keeps `android/`, `apple/` and `web/` in the published crate:
+`cargo publish --dry-run` lists what goes.

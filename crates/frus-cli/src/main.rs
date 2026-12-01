@@ -274,8 +274,9 @@ and on each a handler: the native entry point that answers the plugin's calls.
 The application can declare the same table for its own native code.
 
 This lists every package of the graph built for the platform (default: android) that
-declares something for it, then what the build merges: the manifest entries, or the
-Info.plist keys and the entitlements. Two plugins that declare one thing differently are
+declares something for it, then what the build merges: the manifest entries (with each
+handler's meta-data), the Info.plist keys and the entitlements, the page's scripts, or the
+files placed beside the program. Two plugins that declare one thing differently are
 reported here as they would stop the build.
 ";
 
@@ -352,8 +353,9 @@ Options:
       --description <text> one line saying what it is (Cargo.toml, the web page)
       --template <kind>    app (the default), package (a library of widgets for
                            applications, with an example and tests) or plugin
-                           (something the platform does, called from Rust: its
-                           Android side in Java, the others in Rust)
+                           (something the platform does, called from Rust by
+                           name: a battery plugin with a side on each platform,
+                           in Java, Swift, JavaScript and Rust)
       --frus-path <dir>    build against a checkout of frus, not the published crates
       --no-git             do not make the directory a git repository
   -h, --help               print this

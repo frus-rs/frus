@@ -222,7 +222,17 @@ pub(crate) fn merge(plugins: &[Plugin], app_id: &str) -> Result<Merged, String> 
                 a.application
                     .iter()
                     .map(|raw| entry(raw, Level::Application, app_id, plugin)),
-            );
+            )
+            // The class answering the plugin's named calls, for the runtime to find
+            // (milestone 863).
+            .chain(a.handler.iter().map(|handler| {
+                entry(
+                    &handler_meta_data(&plugin.name, handler),
+                    Level::Application,
+                    app_id,
+                    plugin,
+                )
+            }));
         for new in declared {
             let new = new?;
             let Some(at) = merged.entries.iter().position(|old| old.same_element(&new)) else {
@@ -251,6 +261,44 @@ pub(crate) fn merge(plugins: &[Plugin], app_id: &str) -> Result<Merged, String> 
     }
     Ok(merged)
 }
+
+/// The `<meta-data>` naming plugin `name`'s handler class, which the plugin runtime
+/// (`dev.frus.plugin.PluginRuntime`) reads to make it.
+pub(crate) fn handler_meta_data(name: &str, handler: &str) -> String {
+    format!("<meta-data android:name=\"{RUNTIME_META_DATA}{name}\" android:value=\"{handler}\"/>")
+}
+
+/// The prefix of the meta-data naming each plugin's handler: `PluginRuntime.META_DATA`.
+const RUNTIME_META_DATA: &str = "dev.frus.plugin.";
+
+/// The plugin runtime's Java (milestone 863): what a plugin's handler extends and what Rust
+/// calls. Compiled into every package with plugin code, beside the plugins'.
+const RUNTIME: &[(&str, &str)] = &[
+    (
+        "FrusPlugin.java",
+        include_str!("../../java/dev/frus/plugin/FrusPlugin.java"),
+    ),
+    (
+        "PluginCall.java",
+        include_str!("../../java/dev/frus/plugin/PluginCall.java"),
+    ),
+    (
+        "PluginCodec.java",
+        include_str!("../../java/dev/frus/plugin/PluginCodec.java"),
+    ),
+    (
+        "PluginEventSink.java",
+        include_str!("../../java/dev/frus/plugin/PluginEventSink.java"),
+    ),
+    (
+        "PluginResult.java",
+        include_str!("../../java/dev/frus/plugin/PluginResult.java"),
+    ),
+    (
+        "PluginRuntime.java",
+        include_str!("../../java/dev/frus/plugin/PluginRuntime.java"),
+    ),
+];
 
 /// The manifest's root and its `<application>`.
 fn manifest_parts(manifest: &str) -> Result<(Element, Element), String> {
@@ -446,12 +494,14 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
 
-    // Each plugin's sources, compiled against the platform and its own libraries.
-    let mut programs: Vec<PathBuf> = Vec::new();
+    // The plugin runtime first: every plugin's code compiles against it.
+    let runtime = runtime_classes(tools, work)?;
+    let mut programs: Vec<PathBuf> = vec![runtime.jar];
+    // Each plugin's sources, compiled against the platform, the runtime and its own libraries.
     let mut dex_inputs: Vec<PathBuf> = Vec::new();
     for (index, plugin) in with_code.iter().enumerate() {
         let a = &plugin.android;
-        let mut classpath = vec![tools.android_jar.clone()];
+        let mut classpath = vec![tools.android_jar.clone(), runtime.classes.clone()];
         for jar in &a.jars {
             let jar = classes_jar(&plugin.root.join(jar), &work.join(format!("aar{index}")))?;
             classpath.push(jar.clone());
@@ -605,6 +655,51 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
     Ok(dex)
 }
 
+/// The plugin runtime, compiled: its classes (for the plugins' class path) and its jar (for
+/// the dex).
+struct Runtime {
+    classes: PathBuf,
+    jar: PathBuf,
+}
+
+fn runtime_classes(tools: &Tools, work: &Path) -> Result<Runtime, String> {
+    let sources = work
+        .join("runtime-src")
+        .join("dev")
+        .join("frus")
+        .join("plugin");
+    std::fs::create_dir_all(&sources).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (name, text) in RUNTIME {
+        let file = sources.join(name);
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        files.push(file);
+    }
+    let classes = work.join("runtime-classes");
+    std::fs::create_dir_all(&classes).map_err(|e| e.to_string())?;
+    let mut command = Command::new(tools.jdk("javac"));
+    command
+        .args([
+            "--release",
+            "8",
+            "-Xlint:-options",
+            "-nowarn",
+            "-encoding",
+            "UTF-8",
+            "-d",
+        ])
+        .arg(&classes)
+        .arg("-cp")
+        .arg(&tools.android_jar)
+        .arg(argfile(&work.join("runtime.args"), &files)?);
+    run(&mut command, "javac, for frus's plugin runtime")?;
+    let jar = work.join("runtime.jar");
+    let mut command = Command::new(tools.jdk("jar"));
+    command.arg("cf").arg(&jar).arg("-C").arg(&classes).arg(".");
+    run(&mut command, "jar")?;
+    Ok(Runtime { classes, jar })
+}
+
 /// An `.aar`'s `classes.jar`, unpacked into `dir`; a `.jar` as it is.
 fn classes_jar(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     if file.extension().is_none_or(|e| e != "aar") {
@@ -666,6 +761,10 @@ fn fingerprint(inputs: &[PathBuf], tools: &Tools, kotlin: Option<&Path>) -> Stri
         tools.min_api,
         kotlin
     );
+    // The runtime frus ships: a new frus with a changed runtime compiles again.
+    for (name, source) in RUNTIME {
+        text.push_str(&format!("runtime {name} {}\n", crate::plugins::fnv(source)));
+    }
     for input in inputs {
         let meta = std::fs::metadata(input).ok();
         let modified = meta

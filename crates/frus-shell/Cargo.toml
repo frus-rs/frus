@@ -51,7 +51,7 @@ global-shortcuts = ["dep:global-hotkey"]
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
 net = ["dep:ureq", "dep:async-lock"]
-json = ["net", "dep:serde", "dep:serde_json"]
+json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
 # The Web has none; `open` answers `Unsupported` there.
@@ -136,10 +136,11 @@ frus-widgets = { path = "../frus-widgets", version = "0.6", default-features = f
 winit.workspace = true
 anyhow.workspace = true
 log.workspace = true
-# Typed JSON for the `fetch` helper (the `json` feature): serialisation and
-# deserialisation. Pure Rust, so it holds on all three targets, unlike ureq, which is
-# native only.
-serde = { version = "1", features = ["derive"], optional = true }
+# Typed values: the plugin connector's arguments and answers (milestone 863), and the `fetch`
+# helper's JSON (the `json` feature). Pure Rust, already in every application's tree.
+serde = { version = "1", features = ["derive"] }
+# `Stream`, which a plugin's event stream implements (milestone 863). Already in the tree.
+futures-core = "0.3"
 serde_json = { version = "1", optional = true }
 # A portable monotonic clock: `std::time` natively, `performance.now()` on the Web,
 # where `std::time::Instant` panics. One API for all three platforms.
@@ -245,8 +246,11 @@ objc2-app-kit = { version = "0.3", optional = true, default-features = false, fe
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
 
 # The secure store (feature `secure-store`) on macOS and iOS: the Keychain's generic passwords.
+# The plugin connector's Swift side and `frus::platform::apple` (milestone 863): `objc2`.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = { version = "3", optional = true, default-features = false }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
 # The camera's pictures on Windows (feature `camera`): the latest frame, encoded as JPEG.

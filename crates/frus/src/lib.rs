@@ -243,6 +243,10 @@ pub use frus_shell::haptics;
 /// `JavaProxy` on Android, `frus::platform::web::window()` on the web, and
 /// [`platform::channel`] to bring what a system callback learned to the interface's thread.
 pub use frus_shell::platform;
+/// **Plugins** (milestone 863): named, typed calls between Rust and a plugin's native side
+/// (Kotlin or Java, Swift, JavaScript, Rust or C), and its event streams, on every platform:
+/// `PLUGIN.invoke("level", &()).await`, `PLUGIN.events("changed")`.
+pub use frus_shell::plugin;
 pub use frus_shell::HapticsError;
 #[cfg(feature = "secure-store")]
 pub use frus_shell::{secure_store, SecureStore, SecureStoreError};

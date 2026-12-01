@@ -24,8 +24,9 @@
 //! ```
 //!
 //! `apple` holds what iOS and macOS share, `ios` and `macos` what is theirs (the specific table
-//! wins for a key in both). `web` and `windows`, `linux` are read and checked; the build takes
-//! them in from milestone 863 on.
+//! wins for a key in both). `web` scripts are added to the page ([`web`]), and `windows` and
+//! `linux` files placed beside the program and in its installers ([`desktop`]). Each table's
+//! `handler` names what answers the plugin's named calls (milestone 863, `frus::plugin`).
 //!
 //! `frus build` and `frus run` ask cargo for the application's dependency graph as it is built
 //! for the target (`cargo metadata --filter-platform`, with the features the build uses), walk it
@@ -38,6 +39,9 @@
 
 pub(crate) mod android;
 pub(crate) mod apple;
+pub(crate) mod desktop;
+pub(crate) mod swift;
+pub(crate) mod web;
 pub(crate) mod xml;
 
 use std::path::{Path, PathBuf};
@@ -45,6 +49,21 @@ use std::process::Command;
 
 use crate::json::Value;
 use crate::project::Project;
+
+/// A 64-bit FNV-1a hash of `text`, as hex: a fingerprint, not a checksum.
+pub(crate) fn fnv(text: &str) -> String {
+    fnv_bytes(text.as_bytes())
+}
+
+/// [`fnv`] of bytes.
+pub(crate) fn fnv_bytes(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
 
 /// The table a plugin declares itself in.
 pub(crate) const SECTION: &str = "package.metadata.frus.plugin";
@@ -88,9 +107,10 @@ pub(crate) struct Android {
     pub dex: Vec<PathBuf>,
     /// Compiled `.jar` or `.aar` libraries (an `.aar`'s code only).
     pub jars: Vec<PathBuf>,
-    /// The native entry point that answers the plugin's named calls and events, once frus
-    /// connects them (milestone 863): a Java or Kotlin class of the plugin, `com.acme.ping.PingPlugin`. Read and checked now, so that the table already
-    /// has its place.
+    /// The class answering the plugin's named calls and events (milestone 863): a Java or
+    /// Kotlin class of the plugin extending `dev.frus.plugin.FrusPlugin`,
+    /// `com.acme.ping.PingPlugin`. Written into the manifest as the meta-data the plugin
+    /// runtime reads.
     pub handler: Option<String>,
 }
 
@@ -100,7 +120,8 @@ impl Android {
         !(self.java.is_empty()
             && self.kotlin.is_empty()
             && self.dex.is_empty()
-            && self.jars.is_empty())
+            && self.jars.is_empty()
+            && self.handler.is_none())
     }
 }
 
@@ -117,9 +138,9 @@ pub(crate) struct Apple {
     pub objc: Vec<PathBuf>,
     /// System frameworks to link: `CoreBluetooth`.
     pub frameworks: Vec<String>,
-    /// The native entry point that answers the plugin's named calls and events, once frus
-    /// connects them (milestone 863): a Swift or Objective-C class, `PingPlugin`. Read and checked now, so that the table already
-    /// has its place.
+    /// The class answering the plugin's named calls and events (milestone 863): a Swift class
+    /// (or an Objective-C one) conforming to `FrusPluginHandler`, `PingPlugin`. Written into
+    /// the registry the Swift runtime is compiled with.
     pub handler: Option<String>,
 }
 
@@ -128,9 +149,9 @@ pub(crate) struct Apple {
 pub(crate) struct Web {
     /// Scripts the page loads: an `https://` address, or a file of the plugin.
     pub scripts: Vec<String>,
-    /// The native entry point that answers the plugin's named calls and events, once frus
-    /// connects them (milestone 863): the name a script of the plugin registers, `pingPlugin`. Read and checked now, so that the table already
-    /// has its place.
+    /// The object answering the plugin's named calls and events (milestone 863): the global
+    /// name a script of the plugin defines, `pingPlugin`. Recorded in the page's
+    /// `globalThis.__frusPlugins`.
     pub handler: Option<String>,
 }
 
@@ -139,9 +160,9 @@ pub(crate) struct Web {
 pub(crate) struct Desktop {
     /// Files shipped beside the program: a library it loads.
     pub files: Vec<PathBuf>,
-    /// The native entry point that answers the plugin's named calls and events, once frus
-    /// connects them (milestone 863): a Rust path or an exported symbol, `ping_plugin::windows::handler`. Read and checked now, so that the table already
-    /// has its place.
+    /// What answers the plugin's named calls and events on the desktop (milestone 863): the
+    /// Rust handler the plugin gives `Plugin::with_handler` (`ping_plugin::windows::handler`),
+    /// or a C library's prefix. Listed for people; the plugin's Rust connects it.
     pub handler: Option<String>,
 }
 
@@ -204,6 +225,30 @@ impl Platform {
 pub(crate) fn apple(project: &Project, platform: Platform) -> Result<apple::Merged, String> {
     let plugins = load(project, platform.default_target())?;
     apple::merge(&plugins, platform, &app_usage_keys(project)?)
+}
+
+/// The plugins of `project` with a native side on this desktop that only frus's own build
+/// takes in: files to place beside the program (Windows, Linux), Swift or Objective-C to
+/// compile and link (macOS). The hot-reload engine builds the program without them.
+pub(crate) fn desktop_native_sides(project: &Project) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    if cfg!(target_os = "macos") {
+        let plugins = load(project, Platform::Macos.default_target())?;
+        for plugin in &plugins {
+            let own = swift::sources(std::slice::from_ref(plugin), Platform::Macos)?;
+            if !own.is_empty() {
+                names.push(plugin.name.clone());
+            }
+        }
+    } else {
+        for file in desktop::files(project)? {
+            let name = file.from.split(' ').next().unwrap_or_default().to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// The `Info.plist` keys the application's `[package.metadata.frus.permissions]` writes: its
@@ -272,16 +317,22 @@ pub(crate) fn report(platform: Platform) -> Result<std::process::ExitCode, Strin
                 );
             }
         }
-        Platform::Web | Platform::Windows | Platform::Linux => {
-            if plugins.iter().any(|p| {
-                !p.web.scripts.is_empty()
-                    || !p.windows.files.is_empty()
-                    || !p.linux.files.is_empty()
-            }) {
-                println!(
-                    "\nThese are read and checked; the build does not add them to the {} yet.",
-                    platform.name()
-                );
+        Platform::Web => {
+            let page = web::page_of(&plugins)?;
+            if !page.head.is_empty() {
+                println!("\nThe page gains, at the end of its <head>:");
+                for line in page.head.lines() {
+                    println!("  {line}");
+                }
+            }
+        }
+        Platform::Windows | Platform::Linux => {
+            let files = desktop::files_of(&plugins, platform)?;
+            if !files.is_empty() {
+                println!("\nBeside the program, and in its installers:");
+                for file in &files {
+                    println!("  {} (from {})", file.name, file.from);
+                }
             }
         }
     }

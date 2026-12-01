@@ -150,6 +150,21 @@ impl<T> Receiver<T> {
     pub fn try_recv(&mut self) -> Option<T> {
         lock(&self.shared).queue.pop_front()
     }
+
+    /// [`recv`](Self::recv) as a poll, for a future or a stream of one's own: the next value,
+    /// `Ready(None)` once every sender is gone, or `Pending` with `cx`'s waker kept for the
+    /// next send.
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        let mut inner = lock(&self.shared);
+        if let Some(value) = inner.queue.pop_front() {
+            return Poll::Ready(Some(value));
+        }
+        if inner.senders == 0 {
+            return Poll::Ready(None);
+        }
+        inner.waiter = Some(cx.waker().clone());
+        Poll::Pending
+    }
 }
 
 impl<T> Drop for Receiver<T> {
@@ -174,16 +189,8 @@ struct Recv<'a, T> {
 impl<T> Future for Recv<'_, T> {
     type Output = Option<T>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
-        let mut inner = lock(&self.receiver.shared);
-        if let Some(value) = inner.queue.pop_front() {
-            return Poll::Ready(Some(value));
-        }
-        if inner.senders == 0 {
-            return Poll::Ready(None);
-        }
-        inner.waiter = Some(cx.waker().clone());
-        Poll::Pending
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        self.receiver.poll_recv(cx)
     }
 }
 

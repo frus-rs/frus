@@ -56,16 +56,20 @@ pub static PACKAGE_FILES: &[TemplateFile] = files!["template-package":
     "tests/tag_test.rs",
 ];
 
-/// `frus create --template plugin`: something the platform does, called from Rust, with its
-/// Android side in Java (milestone 791).
+/// `frus create --template plugin`: something the platform does, called from Rust by name, with
+/// a side on each of the six platforms (milestones 791, 863): a battery plugin.
 pub static PLUGIN_FILES: &[TemplateFile] = files!["template-plugin":
     ".gitignore",
     "Cargo.toml.liquid",
     "README.md",
     "android/java/{{org_path}}/{{crate_name}}/{{ClassName}}Plugin.java",
-    "build.rs",
+    "apple/{{ClassName}}Plugin.swift",
     "examples/demo.rs",
-    "src/android.rs",
+    "src/desktop.rs",
     "src/lib.rs",
+    "src/linux.rs",
+    "src/windows.rs",
     "tests/plugin_test.rs",
+    "tests/this_computer_test.rs",
+    "web/{{crate_name}}.js",
 ];

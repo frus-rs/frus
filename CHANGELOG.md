@@ -13,6 +13,33 @@ any release may break.
 
 ## [Unreleased]
 
+- **Plugins: named, typed calls between Rust and a plugin's native side, on every platform**
+  (J863, #216). `frus::plugin::Plugin::new("battery-plugin").invoke("battery", &args).await`
+  answers a `serde` type or a `PluginError` with a code, a message and details;
+  `.events("changed")` is a stream (`futures_core::Stream`) delivered on the interface's
+  thread, the native side told to start at the first subscriber and stop after the last. The
+  native side is what the plugin's `handler` names, with no JNI or `objc2` to write: a Java or
+  Kotlin class extending `dev.frus.plugin.FrusPlugin` on Android (the runtime compiled into
+  the package with the plugin's code, found through manifest meta-data frus writes), a Swift
+  class conforming to `FrusPluginHandler` on iOS and macOS (compiled with a registry frus
+  writes and linked on a Mac), a JavaScript object on the web, a Rust `Handler` or a C, C++ or
+  C# library (`CHandler`) on Windows and Linux. Values cross in a compact, versioned binary
+  format (`frus::plugin::codec`), the same in Rust, Java and Swift; answers come from any
+  thread, once; a side that drops a call answers `cancelled`, one that throws `exception`.
+  `frus::plugin::register` stands a Rust handler in for the platform in tests.
+- **Platform helpers** (J863): `frus::platform::windows` (the `windows` crate, the window's
+  `HWND`, WinRT operations as futures), `frus::platform::apple` (`objc2`, the main thread, the
+  key window and the view controller to present from), `frus::platform::linux` (the display and
+  the window). `platform::Receiver::poll_recv`.
+- **Plugins' web scripts and desktop files are built in** (J863): `frus run -d web` and
+  `frus build web` add a plugin's `scripts` to the page; `frus build desktop`, `frus run` and
+  the installers place its `files` beside the program. On a Mac, its Swift and Objective-C are
+  compiled and linked with its `frameworks`.
+- **`frus create --template plugin` makes a battery plugin for all six platforms** (J863): Java
+  (`BatteryManager`), Swift (`UIDevice`, IOKit's power sources), JavaScript
+  (`navigator.getBattery`, `unsupported` where a browser has none) and Rust
+  (`GetSystemPowerStatus`, `/sys/class/power_supply`), each answering `battery` and emitting
+  `changed`, on the convention's tables instead of a build script.
 - **A centred panel fits the window it is shown in** (J866). On a phone 423 wide the
   `CommandPalette` was 560 wide and lost 68 off each side: a width of the content's own
   outranked the overlay's "nothing wider than the window" clamp, which only offered the room.

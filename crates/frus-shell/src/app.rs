@@ -3628,7 +3628,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 crate::file_dialog::window_made(&window);
                 #[cfg(all(desktop, feature = "notifications"))]
                 crate::notification::window_made(&self.app.title(), self.app.icon().png());
-                Arc::new(window)
+                let window = Arc::new(window);
+                crate::platform::window_made(&window);
+                window
             }
             Err(err) => {
                 log::error!("failed to create the window: {err}");

@@ -8,19 +8,45 @@ description = "A frus plugin"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 keywords = ["frus", "plugin"]
-# Compiles `android/java` into the dex the library carries, when built for Android.
-build = "build.rs"
+# What a published plugin must carry: its native sides beside its Rust.
+include = ["/Cargo.toml", "/README.md", "/src/**", "/android/**", "/apple/**", "/web/**", "/tests/**", "/examples/**"]
 
-# A plugin: what the platform does, called from Rust. Each platform has its side — Android's
-# in Java (`android/java`), the others in Rust — and one function for the application:
-# `{{crate_name}}::platform_version()`.
+# A plugin: something the platform does, called from Rust by name. Its Rust API is in
+# `src/lib.rs`; each platform answers in its own language, found through the `handler` key of
+# its table below. `frus build` and `frus run` take these tables in when an application
+# depends on this crate: nothing to copy into the application.
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
 frus = "0.6"
+serde = { version = "1", features = ["derive"] }
 
-# Android: the Java side is reached through JNI, in the activity frus runs in.
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-ndk-context = "0.1"
+# Android: a Kotlin or Java class extending dev.frus.plugin.FrusPlugin, compiled into the
+# application's package by frus (no Gradle, no JDK for the application's developer to set up).
+[package.metadata.frus.plugin.android]
+java = ["android/java"]
+handler = "{{org}}.{{crate_name}}.{{ClassName}}Plugin"
+
+# iOS and macOS: a Swift class conforming to FrusPluginHandler, compiled and linked by frus on
+# a Mac.
+[package.metadata.frus.plugin.apple]
+swift = ["apple"]
+handler = "{{ClassName}}Plugin"
+
+# macOS reads the battery through IOKit's power sources.
+[package.metadata.frus.plugin.macos]
+frameworks = ["IOKit"]
+
+# The web: a JavaScript object the plugin's script defines, added to the page by frus.
+[package.metadata.frus.plugin.web]
+scripts = ["web/{{crate_name}}.js"]
+handler = "{{ClassName}}Plugin"
+
+# Windows and Linux answer in Rust (`src/windows.rs`, `src/linux.rs`), given to the connector
+# with `Plugin::with_handler`; `files` would place a library of the plugin's beside the program.
+[package.metadata.frus.plugin.windows]
+handler = "{{crate_name}}::windows::handler"
+
+[package.metadata.frus.plugin.linux]
+handler = "{{crate_name}}::linux::handler"

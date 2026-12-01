@@ -132,7 +132,8 @@ pub enum Template {
     App,
     /// A library of widgets for applications, with an example and tests.
     Package,
-    /// Something the platform does, called from Rust: an Android side in Java, the others in Rust.
+    /// Something the platform does, called from Rust by name: a side on each platform (Java,
+    /// Swift, JavaScript, Rust), through the plugin connector.
     Plugin,
 }
 
@@ -1672,9 +1673,18 @@ mod tests {
             java.starts_with("package com.acme.battery_level;"),
             "{java}"
         );
-        assert!(java.contains("public final class BatteryLevelPlugin"));
-        let android = fs::read_to_string(created.dir.join("src/android.rs")).unwrap();
-        assert!(android.contains("\"com.acme.battery_level.BatteryLevelPlugin\""));
+        assert!(java.contains("public final class BatteryLevelPlugin extends FrusPlugin"));
+        // Every platform's side, named in the manifest's tables (milestone 863).
+        let manifest = fs::read_to_string(created.dir.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("handler = \"com.acme.battery_level.BatteryLevelPlugin\""));
+        assert!(manifest.contains("scripts = [\"web/battery_level.js\"]"));
+        assert!(manifest.contains("handler = \"battery_level::windows::handler\""));
+        assert!(!manifest.contains("build = "), "no build script any more");
+        let swift = fs::read_to_string(created.dir.join("apple/BatteryLevelPlugin.swift")).unwrap();
+        assert!(swift.contains("final class BatteryLevelPlugin: NSObject, FrusPluginHandler"));
+        let script = fs::read_to_string(created.dir.join("web/battery_level.js")).unwrap();
+        assert!(script.contains("globalThis.BatteryLevelPlugin = {"));
+        assert!(!created.dir.join("build.rs").exists());
 
         // Not over a crate that is there, and not with an application's options.
         let mut again = options(created.dir.clone());

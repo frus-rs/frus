@@ -229,12 +229,35 @@ impl Mode {
 pub(crate) fn build_desktop(project: &Project, mode: Mode) -> Result<PathBuf, String> {
     // A declaration macOS would end the application over is said before anything is built.
     project.permissions()?;
+    // On a Mac, the plugins' Swift, compiled into a library the program is linked with
+    // (milestone 863): the program is built with `cargo rustc`, which takes link arguments for
+    // it alone, so nothing else is compiled again.
+    let link_args = if cfg!(target_os = "macos") {
+        crate::plugins::swift::for_desktop(project)?
+    } else {
+        Vec::new()
+    };
     let mut command = Command::new("cargo");
+    if link_args.is_empty() {
+        command.args(["build", "--message-format=json-render-diagnostics"]);
+    } else {
+        command.args([
+            "rustc",
+            "--bin",
+            &project.package,
+            "--message-format=json-render-diagnostics",
+        ]);
+    }
     command
-        .args(["build", "--message-format=json-render-diagnostics"])
         .current_dir(&project.root)
         .args(mode.cargo_args())
         .args(project.feature_args());
+    if !link_args.is_empty() {
+        command.arg("--");
+        for arg in &link_args {
+            command.arg("-C").arg(format!("link-arg={arg}"));
+        }
+    }
     // The messages are JSON on stdout; cargo's progress and the compiler's diagnostics,
     // rendered for people, go to stderr and straight through.
     let mut child = command

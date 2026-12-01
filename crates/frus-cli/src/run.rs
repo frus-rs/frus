@@ -315,6 +315,29 @@ fn run_session(options: &RunOptions) -> Result<ExitCode, String> {
             hot = false;
         }
     }
+    // The hot-reload engine builds the desktop program itself: it neither places the plugins'
+    // files beside it nor links their Swift (milestone 863). Such a run restarts instead.
+    let desktop = matches!(device.kind, Kind::Host)
+        || (matches!(device.kind, Kind::Simulated { .. }) && !options.web);
+    if hot && desktop {
+        let sides = crate::plugins::desktop_native_sides(&project)?;
+        if !sides.is_empty() {
+            let names = sides.join(", ");
+            if options.hot == Some(true) {
+                return Err(format!(
+                    "--hot builds the program with the hot-reload engine, which leaves out the \
+                     native desktop side of {names} (files beside the program, Swift to link): \
+                     run without --hot"
+                ));
+            }
+            report::say(&format!(
+                "{names} brings a native desktop side (files beside the program, Swift to link) \
+                 that the hot-reload engine's build leaves out: this run restarts to reload \
+                 instead (`r`, every state kept)."
+            ));
+            hot = false;
+        }
+    }
     let options = &RunOptions {
         hot: Some(hot),
         ..options.clone()
@@ -597,6 +620,10 @@ fn start_desktop(
     // start about half a second shorter (milestone 684).
     if cfg!(windows) {
         crate::setup::place_dxc(runs);
+    }
+    // The plugins' files, beside the copy that runs (milestone 863).
+    if !cfg!(target_os = "macos") {
+        crate::plugins::desktop::place(&crate::plugins::desktop::files(project)?, runs)?;
     }
     *generation += 1;
     let name = built
@@ -1632,10 +1659,13 @@ fn run_web(
     options: &RunOptions,
 ) -> Result<ExitCode, String> {
     let site = cargo::build_web(project, options.mode)?;
+    let (head, mounts) = plugin_scripts(project)?;
     let server = serve::start_site(
         serve::Site {
             dir: site,
             device: options.simulate.clone(),
+            head,
+            mounts,
             ..serve::Site::default()
         },
         options.port,
@@ -1737,6 +1767,25 @@ fn open_browser(
 /// each saved change; this run's own server serves the page with the engine's build in it and
 /// hands each patch to the page, which links it into the running module, its state
 /// kept. A page that loads or reloads is given the latest patch as it starts.
+/// The plugins' scripts for a page `frus run` serves (milestone 863): the tags for its
+/// `<head>`, and the folder their files are served from, staged in the target directory.
+fn plugin_scripts(
+    project: &Project,
+) -> Result<(String, Vec<(String, std::path::PathBuf)>), String> {
+    let page = crate::plugins::web::page(project)?;
+    if page.files.is_empty() {
+        return Ok((page.head, Vec::new()));
+    }
+    let root = project
+        .target_dir()?
+        .join("frus-web-plugins")
+        .join(&project.package);
+    let _ = std::fs::remove_dir_all(&root);
+    crate::plugins::web::place(&page, &root)?;
+    let prefix = crate::plugins::web::PREFIX;
+    Ok((page.head, vec![(prefix.into(), root.join(prefix))]))
+}
+
 fn run_web_hot(
     project: &Project,
     browser: Option<&Path>,
@@ -1750,6 +1799,7 @@ fn run_web_hot(
         ));
     }
     crate::setup::rust_target("wasm32-unknown-unknown")?;
+    let (plugin_head, plugin_mounts) = plugin_scripts(project)?;
     let engine = crate::hot::engine()?;
     let shadow = crate::hot::shadow(project)?;
     let (mirror, saves) = mirror_sources(project, &shadow)?;
@@ -1821,10 +1871,15 @@ fn run_web_hot(
         serve::Site {
             dir: web,
             // The page loads `pkg/<library>.js`; a patch is fetched from `/wasm/<patch>.wasm`.
-            mounts: vec![("pkg".into(), built.clone()), ("wasm".into(), built)],
+            mounts: [
+                vec![("pkg".into(), built.clone()), ("wasm".into(), built)],
+                plugin_mounts,
+            ]
+            .concat(),
             hot: true,
             device: options.simulate.clone(),
             page_text: None,
+            head: plugin_head,
         },
         options.port,
     )?;
