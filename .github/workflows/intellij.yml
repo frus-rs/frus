@@ -41,7 +41,7 @@ jobs:
           distribution: temurin
           java-version: 21
       # Also checks that gradle-wrapper.jar is a release of Gradle's.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - id: meta
         run: echo "version=$(sed -n 's/^pluginVersion *= *//p' gradle.properties)" >> "$GITHUB_OUTPUT"
       # A tag that disagrees with gradle.properties stops here: the Marketplace keeps every
@@ -70,7 +70,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - run: ./gradlew verifyPlugin --console=plain
 
   publish:
@@ -86,7 +86,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - uses: actions/download-artifact@v8
         with:
           name: plugin
