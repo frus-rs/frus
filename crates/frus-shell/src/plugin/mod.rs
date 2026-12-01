@@ -305,20 +305,33 @@ impl Call {
     pub fn value(&self) -> &Value {
         &self.args
     }
+
+    /// The argument `name` as a `serde` type, when the arguments are a map keyed by name (what
+    /// a declared method with parameters sends, milestone 864). A missing one reads as null, so
+    /// an `Option` parameter may be left out.
+    pub fn arg<T: DeserializeOwned>(&self, name: &str) -> Result<T, PluginError> {
+        let value = self.args.get(name).cloned().unwrap_or(Value::Null);
+        from_value(value).map_err(|error| {
+            PluginError::codec(format!(
+                "the argument `{name}` of `{}`: {}",
+                self.method, error.message
+            ))
+        })
+    }
 }
 
-type Answer = Result<Value, PluginError>;
+type Outcome = Result<Value, PluginError>;
 
 /// The answer to one call, given once, from any thread.
 ///
 /// Dropping it unanswered answers the call with the code `cancelled`: a caller never waits
 /// forever on a side that forgot it.
 pub struct Reply {
-    sender: Option<Sender<Answer>>,
+    sender: Option<Sender<Outcome>>,
 }
 
 impl Reply {
-    fn new(sender: Sender<Answer>) -> Self {
+    fn new(sender: Sender<Outcome>) -> Self {
         Reply {
             sender: Some(sender),
         }
@@ -418,6 +431,112 @@ impl EventSink {
     }
 }
 
+// --- Typed sides (milestone 864) ------------------------------------------------------------
+
+/// The answer to one call of a declared method, typed: what a Rust side written against a
+/// `#[frus::plugin]` declaration is handed. Given once, from any thread; dropped unanswered,
+/// the call ends `cancelled`, as with [`Reply`].
+pub struct Answer<T: ?Sized> {
+    reply: Reply,
+    _answer: PhantomData<fn(&T)>,
+}
+
+impl<T: Serialize + ?Sized> Answer<T> {
+    /// The typed answer through `reply`.
+    pub fn new(reply: Reply) -> Self {
+        Answer {
+            reply,
+            _answer: PhantomData,
+        }
+    }
+
+    /// Answers with `value`.
+    pub fn ok(self, value: &T) {
+        self.reply.ok(value);
+    }
+
+    /// Answers with an error.
+    pub fn error(self, error: PluginError) {
+        self.reply.error(error);
+    }
+
+    /// Answers with either.
+    pub fn send(self, answer: Result<&T, PluginError>) {
+        match answer {
+            Ok(value) => self.ok(value),
+            Err(error) => self.error(error),
+        }
+    }
+
+    /// The untyped reply underneath.
+    pub fn into_reply(self) -> Reply {
+        self.reply
+    }
+}
+
+impl<T: ?Sized> std::fmt::Debug for Answer<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Answer").field(&self.reply).finish()
+    }
+}
+
+/// Where a Rust side sends one declared event's values, typed: cheap to clone, used from any
+/// thread. The typed face of [`EventSink`].
+pub struct Emitter<T: ?Sized> {
+    sink: EventSink,
+    _item: PhantomData<fn(&T)>,
+}
+
+impl<T: Serialize + ?Sized> Emitter<T> {
+    /// The typed emitter over `sink`.
+    pub fn new(sink: EventSink) -> Self {
+        Emitter {
+            sink,
+            _item: PhantomData,
+        }
+    }
+
+    /// Sends `value` to every subscriber.
+    pub fn emit(&self, value: &T) {
+        self.sink.emit(value);
+    }
+
+    /// Sends an error to every subscriber; the stream goes on.
+    pub fn error(&self, error: PluginError) {
+        self.sink.error(error);
+    }
+
+    /// Ends the stream for every subscriber.
+    pub fn end(&self) {
+        self.sink.end();
+    }
+
+    /// Whether anyone is still subscribed.
+    pub fn is_open(&self) -> bool {
+        self.sink.is_open()
+    }
+
+    /// The untyped sink underneath.
+    pub fn sink(&self) -> &EventSink {
+        &self.sink
+    }
+}
+
+impl<T: ?Sized> Clone for Emitter<T> {
+    fn clone(&self) -> Self {
+        Emitter {
+            sink: self.sink.clone(),
+            _item: PhantomData,
+        }
+    }
+}
+
+impl<T: ?Sized> std::fmt::Debug for Emitter<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Emitter").field(&self.sink).finish()
+    }
+}
+
 // --- The registry --------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -490,6 +609,22 @@ fn lock() -> Guard {
 
 fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The arguments of a call as a map keyed by name, each converted on its own: the first
+/// that did not convert is the error. What the functions a `#[frus::plugin]` declaration
+/// generates send (milestone 864).
+pub fn args<const N: usize>(
+    entries: [(&str, Result<Value, PluginError>); N],
+) -> Result<Value, PluginError> {
+    let mut map = Vec::with_capacity(N);
+    for (name, value) in entries {
+        let value = value.map_err(|error| {
+            PluginError::codec(format!("the argument `{name}`: {}", error.message))
+        })?;
+        map.push((Value::String(name.to_owned()), value));
+    }
+    Ok(Value::Map(map))
 }
 
 /// Makes `handler` the side answering `plugin` from now on, in place of any other (a
@@ -723,9 +858,26 @@ impl Plugin {
         A: Serialize + ?Sized,
         T: DeserializeOwned,
     {
-        let (sender, receiver) = channel::<Answer>();
+        self.invoke_with(method, to_value(args))
+    }
+
+    /// Calls with a [`Value`], for an answer as a [`Value`]: what [`invoke`](Self::invoke)
+    /// does without `serde`.
+    pub fn invoke_value(&self, method: &str, args: Value) -> Invoke<Value> {
+        self.invoke(method, &args)
+    }
+
+    /// Calls `method` with arguments already converted, or the error converting them gave:
+    /// what the functions a `#[frus::plugin]` declaration generates call (milestone 864), each
+    /// parameter converted on its own.
+    pub fn invoke_with<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        args: Result<Value, PluginError>,
+    ) -> Invoke<T> {
+        let (sender, receiver) = channel::<Outcome>();
         let reply = Reply::new(sender);
-        match to_value(args) {
+        match args {
             Ok(args) => self.call_value(Call::new(method, args), reply),
             Err(error) => reply.error(error),
         }
@@ -733,12 +885,6 @@ impl Plugin {
             receiver,
             _answer: PhantomData,
         }
-    }
-
-    /// Calls with a [`Value`], for an answer as a [`Value`]: what [`invoke`](Self::invoke)
-    /// does without `serde`.
-    pub fn invoke_value(&self, method: &str, args: Value) -> Invoke<Value> {
-        self.invoke(method, &args)
     }
 
     fn call_value(&self, call: Call, reply: Reply) {
@@ -806,7 +952,7 @@ impl std::fmt::Debug for Plugin {
 /// The answer to a [`Plugin::invoke`]: a future of `Result<T, PluginError>`.
 #[must_use = "the call is made; await the answer"]
 pub struct Invoke<T> {
-    receiver: Receiver<Answer>,
+    receiver: Receiver<Outcome>,
     _answer: PhantomData<fn() -> T>,
 }
 

@@ -1791,6 +1791,7 @@ name = "frus"
 version = "0.6.0"
 dependencies = [
  "frus-l10n",
+ "frus-macros",
  "frus-shell",
  "frus-test",
  "frus-text",
@@ -1823,8 +1824,10 @@ version = "0.6.0"
 dependencies = [
  "frus-core",
  "frus-tui",
+ "proc-macro2",
  "read-fonts 0.47.0",
  "skera",
+ "syn 2.0.119",
 ]
 
 [[package]]

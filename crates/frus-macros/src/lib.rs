@@ -12,10 +12,15 @@
 //! - `#[derive(Routes)]` turns an enum into an application's routes: their patterns, the parsing of
 //!   a location into a variant and the location of a variant (milestone 826). Applications
 //!   reach it as `frus::Routes`.
+//! - `#[plugin]` turns a trait declaring a plugin's calls and events into its Rust: the
+//!   functions an application calls and the contract of a side written in Rust (milestone 864).
+//!   Plugins reach it as `#[frus::plugin]`.
 
 #![deny(missing_docs)]
 
 mod messages;
+mod plugin;
+mod plugin_declaration;
 mod routes;
 
 use std::path::{Path, PathBuf};
@@ -83,6 +88,54 @@ pub fn messages(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Routes, attributes(route, routes))]
 pub fn derive_routes(input: TokenStream) -> TokenStream {
     routes::expand(input.into()).into()
+}
+
+/// Declares a plugin's calls and events once, as a trait, and writes its Rust from it.
+///
+/// ```ignore
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize)]
+/// pub struct Battery {
+///     pub level: f64,
+/// }
+///
+/// /// The device's battery.
+/// #[frus::plugin(windows = windows::handler, linux = linux::handler)]
+/// pub trait BatteryApi {
+///     /// The battery, now.
+///     async fn battery() -> Battery;
+///     /// Asks the system to save power.
+///     async fn save_power(on: bool);
+///     /// The battery each time it changes.
+///     #[event]
+///     fn battery_changes() -> Battery;
+/// }
+/// ```
+///
+/// - A call is an `async fn` without `self`; its name is the method's name on the wire, its
+///   parameters are sent as a map keyed by their names, and it answers its return type (`()`
+///   when none). An event is an `#[event] fn` without parameters, returning the type of its
+///   values.
+/// - Generated: `PLUGIN`, a `frus::plugin::Plugin` named after the package, given the Rust side
+///   of each platform listed in the attribute (`windows`, `linux`, `macos`, `ios`, `android`,
+///   `web`; each a `fn() -> Box<dyn Handler>`); for each call `pub fn battery() ->
+///   Invoke<Battery>`, for each event `pub fn battery_changes() -> Events<Battery>`.
+/// - The trait itself becomes the contract of a side written in Rust: `fn battery(&self,
+///   answer: Answer<Battery>)`, `fn save_power(&self, on: bool, answer: Answer<()>)`,
+///   `fn listen_battery_changes(&self, events: Emitter<Battery>)` and `fn
+///   cancel_battery_changes(&self)` (which does nothing unless written), and
+///   `into_handler(self)`, which dispatches calls and events to them by name.
+/// - Types are `serde` types: numbers, `bool`, `String`, `Option`, `Vec`, maps keyed by
+///   `String`, `serde_bytes::ByteBuf`, and the plugin's own structs and unit enums. A type with
+///   no shape on the other side (a tuple, `i128`, a reference, a `Result`) is a compile error
+///   naming it.
+///
+/// `frus plugins stubs` reads the same declaration and writes the Java (or Kotlin), Swift and
+/// TypeScript sides' typed base, so no side can name a method the declaration does not have.
+#[proc_macro_attribute]
+pub fn plugin(attr: TokenStream, item: TokenStream) -> TokenStream {
+    plugin::expand(attr.into(), item.into()).into()
 }
 
 fn expand(input: TokenStream) -> Result<TokenStream, (String, Span)> {

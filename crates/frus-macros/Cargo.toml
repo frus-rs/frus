@@ -1,6 +1,6 @@
 [package]
 name = "frus-macros"
-description = "frus — compile-time macros: fonts embedded to be cut down, typed translations, typed routes"
+description = "frus — compile-time macros: fonts embedded to be cut down, typed translations, typed routes, plugin declarations"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/frus-macros"
-keywords = ["gui", "fonts", "l10n", "routes", "macro"]
+keywords = ["gui", "fonts", "l10n", "plugins", "macro"]
 categories = ["gui", "text-processing"]
 
 [lib]
@@ -22,4 +22,4 @@ fluent-syntax = "0.12"
 # The typed routes' derive and the messages' arguments.
 proc-macro2 = "1"
 quote = "1"
-syn = "2"
+syn = { version = "2", features = ["full"] }

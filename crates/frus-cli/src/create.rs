@@ -1667,24 +1667,51 @@ mod tests {
         assert_eq!(created.project.class_name(), "BatteryLevel");
         let java = created
             .dir
-            .join("android/java/com/acme/battery_level/BatteryLevelPlugin.java");
+            .join("android/java/com/acme/battery_level/BatteryLevelAndroid.java");
         let java = fs::read_to_string(java).unwrap();
         assert!(
             java.starts_with("package com.acme.battery_level;"),
             "{java}"
         );
-        assert!(java.contains("public final class BatteryLevelPlugin extends FrusPlugin"));
+        assert!(java.contains("public final class BatteryLevelAndroid extends BatteryLevelApi"));
         // Every platform's side, named in the manifest's tables (milestone 863).
         let manifest = fs::read_to_string(created.dir.join("Cargo.toml")).unwrap();
-        assert!(manifest.contains("handler = \"com.acme.battery_level.BatteryLevelPlugin\""));
+        assert!(manifest.contains("handler = \"com.acme.battery_level.BatteryLevelAndroid\""));
+        assert!(manifest.contains("handler = \"BatteryLevelApple\""));
+        assert!(manifest.contains("handler = \"BatteryLevelWeb\""));
         assert!(manifest.contains("scripts = [\"web/battery_level.js\"]"));
         assert!(manifest.contains("handler = \"battery_level::windows::handler\""));
         assert!(!manifest.contains("build = "), "no build script any more");
-        let swift = fs::read_to_string(created.dir.join("apple/BatteryLevelPlugin.swift")).unwrap();
-        assert!(swift.contains("final class BatteryLevelPlugin: NSObject, FrusPluginHandler"));
+        let swift = fs::read_to_string(created.dir.join("apple/BatteryLevelApple.swift")).unwrap();
+        assert!(swift.contains("final class BatteryLevelApple: NSObject {"));
         let script = fs::read_to_string(created.dir.join("web/battery_level.js")).unwrap();
-        assert!(script.contains("globalThis.BatteryLevelPlugin = {"));
+        assert!(script.contains("globalThis.BatteryLevelWeb = {"));
         assert!(!created.dir.join("build.rs").exists());
+        // Declared once (milestone 864): the stubs it ships are what its declaration gives,
+        // each side's where its table says.
+        let lib = fs::read_to_string(created.dir.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("pub trait BatteryLevelApi {"), "{lib}");
+        let plugin = crate::plugins::declare::this_crate(&created.dir).unwrap();
+        let model = crate::plugins::declare::read(&created.dir)
+            .unwrap()
+            .unwrap();
+        let stubs = crate::plugins::declare::stubs(&plugin, &model).unwrap();
+        let paths: Vec<&str> = stubs.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "android/java/com/acme/battery_level/BatteryLevelApi.java",
+                "apple/BatteryLevelApi.swift",
+                "web/BatteryLevelApi.d.ts"
+            ]
+        );
+        let stale = crate::plugins::declare::stale(&plugin, &stubs);
+        assert!(
+            stale.is_empty(),
+            "the template's stubs are out of date: {:?} (write them with `frus plugins stubs` in a              plugin made from the template, and copy them back with the names as placeholders)",
+            stale.iter().map(|s| &s.path).collect::<Vec<_>>()
+        );
+        assert!(crate::plugins::declare::missing_in_scripts(&plugin, &model).is_empty());
 
         // Not over a crate that is there, and not with an application's options.
         let mut again = options(created.dir.clone());

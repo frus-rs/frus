@@ -424,3 +424,121 @@ public enum FrusPluginCodec {
         }
     }
 }
+
+// --- Typed sides (milestone 864) -------------------------------------------------------------
+// What the Swift `frus plugins stubs` writes from a plugin's declaration hands its handler.
+
+/// The typed answer to one call of a declared method. Given once, from any thread; released
+/// without an answer, the call ends `cancelled`, as with `FrusPluginResult`.
+public final class FrusAnswer<T> {
+    private let result: FrusPluginResult
+    private let encode: (T) -> Any?
+
+    public init(_ result: FrusPluginResult, encode: @escaping (T) -> Any?) {
+        self.result = result
+        self.encode = encode
+    }
+
+    /// Answers with `value` (`()` for a method that answers nothing).
+    public func success(_ value: T) {
+        result.success(encode(value))
+    }
+
+    /// Answers with an error: Rust's `PluginError` with these fields.
+    public func error(code: String, message: String?, details: Any? = nil) {
+        result.error(code: code, message: message, details: details)
+    }
+}
+
+/// Where a declared event's values go, typed: every Rust subscriber's. Any thread.
+public final class FrusEmitter<T> {
+    private let sink: FrusPluginEventSink
+    private let encode: (T) -> Any?
+
+    public init(_ sink: FrusPluginEventSink, encode: @escaping (T) -> Any?) {
+        self.sink = sink
+        self.encode = encode
+    }
+
+    /// Sends `value` to every subscriber.
+    public func success(_ value: T) {
+        sink.success(encode(value))
+    }
+
+    /// Sends an error; the stream goes on.
+    public func error(code: String, message: String?, details: Any? = nil) {
+        sink.error(code: code, message: message, details: details)
+    }
+
+    /// Ends the stream.
+    public func endOfStream() {
+        sink.endOfStream()
+    }
+}
+
+/// A decoded value that is not the type the declaration names: where, and what it was.
+public struct FrusPluginMismatch: Error, CustomStringConvertible {
+    public let description: String
+}
+
+/// Reads decoded values as the types a declaration names, or throws `FrusPluginMismatch`
+/// naming `at`.
+public enum FrusPluginValues {
+    private static func mismatch(_ at: String, _ wanted: String, _ value: Any?) -> FrusPluginMismatch {
+        let got: String
+        if let value = value, !(value is NSNull) {
+            got = "\(type(of: value))"
+        } else {
+            got = "null"
+        }
+        return FrusPluginMismatch(description: "\(at): expected \(wanted), got \(got)")
+    }
+
+    /// Whether `value` is null.
+    public static func isNull(_ value: Any?) -> Bool {
+        guard let value = value else { return true }
+        return value is NSNull
+    }
+
+    /// The argument `name` of a call's arguments (a map), or nil.
+    public static func arg(_ arguments: Any?, _ name: String) -> Any? {
+        (arguments as? [String: Any])?[name]
+    }
+
+    public static func bool(_ value: Any?, _ at: String) throws -> Bool {
+        if let b = value as? Bool { return b }
+        throw mismatch(at, "a boolean", value)
+    }
+
+    public static func int(_ value: Any?, _ at: String) throws -> Int {
+        if let i = value as? Int { return i }
+        if let d = value as? Double, d == d.rounded(), abs(d) < 9.2e18 { return Int(d) }
+        throw mismatch(at, "an integer", value)
+    }
+
+    public static func double(_ value: Any?, _ at: String) throws -> Double {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        throw mismatch(at, "a number", value)
+    }
+
+    public static func string(_ value: Any?, _ at: String) throws -> String {
+        if let s = value as? String { return s }
+        throw mismatch(at, "a string", value)
+    }
+
+    public static func data(_ value: Any?, _ at: String) throws -> Data {
+        if let d = value as? Data { return d }
+        throw mismatch(at, "bytes", value)
+    }
+
+    public static func list(_ value: Any?, _ at: String) throws -> [Any] {
+        if let l = value as? [Any] { return l }
+        throw mismatch(at, "a list", value)
+    }
+
+    public static func map(_ value: Any?, _ at: String) throws -> [String: Any] {
+        if let m = value as? [String: Any] { return m }
+        throw mismatch(at, "a map keyed by text", value)
+    }
+}

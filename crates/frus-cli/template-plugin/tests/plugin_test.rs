@@ -1,12 +1,15 @@
 //! The plugin's Rust, tested on this computer with a stand-in for the platform's side:
-//! `frus test`. What the platform answers is converted to `Battery` here as on a device.
+//! `frus test`. The stand-in implements the declaration's trait, as the Windows and Linux sides
+//! do; what it answers travels the way a phone's answer does.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use frus::plugin::{register, Call, EventSink, Handler, PluginError, Reply, Value};
-use {{crate_name}}::{battery, battery_changes, name, Battery, BatteryState, NO_BATTERY};
+use frus::plugin::{register, Answer, Call, Emitter, PluginError, Reply, Value};
+use {{crate_name}}::{
+    battery, battery_changes, Battery, BatteryState, {{ClassName}}Api, NO_BATTERY, PLUGIN,
+};
 
 /// Runs a future to its end on this thread.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -26,35 +29,42 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// What a phone would answer, in the shape every side sends: `{level, state}`.
+/// A phone, as the declaration's trait has it.
 struct Phone;
 
-impl Handler for Phone {
-    fn call(&self, call: Call, reply: Reply) {
-        match call.method() {
-            "battery" => reply.value(Value::map([
-                ("level", Value::Float(0.8)),
-                ("state", Value::from("charging")),
-            ])),
-            _ => reply.error(PluginError::unimplemented(call.method())),
-        }
+impl {{ClassName}}Api for Phone {
+    fn battery(&self, answer: Answer<Battery>) {
+        answer.ok(&Battery {
+            level: 0.8,
+            state: BatteryState::Charging,
+        });
     }
 
-    fn listen(&self, _event: &str, sink: EventSink) {
+    fn listen_battery_changes(&self, events: Emitter<Battery>) {
         std::thread::spawn(move || {
-            sink.emit(&Battery {
+            events.emit(&Battery {
                 level: 0.81,
                 state: BatteryState::Charging,
             });
-            sink.error(PluginError::new(NO_BATTERY, "unplugged battery"));
-            sink.end();
+            events.error(PluginError::new(NO_BATTERY, "unplugged battery"));
+            events.end();
         });
     }
 }
 
 #[test]
 fn the_answer_and_the_changes_arrive_typed() {
-    register(name(), Phone);
+    // What the Java, Swift and JavaScript sides send: a map of the fields, the state's name.
+    register(PLUGIN.name(), |call: Call, reply: Reply| match call.method() {
+        "battery" => reply.value(Value::map([
+            ("level", Value::Float(0.5)),
+            ("state", Value::from("full")),
+        ])),
+        _ => reply.error(PluginError::unimplemented(call.method())),
+    });
+    assert_eq!(block_on(battery()).unwrap().state, BatteryState::Full);
+
+    register(PLUGIN.name(), Phone.into_handler());
     let now = block_on(battery()).unwrap();
     assert_eq!(
         now,

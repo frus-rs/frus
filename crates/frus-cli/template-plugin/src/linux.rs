@@ -5,12 +5,13 @@ use std::path::Path;
 
 use frus::plugin::{Handler, PluginError};
 
-use crate::{Battery, BatteryState, NO_BATTERY};
+use crate::{Battery, BatteryState, {{ClassName}}Api, NO_BATTERY};
 
-/// What answers the plugin on Linux: given to `Plugin::with_handler` in `src/lib.rs`, and
-/// named by `[package.metadata.frus.plugin.linux] handler`.
+/// What answers the plugin on Linux: the declaration's trait, implemented by
+/// `crate::desktop::Desktop`, given to `PLUGIN` by `#[frus::plugin(linux = linux::handler)]` in
+/// `src/lib.rs`, and named by `[package.metadata.frus.plugin.linux] handler`.
 pub fn handler() -> Box<dyn Handler> {
-    Box::new(crate::desktop::Desktop::new(read))
+    Box::new(crate::desktop::Desktop::new(read).into_handler())
 }
 
 /// The battery, now: the first power supply of type `Battery`.
