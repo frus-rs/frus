@@ -137,7 +137,7 @@ fn encode(shape: &Shape, expr: &str) -> String {
         Shape::Bool | Shape::Int | Shape::Long | Shape::Float | Shape::Text | Shape::Bytes => {
             expr.into()
         }
-        _ => format!("frusEncode{}({expr})", mangle(shape)),
+        _ => format!("Self.frusEncode{}({expr})", mangle(shape)),
     }
 }
 
@@ -150,7 +150,7 @@ fn decode(shape: &Shape, expr: &str, at: &str) -> String {
         Shape::Float => format!("FrusPluginValues.double({expr}, {at})"),
         Shape::Text => format!("FrusPluginValues.string({expr}, {at})"),
         Shape::Bytes => format!("FrusPluginValues.data({expr}, {at})"),
-        _ => format!("frusDecode{}({expr}, {at})", mangle(shape)),
+        _ => format!("Self.frusDecode{}({expr}, {at})", mangle(shape)),
     }
 }
 
@@ -392,7 +392,8 @@ fn encoder(shape: &Shape, handler: &str) -> String {
         Shape::Bool | Shape::Int | Shape::Long | Shape::Float | Shape::Text | Shape::Bytes => {
             "$0".to_string()
         }
-        shape => format!("{handler}.{}", encode(shape, "$0")),
+        // Named through the class: the closure outlives the call, `Self` reads the same.
+        shape => format!("{handler}.frusEncode{}($0)", mangle(shape)),
     }
 }
 
@@ -418,7 +419,7 @@ fn absent(model: &Model, shape: &Shape) -> Option<String> {
         Shape::List(_) => "[]".into(),
         Shape::Map(_) => "[:]".into(),
         Shape::Named(name) => match model.type_def(name)? {
-            TypeDef::Struct(_) => format!("frusDecode{}([String: Any](), at)", mangle(shape)),
+            TypeDef::Struct(_) => format!("Self.frusDecode{}([String: Any](), at)", mangle(shape)),
             TypeDef::Enum(_) => return None,
         },
     })

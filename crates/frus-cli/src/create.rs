@@ -1708,7 +1708,8 @@ mod tests {
         let stale = crate::plugins::declare::stale(&plugin, &stubs);
         assert!(
             stale.is_empty(),
-            "the template's stubs are out of date: {:?} (write them with `frus plugins stubs` in a              plugin made from the template, and copy them back with the names as placeholders)",
+            "the template's stubs are out of date: {:?} (write them with `frus plugins stubs` in a \
+             plugin made from the template, and copy them back with the names as placeholders)",
             stale.iter().map(|s| &s.path).collect::<Vec<_>>()
         );
         assert!(crate::plugins::declare::missing_in_scripts(&plugin, &model).is_empty());

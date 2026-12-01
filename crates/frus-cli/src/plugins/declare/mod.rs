@@ -429,7 +429,9 @@ pub(crate) fn stubs(plugin: &Plugin, model: &Model) -> Result<Vec<Stub>, String>
         match swift_stubs.iter().find(|(f, _)| *f == folder) {
             Some((_, other)) if *other != handler => {
                 return Err(format!(
-                    "{}: iOS and macOS compile `{folder}` with different handlers ({other},                      {handler}); the declaration's Swift is written for one: give each                      platform its own `swift` folder",
+                    "{}: iOS and macOS compile `{folder}` with different handlers ({other}, \
+                     {handler}); the declaration's Swift is written for one: give each \
+                     platform its own `swift` folder",
                     plugin.name
                 ))
             }
@@ -442,7 +444,8 @@ pub(crate) fn stubs(plugin: &Plugin, model: &Model) -> Result<Vec<Stub>, String>
         .any(|a| a.handler.is_some());
     if any_handler && swift_stubs.is_empty() {
         return Err(format!(
-            "{}: the declaration's Swift goes in a `swift` folder; add `swift = [\"apple\"]`              to [package.metadata.frus.plugin.apple]",
+            "{}: the declaration's Swift goes in a `swift` folder; add `swift = [\"apple\"]` \
+             to [package.metadata.frus.plugin.apple]",
             plugin.name
         ));
     }

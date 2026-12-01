@@ -50,7 +50,7 @@ extension {{ClassName}}Apple {
     static func frusEncodeBattery(_ value: Battery) -> Any {
         let map: [String: Any] = [
             "level": value.level,
-            "state": frusEncodeBatteryState(value.state),
+            "state": Self.frusEncodeBatteryState(value.state),
         ]
         return map
     }
@@ -59,7 +59,7 @@ extension {{ClassName}}Apple {
         let map = try FrusPluginValues.map(value, at)
         return try Battery(
             level: FrusPluginValues.double(map["level"], at + ".level"),
-            state: frusDecodeBatteryState(map["state"], at + ".state")
+            state: Self.frusDecodeBatteryState(map["state"], at + ".state")
         )
     }
 
