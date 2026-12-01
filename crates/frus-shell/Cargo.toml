@@ -178,7 +178,7 @@ async-lock = { version = "3", optional = true }
 ureq = { version = "3", optional = true }
 # SQLite (feature `sqlite`): compiled from its amalgamation by `bundled`, so every platform
 # has the same version and nothing is to be installed.
-rusqlite = { version = "0.41", optional = true, features = ["bundled"] }
+rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
 # The sign-in's hashing and random bytes (feature `auth`): the TLS stack's own crate.
 ring = { version = "0.17", optional = true }
 
