@@ -21,6 +21,13 @@ fn golden(name: &str) -> String {
 
 /// A gradient from the `start` uniform to the `end` one across the box, with value noise
 /// over it: what an application writes first.
+///
+/// The noise is hashed from the cell's **integers** (milestone 868), not with the usual
+/// `fract(sin(dot(p, k)) * 43758.5453)`: the precision of `sin` is the driver's to choose,
+/// and multiplied by forty thousand its last bits are the noise. The software rasteriser the
+/// goldens are blessed under and a hardware GPU drew 1098 different pixels of grain from the
+/// same shader. Integer arithmetic is exact everywhere, so the golden pins the shader path
+/// rather than one driver's `sin`.
 const GRADIENT_NOISE: &str = "struct Uniforms {
     start: vec4<f32>,
     end: vec4<f32>,
@@ -28,7 +35,12 @@ const GRADIENT_NOISE: &str = "struct Uniforms {
 };
 
 fn hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    let q = vec2<u32>(vec2<i32>(p) + vec2<i32>(4096, 4096));
+    var h = (q.x * 1597334677u) ^ (q.y * 3812015801u);
+    h = h * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h >> 8u) * (1.0 / 16777216.0);
 }
 
 fn noise(p: vec2<f32>) -> f32 {
