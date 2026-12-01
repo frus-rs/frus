@@ -537,6 +537,12 @@ fn on_a_mac_the_swift_stub_type_checks() {
     plugin.root = dir.0.clone();
     let stub = stubs(&plugin, &model).unwrap().remove(1);
     std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    // The registry a build writes: it also needs the handler to be a `FrusPluginHandler`.
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("plugin".into(), "MeterApple".into(), true)]),
+    )
+    .unwrap();
     std::fs::write(dir.0.join("MeterApi.swift"), &stub.text).unwrap();
     std::fs::write(
         dir.0.join("MeterApple.swift"),
@@ -561,6 +567,7 @@ final class MeterApple: NSObject {
     let checked = Command::new("xcrun")
         .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
         .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
         .arg(dir.0.join("MeterApi.swift"))
         .arg(dir.0.join("MeterApple.swift"))
         .output()
@@ -799,6 +806,12 @@ fn on_a_mac_the_swift_stub_takes_any_name() {
         .find(|s| s.path.ends_with(".swift"))
         .unwrap();
     std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    // The registry a build writes: it also needs the handler to be a `FrusPluginHandler`.
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("plugin".into(), "OddApple".into(), true)]),
+    )
+    .unwrap();
     std::fs::write(dir.0.join("OddApi.swift"), &stub.text).unwrap();
     std::fs::write(
         dir.0.join("OddApple.swift"),
@@ -814,6 +827,7 @@ final class OddApple: NSObject {
     let checked = Command::new("xcrun")
         .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
         .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
         .arg(dir.0.join("OddApi.swift"))
         .arg(dir.0.join("OddApple.swift"))
         .output()
