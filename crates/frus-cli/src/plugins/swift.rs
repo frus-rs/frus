@@ -556,19 +556,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("frus-swift-real-{}", std::process::id()));
         let sources_dir = dir.join("macos");
         std::fs::create_dir_all(&sources_dir).unwrap();
-        let template = include_str!("../../template-plugin/apple/{{ClassName}}Plugin.swift");
-        std::fs::write(
-            sources_dir.join("BatteryPlugin.swift"),
-            template.replace("{{ClassName}}", "Battery"),
-        )
-        .unwrap();
+        // The handler, and the stub the declaration gives (milestone 864).
+        for (name, template) in [
+            (
+                "BatteryApple.swift",
+                include_str!("../../template-plugin/apple/{{ClassName}}Apple.swift"),
+            ),
+            (
+                "BatteryApi.swift",
+                include_str!("../../template-plugin/apple/{{ClassName}}Api.swift"),
+            ),
+        ] {
+            std::fs::write(
+                sources_dir.join(name),
+                template.replace("{{ClassName}}", "Battery"),
+            )
+            .unwrap();
+        }
         let plugins = [plugin(
             &dir,
             "battery-plugin",
             Apple {
                 swift: vec!["macos".into()],
                 frameworks: vec!["IOKit".into()],
-                handler: Some("BatteryPlugin".into()),
+                handler: Some("BatteryApple".into()),
                 ..Apple::default()
             },
             Apple::default(),

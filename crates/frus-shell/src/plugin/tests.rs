@@ -316,7 +316,7 @@ fn a_library_that_is_not_there_is_unavailable() {
 
 #[test]
 fn a_byte_side_s_answer_reaches_its_call_once() {
-    let (sender, mut receiver) = channel::<Answer>();
+    let (sender, mut receiver) = channel::<Outcome>();
     let id = wire::hold(Reply::new(sender));
     wire::complete(id, true, &codec::encode(&Value::Int(5)));
     // A second answer to the same number is ignored.
@@ -324,7 +324,7 @@ fn a_byte_side_s_answer_reaches_its_call_once() {
     assert_eq!(receiver.try_recv(), Some(Ok(Value::Int(5))));
     assert_eq!(receiver.try_recv(), None);
     // A corrupt answer is a codec error for the caller.
-    let (sender, mut receiver) = channel::<Answer>();
+    let (sender, mut receiver) = channel::<Outcome>();
     let id = wire::hold(Reply::new(sender));
     wire::complete(id, true, &[9, 9]);
     assert_eq!(receiver.try_recv().unwrap().unwrap_err().code, "codec");
@@ -421,4 +421,57 @@ fn concurrent_subscribers_never_leave_the_side_stopped() {
         listens.load(Ordering::SeqCst),
         cancels.load(Ordering::SeqCst)
     );
+}
+
+/// What a `#[frus::plugin]` declaration generates calls through (milestone 864): arguments by
+/// name, a typed answer and a typed emitter.
+#[test]
+fn named_arguments_and_typed_answers() {
+    register("t-typed", |call: Call, reply: Reply| match call.method() {
+        "scale" => {
+            let level: f64 = match call.arg("level") {
+                Ok(level) => level,
+                Err(error) => return reply.error(error),
+            };
+            let label: Option<String> = call.arg("label").unwrap();
+            assert_eq!(label, None, "a missing argument reads as null");
+            Answer::<f64>::new(reply).ok(&(level * 2.0));
+        }
+        _ => reply.error(PluginError::unimplemented(call.method())),
+    });
+    let plugin = Plugin::new("t-typed");
+    let doubled: f64 =
+        block_on(plugin.invoke_with("scale", args([("level", to_value(&0.25))]))).unwrap();
+    assert_eq!(doubled, 0.5);
+    let wrong: Result<f64, _> =
+        block_on(plugin.invoke_with("scale", args([("level", to_value(&"high"))])));
+    let wrong = wrong.unwrap_err();
+    assert_eq!(wrong.code, PluginError::CODEC);
+    assert!(
+        wrong.message.contains("the argument `level` of `scale`"),
+        "{}",
+        wrong.message
+    );
+    // An argument that does not convert is the call's error, before any side sees it.
+    let failed = args([
+        ("a", Ok(Value::Int(1))),
+        ("b", Err(PluginError::codec("not a number"))),
+    ])
+    .unwrap_err();
+    assert!(
+        failed.message.contains("the argument `b`: not a number"),
+        "{}",
+        failed.message
+    );
+
+    register("t-emitter", Echo);
+    let emitter = Emitter::<u32>::new(EventSink::new("t-emitter", "ticks"));
+    assert!(!emitter.is_open());
+    let mut ticks = Plugin::new("t-emitter").events::<u32>("ticks");
+    // Echo has no events: its stream ends at once, unimplemented.
+    assert_eq!(
+        block_on(ticks.next()).unwrap().unwrap_err().code,
+        PluginError::UNIMPLEMENTED
+    );
+    assert!(block_on(ticks.next()).is_none());
 }

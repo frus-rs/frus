@@ -34,6 +34,12 @@ skera = "0.10"
 # The font types skera's interface is written in, at the version it uses.
 read-fonts = { version = "0.47", default-features = false, features = ["std"] }
 
+# Reading a plugin's `#[frus::plugin]` declaration to write its Java, Swift and TypeScript
+# sides' typed base (milestone 864), with the parser the macro itself uses, so the two never read
+# a declaration differently. `span-locations`: an error names the line of the plugin's source.
+syn = { version = "2", features = ["full"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
 # The terminal workbench bare `frus` opens (milestone 846): ratatui and crossterm, behind the
 # default feature `workbench`. `cargo install frus-cli --no-default-features` leaves it out, and
 # bare `frus` then prints the usage. A tool's dependency: applications never see it.

@@ -490,125 +490,17 @@ write one from an `async` handler.
 
 ## Plugins
 
-A capability frus does not wrap can come from a **plugin**: a crate the application adds as
-one dependency. Beside its Rust, a plugin declares in its own `Cargo.toml` what the platform's
-package needs, and `frus build` and `frus run` take it in.
+A capability frus does not wrap comes from a **plugin**: a crate the application adds as one
+dependency. Its calls and events are declared once, as a Rust trait under `#[frus::plugin]`;
+each platform answers in its own language (Java or Kotlin, Swift, JavaScript, Rust or C), and
+`frus build` and `frus run` take the plugin's native code, manifest entries and scripts in from
+the dependency graph.
 
-```toml
-[package.metadata.frus.plugin.android]
-permissions = ["android.permission.BLUETOOTH_CONNECT"]
-manifest = ['<uses-feature android:name="android.hardware.bluetooth" android:required="false"/>']
-application = ['<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"/>']
-java = ["android/java"]
-kotlin = ["android/kotlin"]
-
-[package.metadata.frus.plugin.apple]
-info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your tags." }
-
-[package.metadata.frus.plugin.ios]
-entitlements = { "com.apple.developer.nfc.readersession.formats" = ["TAG"] }
+```sh
+frus create battery_plugin --template plugin   # a plugin with a side on each platform
+cargo add --path ../battery_plugin             # in the application: nothing else to do
 ```
 
-| Table | Keys |
-| --- | --- |
-| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `handler` |
-| `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks`; `handler` |
-| `web` | `scripts`; `handler` |
-| `windows`, `linux` | `files`; `handler` |
-
-Paths are relative to the plugin's `Cargo.toml`. The plugin's Java and Kotlin are compiled into
-the package when the application is built, with the JDK frus installs if the machine has none
-(Kotlin's compiler is fetched the first time a plugin needs it): nobody needs Gradle or Android
-Studio. Rust finds a plugin's class with `frus::platform::android::app_class(env, activity,
-"com.acme.ping.Ping")`, inside `with_env`.
-
-Two plugins that declare one thing differently stop the build, naming both; the application
-chooses by declaring it in its own table, which it can also use for native code of its own.
-`frus plugins` (or `frus plugins ios`, `macos`...) lists every plugin of the application and
-what the build adds from it.
-
-The other tables are taken in the same way:
-
-- **Web** `scripts`: an `https://` address, or a file of the plugin, added to the end of the
-  page's `<head>` by `frus run -d web` and `frus build web` (a file is served under
-  `frus-plugins/<plugin>/`).
-- **Windows and Linux** `files`: placed beside the program by `frus build desktop` and `frus
-  run`, and carried by the installers (a Linux package puts them in `/usr/lib/<program>/`).
-- **iOS and macOS** `swift`, `objc` and `frameworks`: compiled on a Mac, with Xcode's
-  command-line tools, into one library linked into the program with the frameworks. frus
-  builds macOS programs today; the iOS build itself is still to come.
-
-### Calling a plugin's native side
-
-A plugin's Rust calls its native side **by name**, with typed arguments and answers, through
-`frus::plugin`. The native side is the class or object the table's `handler` names:
-
-```rust
-use frus::plugin::{Events, Invoke, Plugin};
-
-static PLUGIN: Plugin = Plugin::new(env!("CARGO_PKG_NAME"));
-
-#[derive(serde::Deserialize)]
-pub struct Battery { pub level: f64 }
-
-/// A call: the native side answers once, on any thread; the answer is decoded as `Battery`.
-pub fn battery() -> Invoke<Battery> {
-    PLUGIN.invoke("battery", &())
-}
-
-/// A stream of events, delivered on the interface's thread. The native side is told to start
-/// at the first subscriber and to stop after the last one.
-pub fn battery_changes() -> Events<Battery> {
-    PLUGIN.events("changed")
-}
-```
-
-The application awaits them in a task of the interface's thread (`StateHandle::spawn`, as in
-[Managing state](managing-state.md)). Arguments and answers are `serde` types; between Rust and
-Java, Swift or C they travel in a compact binary format (a version byte, then tagged values),
-and in the browser as JavaScript values.
-
-The native sides, which need no JNI and no `objc2`:
-
-| Platform | `handler` | What it is |
-| --- | --- | --- |
-| Android | `com.acme.battery.BatteryPlugin` | a Java or Kotlin class extending `dev.frus.plugin.FrusPlugin`: `onCall(call, result)`, `onListen(event, sink)`, `onCancel(event)`, run on Android's main thread. frus compiles the classes it extends with the plugin's code. |
-| iOS, macOS | `BatteryPlugin` | a Swift class conforming to `FrusPluginHandler`: `handle(_:result:)`, `listen(_:sink:)`, `cancel(_:)`, run on the main thread. |
-| Web | `BatteryPlugin` | the global object a plugin's script defines: a method per call, returning the answer or a promise of it; `listen(event, sink)` returning what stops it. |
-| Windows, Linux | `battery::windows::handler` | a Rust `frus::plugin::Handler`, given to `Plugin::new(..).with_handler(..)`; or a C, C++ or C# library behind `frus::plugin::CHandler`, loaded from a file the plugin ships in `files`. |
-
-```java
-public final class BatteryPlugin extends FrusPlugin {
-    @Override
-    public void onCall(PluginCall call, PluginResult result) {
-        if (call.method.equals("battery")) {
-            Map<String, Object> battery = new HashMap<>();
-            battery.put("level", 0.8);
-            result.success(battery);
-        } else {
-            result.notImplemented();
-        }
-    }
-}
-```
-
-A side answers once, from any thread; one that drops a call without answering answers it
-`cancelled`, so a caller never waits forever. An error has a **code**, a **message** and
-**details** (`result.error("no_battery", "...", null)` in Java and Swift, a thrown `{code,
-message, details}` in JavaScript); Rust receives it as `PluginError`, with frus's own codes
-for what went wrong on the way: `unavailable` (no side for this platform, or the runtime is
-not in the build), `unimplemented` (no such method or event), `codec` (a value that did not
-convert), `exception` (the side threw), `cancelled`.
-
-**Testing a plugin.** `frus::plugin::register(name, handler)` stands a Rust handler in for
-the platform, so a plugin's typed API is tested on any computer with `frus test`.
-
-**Direct calls.** The connector costs an encoding and a hop to the native side's thread. For a
-call made thousands of times a second, the direct ways in stay: `frus::platform::android`
-(`with_env`, `app_class`, `JavaProxy`), `frus::platform::apple` (`objc2`, the main thread,
-the key window or the view controller to present from), `frus::platform::windows` (the
-`windows` crate, the window's `HWND`, WinRT operations as futures), `frus::platform::linux`
-(the display and the window) and `frus::platform::web` (`web_sys`).
-
-`frus create --template plugin` makes a plugin with a side on each of the six platforms, a
-battery plugin: Java, Swift, JavaScript and Rust, its tables, and tests that run anywhere.
+[Plugins: write, test and publish one](plugins.md) is the whole story: the declaration and the
+types it carries, each platform's side, the tables of `Cargo.toml`, threads and errors, testing
+on the desktop and on a device, versioning and publishing.

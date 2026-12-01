@@ -17,6 +17,22 @@ any release may break.
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names
   for that version (`git tag v1.0.0`).
+- **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
+  battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
+  application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
+  `Events<Battery>`), the `PLUGIN` static (with the Rust side of the platforms the attribute
+  names, `windows = windows::handler`), and turns the trait into the contract of a side written
+  in Rust (`fn battery(&self, answer: Answer<Battery>)`, `listen_battery_changes`,
+  `into_handler`). `frus plugins stubs` reads the same declaration and writes each native side's
+  typed base: a Java class the Android handler extends (`dev.frus.plugin.Answer`, `Emitter`),
+  a Swift protocol and dispatch for the Apple handler (`FrusAnswer`, `FrusEmitter`), a
+  TypeScript declaration of the web handler; a method one side lacks no longer compiles.
+  `--check` fails on a stale stub, and `frus build` / `frus run` warn about one, or about a web
+  script missing a declared name. Plugin types map to every language (structs, plain enums,
+  `Option`, lists, text-keyed maps, bytes); what has no shape on the other side is an error
+  naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
+  name. The plugin template is rewritten onto it, and the new guide
+  [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
 - **Plugins: named, typed calls between Rust and a plugin's native side, on every platform**
   (J863, #216). `frus::plugin::Plugin::new("battery-plugin").invoke("battery", &args).await`
   answers a `serde` type or a `PluginError` with a code, a message and details;

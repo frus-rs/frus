@@ -1,0 +1,841 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
+
+//! A declaration read from a crate's sources, the stubs it gives, and the Java (compiled and
+//! run when a JDK is here) and Swift (type-checked on a Mac) they hold.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+use crate::plugins::{Android, Apple, Web};
+
+/// A crate on disk, removed afterwards.
+struct Crate(PathBuf);
+
+impl Crate {
+    fn new(name: &str, files: &[(&str, &str)]) -> Crate {
+        let dir = std::env::temp_dir().join(format!("frus-declare-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Crate(dir)
+    }
+}
+
+impl Drop for Crate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const LIB: &str = r#"
+use serde::{Deserialize, Serialize};
+
+mod types {
+    /// A reading.
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Reading {
+        /// From 0 to 1.
+        pub charge_level: f64,
+        pub state: State,
+        pub label: Option<String>,
+        pub history: Vec<f64>,
+        pub tags: std::collections::HashMap<String, i64>,
+        #[serde(with = "serde_bytes")]
+        pub raw: Vec<u8>,
+    }
+}
+pub use types::Reading;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Charging,
+    /// Plugged in, not charging.
+    NotCharging,
+}
+
+/// A meter.
+#[frus::plugin(windows = windows::handler)]
+pub trait MeterApi {
+    /// Now.
+    async fn read() -> Reading;
+    async fn set_label(label: Option<String>, times: u32);
+    async fn many(items: Vec<Reading>) -> Vec<State>;
+    /// Each change.
+    #[event]
+    fn changes() -> Reading;
+}
+"#;
+
+fn meter() -> Plugin {
+    Plugin {
+        name: "meter".into(),
+        version: "0.1.0".into(),
+        android: Android {
+            java: vec!["android/java".into()],
+            handler: Some("com.acme.meter.MeterAndroid".into()),
+            ..Android::default()
+        },
+        apple: Apple {
+            swift: vec!["apple".into()],
+            handler: Some("MeterApple".into()),
+            ..Apple::default()
+        },
+        web: Web {
+            scripts: vec!["web/meter.js".into()],
+            handler: Some("MeterWeb".into()),
+        },
+        ..Plugin::default()
+    }
+}
+
+#[test]
+fn the_declaration_and_its_types_are_read_from_the_sources() {
+    let dir = Crate::new("read", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    assert_eq!(model.name(), "MeterApi");
+    assert_eq!(model.file, "src/lib.rs");
+    let methods: Vec<String> = model
+        .declaration
+        .methods
+        .iter()
+        .map(|m| m.ident.to_string())
+        .collect();
+    assert_eq!(methods, ["read", "set_label", "many"]);
+    assert_eq!(model.declaration.events[0].ident.to_string(), "changes");
+    // Reached through the declaration, then through Reading's fields; the inline module too.
+    let names: Vec<&str> = model.types.iter().map(TypeDef::name).collect();
+    assert_eq!(names, ["Reading", "State"]);
+    let TypeDef::Struct(reading) = &model.types[0] else {
+        panic!()
+    };
+    assert_eq!(reading.fields[0].wire, "chargeLevel");
+    assert_eq!(reading.fields[5].shape, Shape::Bytes);
+    assert!(model
+        .shapes()
+        .contains(&Shape::List(Box::new(Shape::Named("State".into())))));
+
+    // No declaration: nothing to do.
+    let none = Crate::new("none", &[("src/lib.rs", "pub fn f() {}")]);
+    assert!(read(&none.0).unwrap().is_none());
+}
+
+#[test]
+fn a_mistake_is_named_with_its_place() {
+    for (source, wanted) in [
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> Missing; }",
+            "`Missing`, used by the declaration `A`, is not a struct or an enum",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> (u8, u8); }",
+            "src/lib.rs:1:47: a tuple has no native shape",
+        ),
+        (
+            "#[frus::plugin] pub trait A { fn f(); }",
+            "a call is `async fn`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { #[event] fn e(x: u8) -> u8; }",
+            "an event takes no parameters",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f(&self); }",
+            "takes no `self`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> Result<u8, String>; }",
+            "not `-> Result<T, _>`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f(); }\n#[frus::plugin] pub trait B { async fn g(); }",
+            "two plugin declarations, `A`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { X { a: u8 } }",
+            "`E::X` carries data",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn listen_e(); #[event] fn e() -> u8; }",
+            "`listen_e` is declared twice",
+        ),
+        // Attributes other than `///`: a `cfg` would gate the Rust side only (review of #532).
+        (
+            "#[frus::plugin] pub trait A { #[cfg(windows)] async fn f(); }",
+            "`#[cfg]` on `f`: a declaration takes `///` comments only",
+        ),
+        (
+            "#[frus::plugin] pub trait A { #[deprecated] async fn f(); }",
+            "`#[deprecated]` on `f`",
+        ),
+        (
+            "#[frus::plugin] #[allow(unused)] pub trait A { async fn f(); }",
+            "`#[allow]` on the declaration",
+        ),
+        // Two names another language spells alike (review of #532).
+        (
+            "#[frus::plugin] pub trait A { async fn level_2(); async fn level2(); }",
+            "`level_2` and `level2` are both `level2`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f(foo_bar: u8, _foo_bar: u8); }",
+            "the parameters of `f`: `foo_bar` and `_foo_bar` are both `fooBar`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { foo_bar: u8, _foo_bar: u8 }",
+            "the fields of `S`: `foo_bar` and `_foo_bar` are both `fooBar`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { Full, full }",
+            "the variants of `E`: `Full` and `full` are both",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { a: u8, #[serde(rename = \"a\")] b: u8 }",
+            "the fields of `S` (on the wire): `a` and `b`",
+        ),
+    ] {
+        let dir = Crate::new("mistake", &[("src/lib.rs", source)]);
+        let error = read(&dir.0).err().unwrap_or_default();
+        assert!(error.contains(wanted), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn every_side_gets_its_stub_where_its_table_says() {
+    let dir = Crate::new("stubs", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stubs = stubs(&plugin, &model).unwrap();
+    let paths: Vec<&str> = stubs.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "android/java/com/acme/meter/MeterApi.java",
+            "apple/MeterApi.swift",
+            "web/MeterApi.d.ts"
+        ]
+    );
+    let java = &stubs[0].text;
+    assert!(java.starts_with(
+        "// Generated by `frus plugins stubs` from the declaration `MeterApi` (src/lib.rs)."
+    ));
+    assert!(java.contains("package com.acme.meter;"));
+    assert!(java.contains("public abstract class MeterApi extends dev.frus.plugin.FrusPlugin {"));
+    assert!(java.contains(
+        "public abstract void setLabel(String label, long times, dev.frus.plugin.Answer<Void> answer);"
+    ));
+    assert!(java
+        .contains("public abstract void listenChanges(dev.frus.plugin.Emitter<Reading> events);"));
+    assert!(java.contains("NOT_CHARGING(\"not_charging\")"));
+    assert!(java.contains("out.put(\"chargeLevel\", value.chargeLevel);"));
+
+    let swift = &stubs[1].text;
+    assert!(swift.contains("protocol MeterApi: AnyObject {"));
+    assert!(swift.contains("func setLabel(label: String?, times: Int, answer: FrusAnswer<Void>)"));
+    assert!(swift.contains("func listenChanges(events: FrusEmitter<MeterApple.Reading>)"));
+    assert!(swift.contains("case notCharging = \"not_charging\""));
+    assert!(swift.contains("extension MeterApple: FrusPluginHandler {"));
+    assert!(swift.ends_with("extension MeterApple: MeterApi {}\n"));
+
+    let ts = &stubs[2].text;
+    assert!(ts.contains("declare namespace MeterApi {"));
+    assert!(ts.contains("chargeLevel: number;"));
+    assert!(ts.contains("label: string | null;"));
+    assert!(ts.contains("raw: Uint8Array;"));
+    assert!(ts.contains("type State = \"charging\" | \"not_charging\";"));
+    assert!(ts.contains("set_label(args: { label: string | null; times: number }): void | null | Promise<void | null>;"));
+    assert!(
+        ts.contains("listen(event: \"changes\", sink: Sink<Reading>): (() => void) | undefined;")
+    );
+
+    // Written, they are current; changed, they are stale; a script missing a name is told.
+    assert_eq!(stale(&plugin, &stubs).len(), 3);
+    for stub in &stubs {
+        let path = dir.0.join(&stub.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, stub.text.replace('\n', "\r\n")).unwrap();
+    }
+    assert!(
+        stale(&plugin, &stubs).is_empty(),
+        "line endings do not count"
+    );
+    std::fs::write(dir.0.join(&stubs[1].path), "// edited").unwrap();
+    assert_eq!(stale(&plugin, &stubs)[0].path, "apple/MeterApi.swift");
+    std::fs::write(
+        dir.0.join("web/meter.js"),
+        "globalThis.MeterWeb = { read() {}, set_label: () => null, listen(event, sink) { if (event === \"changes\") {} } };",
+    )
+    .unwrap();
+    assert_eq!(missing_in_scripts(&plugin, &model), ["the method `many`"]);
+    let warnings = warnings(&[plugin.clone()]);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("apple/MeterApi.swift is not what the declaration `MeterApi` gives")
+    );
+    assert!(warnings[1].contains("does not mention the method `many`"));
+
+    // A side without the folder its stub goes in is told where.
+    plugin.android.java.clear();
+    assert!(super::stubs(&plugin, &model)
+        .unwrap_err()
+        .contains("`java` folder"));
+}
+
+/// The declaration's reader is one file in two crates: the copies must be the same.
+#[test]
+fn the_reader_is_the_macros_own() {
+    let macros =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frus-macros/src/plugin_declaration.rs");
+    let Ok(original) = std::fs::read_to_string(&macros) else {
+        // A published frus-cli has no frus-macros beside it.
+        return;
+    };
+    assert!(
+        same_text(&original, include_str!("model.rs")),
+        "copy crates/frus-macros/src/plugin_declaration.rs to crates/frus-cli/src/plugins/declare/model.rs"
+    );
+}
+
+fn tool(name: &str) -> bool {
+    Command::new(name)
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The Java runtime (with a stand-in for its JNI half that prints each answer) and the two
+/// Android classes it names, under `src`.
+fn java_world(src: &Path) {
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    for (name, text) in crate::plugins::android::RUNTIME {
+        if *name != "PluginRuntime.java" {
+            write(&format!("dev/frus/plugin/{name}"), text);
+        }
+    }
+    write(
+        "android/app/Activity.java",
+        "package android.app; public class Activity { public android.content.Context getApplicationContext() { return null; } }",
+    );
+    write(
+        "android/content/Context.java",
+        "package android.content; public class Context {}",
+    );
+    write(
+        "dev/frus/plugin/PluginRuntime.java",
+        r#"package dev.frus.plugin;
+final class PluginRuntime {
+    static void nativeReply(long call, boolean ok, byte[] payload) {
+        System.out.println("reply " + call + " " + ok + " " + show(PluginCodec.decode(payload)));
+    }
+    static void nativeEvent(String plugin, String event, int kind, byte[] payload) {
+        System.out.println("event " + event + " " + kind);
+    }
+    static String show(Object v) {
+        if (v instanceof byte[]) return ((byte[]) v).length + " bytes";
+        if (v instanceof java.util.List) {
+            StringBuilder s = new StringBuilder("[");
+            for (Object o : (java.util.List<?>) v) s.append(s.length() > 1 ? ", " : "").append(show(o));
+            return s.append("]").toString();
+        }
+        if (v instanceof java.util.Map) {
+            StringBuilder s = new StringBuilder("{");
+            for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) v).entrySet())
+                s.append(s.length() > 1 ? ", " : "").append(e.getKey()).append("=").append(show(e.getValue()));
+            return s.append("}").toString();
+        }
+        return String.valueOf(v);
+    }
+}
+"#,
+    );
+}
+
+/// Every file under `dir`.
+fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            all_files(&entry.path(), out);
+        } else {
+            out.push(entry.path());
+        }
+    }
+}
+
+/// Compiles every file under `src` into `classes`.
+fn javac(src: &Path, classes: &Path) -> std::process::Output {
+    let mut sources = Vec::new();
+    all_files(src, &mut sources);
+    Command::new("javac")
+        .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+        .arg(classes)
+        .args(&sources)
+        .output()
+        .unwrap()
+}
+
+/// The Java stub compiled with the runtime and a handler, and run: each call decoded,
+/// dispatched and answered; then a handler that lacks a method does not compile.
+#[test]
+fn the_java_stub_compiles_and_dispatches() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stub = stubs(&plugin, &model).unwrap().remove(0);
+    let src = dir.0.join("java");
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    java_world(&src);
+    write("com/acme/meter/MeterApi.java", &stub.text);
+    let handler = r#"package com.acme.meter;
+import dev.frus.plugin.Answer;
+import dev.frus.plugin.Emitter;
+public final class MeterAndroid extends MeterApi {
+    @Override public void read(Answer<Reading> answer) {
+        answer.success(new Reading(0.5, State.NOT_CHARGING, null, java.util.Arrays.asList(1.0, 2.0),
+                new java.util.HashMap<String, Long>(), new byte[] {1, 2}));
+    }
+    @Override public void setLabel(String label, long times, Answer<Void> answer) {
+        System.out.println("label " + label + " x" + times);
+        answer.success(null);
+    }
+    @Override public void many(java.util.List<Reading> items, Answer<java.util.List<State>> answer) {
+        java.util.List<State> out = new java.util.ArrayList<State>();
+        for (Reading r : items) out.add(r.state);
+        answer.success(out);
+    }
+    @Override public void listenChanges(Emitter<Reading> events) {
+        events.endOfStream();
+    }
+}
+"#;
+    write("com/acme/meter/MeterAndroid.java", handler);
+    write(
+        "dev/frus/plugin/Drive.java",
+        r#"package dev.frus.plugin;
+public final class Drive {
+    public static void main(String[] a) {
+        com.acme.meter.MeterAndroid p = new com.acme.meter.MeterAndroid();
+        p.onCall(new PluginCall("read", null), new PluginResult(1));
+        java.util.Map<String, Object> args = new java.util.LinkedHashMap<String, Object>();
+        args.put("label", "kitchen");
+        args.put("times", 2L);
+        p.onCall(new PluginCall("set_label", args), new PluginResult(2));
+        args.put("times", "two");
+        p.onCall(new PluginCall("set_label", args), new PluginResult(3));
+        p.onCall(new PluginCall("nothing", null), new PluginResult(4));
+        java.util.Map<String, Object> r = new java.util.LinkedHashMap<String, Object>();
+        r.put("chargeLevel", 1L);
+        r.put("state", "charging");
+        r.put("label", null);
+        r.put("history", new java.util.ArrayList<Object>());
+        r.put("tags", new java.util.LinkedHashMap<Object, Object>());
+        r.put("raw", new byte[0]);
+        java.util.Map<String, Object> items = new java.util.LinkedHashMap<String, Object>();
+        items.put("items", java.util.Arrays.asList(r, r));
+        p.onCall(new PluginCall("many", items), new PluginResult(5));
+        r.put("state", "exploded");
+        p.onCall(new PluginCall("many", items), new PluginResult(6));
+        p.onListen("changes", new PluginEventSink("meter", "changes"));
+    }
+}
+"#,
+    );
+    let mut sources = Vec::new();
+    fn all(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            if entry.path().is_dir() {
+                all(&entry.path(), out);
+            } else {
+                out.push(entry.path());
+            }
+        }
+    }
+    all(&src, &mut sources);
+    let classes = dir.0.join("classes");
+    let compiled = Command::new("javac")
+        .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+        .arg(&classes)
+        .args(&sources)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let ran = Command::new("java")
+        .arg("-cp")
+        .arg(&classes)
+        .arg("dev.frus.plugin.Drive")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(
+        ran.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    for line in [
+        "reply 1 true {chargeLevel=0.5, state=not_charging, label=null, history=[1.0, 2.0], tags={}, raw=2 bytes}",
+        "label kitchen x2",
+        "reply 2 true null",
+        "reply 3 false {code=codec, message=the argument `times` of `set_label`: expected an integer, got String, details=null}",
+        "reply 4 false {code=unimplemented",
+        "reply 5 true [charging, charging]",
+        "reply 6 false {code=codec, message=the argument `items` of `many`[0].state: no State \"exploded\", details=null}",
+        "event changes 2",
+    ] {
+        assert!(out.contains(line), "{line}\n---\n{out}");
+    }
+
+    // The declaration drifts from the handler: the compiler says so.
+    write(
+        "com/acme/meter/MeterAndroid.java",
+        &handler.replace(
+            "listenChanges(Emitter<Reading> events)",
+            "listenChange(Emitter<Reading> events)",
+        ),
+    );
+    let drifted = Command::new("javac")
+        .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+        .arg(&classes)
+        .args(&sources)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&drifted.stderr);
+    assert!(!drifted.status.success());
+    assert!(errors.contains("listenChanges"), "{errors}");
+}
+
+/// On a Mac, the Swift stub type-checks with the runtime and a handler (CI's macOS job).
+#[test]
+fn on_a_mac_the_swift_stub_type_checks() {
+    if Command::new("xcrun").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = Crate::new("swift", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stub = stubs(&plugin, &model).unwrap().remove(1);
+    std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    // The registry a build writes: it also needs the handler to be a `FrusPluginHandler`.
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("plugin".into(), "MeterApple".into(), true)]),
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("MeterApi.swift"), &stub.text).unwrap();
+    std::fs::write(
+        dir.0.join("MeterApple.swift"),
+        r#"import Foundation
+final class MeterApple: NSObject {
+    func read(answer: FrusAnswer<Reading>) {
+        answer.success(Reading(chargeLevel: 0.5, state: .notCharging, label: nil, history: [1, 2], tags: [:], raw: Data([1, 2])))
+    }
+    func setLabel(label: String?, times: Int, answer: FrusAnswer<Void>) {
+        answer.success(())
+    }
+    func many(items: [Reading], answer: FrusAnswer<[State]>) {
+        answer.success(items.map { $0.state })
+    }
+    func listenChanges(events: FrusEmitter<Reading>) {
+        events.endOfStream()
+    }
+}
+"#,
+    )
+    .unwrap();
+    let checked = Command::new("xcrun")
+        .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
+        .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
+        .arg(dir.0.join("MeterApi.swift"))
+        .arg(dir.0.join("MeterApple.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        stub.text
+    );
+}
+
+/// Raw identifiers are their plain names on the wire and in every language (review of #532).
+#[test]
+fn raw_identifiers_lose_their_prefix() {
+    let dir = Crate::new(
+        "raw",
+        &[(
+            "src/lib.rs",
+            "#[frus::plugin] pub trait A { async fn r#type(r#in: u8) -> S; #[event] fn r#loop() -> u8; }
+             pub struct S { r#type: u8, r#enum: E }
+             pub enum E { Plain }",
+        )],
+    );
+    let model = read(&dir.0).unwrap().unwrap();
+    let m = &model.declaration.methods[0];
+    assert_eq!((m.name.as_str(), m.params[0].name.as_str()), ("type", "in"));
+    assert_eq!(model.declaration.events[0].name, "loop");
+    let TypeDef::Struct(s) = &model.types[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (s.fields[0].ident.as_str(), s.fields[0].wire.as_str()),
+        ("type", "type")
+    );
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stubs = stubs(&plugin, &model).unwrap();
+    assert!(
+        stubs[0].text.contains("case \"type\": {"),
+        "{}",
+        stubs[0].text
+    );
+    assert!(!stubs.iter().any(|s| s.text.contains("r#")));
+}
+
+/// A 64-bit integer may arrive in a browser as a BigInt (review of #532).
+#[test]
+fn long_integers_are_number_or_bigint_in_typescript() {
+    let dir = Crate::new(
+        "bigint",
+        &[(
+            "src/lib.rs",
+            "#[frus::plugin] pub trait A { async fn f(small: u32, big: i64, size: usize) -> Vec<u64>; }",
+        )],
+    );
+    let model = read(&dir.0).unwrap().unwrap();
+    let text = ts::generate(&model, "AWeb");
+    assert!(
+        text.contains(
+            "f(args: { small: number; big: number | bigint; size: number | bigint }): \
+             Array<number | bigint> | Promise<Array<number | bigint>>;"
+        ),
+        "{text}"
+    );
+}
+
+/// iOS compiles `apple`'s and `ios`'s folders, macOS `apple`'s and `macos`'s: the Swift stub
+/// goes where each one compiles it, once per folder (review of #532).
+#[test]
+fn the_swift_stub_goes_where_each_platform_compiles_it() {
+    let dir = Crate::new("folders", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.apple = Apple {
+        handler: Some("MeterApple".into()),
+        ..Apple::default()
+    };
+    plugin.ios.swift = vec!["ios".into()];
+    plugin.macos.swift = vec!["macos".into()];
+    let swift = |plugin: &Plugin| -> Vec<Stub> {
+        stubs(plugin, &model)
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.path.ends_with(".swift"))
+            .collect()
+    };
+    let paths = |stubs: Vec<Stub>| -> Vec<String> { stubs.into_iter().map(|s| s.path).collect() };
+    assert_eq!(
+        paths(swift(&plugin)),
+        ["ios/MeterApi.swift", "macos/MeterApi.swift"]
+    );
+    // A shared folder: once, compiled by both.
+    plugin.apple.swift = vec!["apple".into()];
+    assert_eq!(paths(swift(&plugin)), ["apple/MeterApi.swift"]);
+    // A handler per platform, each in its own folder.
+    plugin.apple = Apple::default();
+    plugin.ios.handler = Some("MeterIos".into());
+    plugin.macos.handler = Some("MeterMac".into());
+    let both = swift(&plugin);
+    assert!(both[0].text.contains("extension MeterIos: MeterApi {}"));
+    assert!(both[1].text.contains("extension MeterMac: MeterApi {}"));
+}
+
+const ODD: &str = r#"
+use serde::{Deserialize, Serialize};
+
+/// Odd names, and a doc of C:\users and \u{1F600} that javac must not read as an escape.
+#[derive(Serialize, Deserialize)]
+pub struct Odd {
+    pub r#type: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(skip_serializing)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub inner: Inner,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Inner {
+    #[serde(default)]
+    pub tags: std::collections::HashMap<String, bool>,
+}
+
+/// Parameters named like the dispatch's own locals: C:\temp\u0041.
+#[frus::plugin]
+pub trait OddApi {
+    async fn echo(call: u32, result: String, e: bool, answer: Odd, reply: i64) -> Odd;
+}
+"#;
+
+/// Names that were the dispatch's own (`call`, `result`, `e`, `answer`, `reply`), a raw
+/// identifier, backslashes in docs, and fields the Rust side leaves out: compiled and run
+/// (review of #532).
+#[test]
+fn the_java_stub_takes_any_name_and_absent_fields() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java-odd", &[("src/lib.rs", ODD)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.android.handler = Some("com.acme.odd.OddAndroid".into());
+    let stub = stubs(&plugin, &model).unwrap().remove(0);
+    assert!(stub.text.contains("&#92;u{1F600}"), "{}", stub.text);
+    assert!(
+        stub.text.contains(
+            "public abstract void echo(long call, String result, boolean e, Odd answer, long \
+             reply, dev.frus.plugin.Answer<Odd> frusAnswer1);"
+        ),
+        "{}",
+        stub.text
+    );
+    let src = dir.0.join("java");
+    java_world(&src);
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("com/acme/odd/OddApi.java", &stub.text);
+    write(
+        "com/acme/odd/OddAndroid.java",
+        r#"package com.acme.odd;
+public final class OddAndroid extends OddApi {
+    @Override public void echo(long call, String result, boolean e, Odd answer, long reply,
+            dev.frus.plugin.Answer<Odd> frusAnswer1) {
+        answer.count = call + reply;
+        answer.notes.add(result + " " + e + " " + answer.secret + " " + answer.inner.tags.size());
+        frusAnswer1.success(answer);
+    }
+}
+"#,
+    );
+    write(
+        "dev/frus/plugin/Drive.java",
+        r#"package dev.frus.plugin;
+public final class Drive {
+    public static void main(String[] a) {
+        com.acme.odd.OddAndroid p = new com.acme.odd.OddAndroid();
+        java.util.Map<String, Object> odd = new java.util.LinkedHashMap<String, Object>();
+        odd.put("type", 7L);
+        java.util.Map<String, Object> args = new java.util.LinkedHashMap<String, Object>();
+        args.put("call", 1L);
+        args.put("result", "r");
+        args.put("e", true);
+        args.put("answer", odd);
+        args.put("reply", 2L);
+        p.onCall(new PluginCall("echo", args), new PluginResult(1));
+    }
+}
+"#,
+    );
+    let classes = dir.0.join("classes");
+    let compiled = javac(&src, &classes);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let ran = Command::new("java")
+        .arg("-cp")
+        .arg(&classes)
+        .arg("dev.frus.plugin.Drive")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(
+        out.contains(
+            "reply 1 true {type=7, notes=[r true null 0], secret=null, count=3, inner={tags={}}}"
+        ),
+        "{out}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
+/// On a Mac, the same names type-check in Swift (CI's macOS job).
+#[test]
+fn on_a_mac_the_swift_stub_takes_any_name() {
+    if Command::new("xcrun").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = Crate::new("swift-odd", &[("src/lib.rs", ODD)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.apple.handler = Some("OddApple".into());
+    let stub = stubs(&plugin, &model)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.path.ends_with(".swift"))
+        .unwrap();
+    std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    // The registry a build writes: it also needs the handler to be a `FrusPluginHandler`.
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("plugin".into(), "OddApple".into(), true)]),
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("OddApi.swift"), &stub.text).unwrap();
+    std::fs::write(
+        dir.0.join("OddApple.swift"),
+        r#"import Foundation
+final class OddApple: NSObject {
+    func echo(call: Int, result: String, e: Bool, answer: Odd, reply: Int, frusAnswer1: FrusAnswer<Odd>) {
+        frusAnswer1.success(answer)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let checked = Command::new("xcrun")
+        .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
+        .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
+        .arg(dir.0.join("OddApi.swift"))
+        .arg(dir.0.join("OddApple.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        stub.text
+    );
+}
