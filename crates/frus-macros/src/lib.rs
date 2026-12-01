@@ -131,6 +131,11 @@ pub fn derive_routes(input: TokenStream) -> TokenStream {
 ///   no shape on the other side (a tuple, `i128`, a reference, a `Result`) is a compile error
 ///   naming it.
 ///
+/// - Names are free: a parameter may be called `answer` (the side's answer is then named
+///   another way), and a raw identifier (`r#type`) is its plain name on the wire. The trait and
+///   its functions take `///` comments only (and `#[event]`): a `#[cfg]` or `#[deprecated]`
+///   would hold for the Rust side alone, so it is an error.
+///
 /// `frus plugins stubs` reads the same declaration and writes the Java (or Kotlin), Swift and
 /// TypeScript sides' typed base, so no side can name a method the declaration does not have.
 #[proc_macro_attribute]

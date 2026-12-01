@@ -165,6 +165,40 @@ fn a_mistake_is_named_with_its_place() {
             "#[frus::plugin] pub trait A { async fn listen_e(); #[event] fn e() -> u8; }",
             "`listen_e` is declared twice",
         ),
+        // Attributes other than `///`: a `cfg` would gate the Rust side only (review of #532).
+        (
+            "#[frus::plugin] pub trait A { #[cfg(windows)] async fn f(); }",
+            "`#[cfg]` on `f`: a declaration takes `///` comments only",
+        ),
+        (
+            "#[frus::plugin] pub trait A { #[deprecated] async fn f(); }",
+            "`#[deprecated]` on `f`",
+        ),
+        (
+            "#[frus::plugin] #[allow(unused)] pub trait A { async fn f(); }",
+            "`#[allow]` on the declaration",
+        ),
+        // Two names another language spells alike (review of #532).
+        (
+            "#[frus::plugin] pub trait A { async fn level_2(); async fn level2(); }",
+            "`level_2` and `level2` are both `level2`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f(foo_bar: u8, _foo_bar: u8); }",
+            "the parameters of `f`: `foo_bar` and `_foo_bar` are both `fooBar`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { foo_bar: u8, _foo_bar: u8 }",
+            "the fields of `S`: `foo_bar` and `_foo_bar` are both `fooBar`",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { Full, full }",
+            "the variants of `E`: `Full` and `full` are both",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { a: u8, #[serde(rename = \"a\")] b: u8 }",
+            "the fields of `S` (on the wire): `a` and `b`",
+        ),
     ] {
         let dir = Crate::new("mistake", &[("src/lib.rs", source)]);
         let error = read(&dir.0).err().unwrap_or_default();
@@ -276,19 +310,9 @@ fn tool(name: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// The Java stub compiled with the runtime and a handler, and run: each call decoded,
-/// dispatched and answered; then a handler that lacks a method does not compile.
-#[test]
-fn the_java_stub_compiles_and_dispatches() {
-    if !tool("javac") || !tool("java") {
-        return;
-    }
-    let dir = Crate::new("java", &[("src/lib.rs", LIB)]);
-    let model = read(&dir.0).unwrap().unwrap();
-    let mut plugin = meter();
-    plugin.root = dir.0.clone();
-    let stub = stubs(&plugin, &model).unwrap().remove(0);
-    let src = dir.0.join("java");
+/// The Java runtime (with a stand-in for its JNI half that prints each answer) and the two
+/// Android classes it names, under `src`.
+fn java_world(src: &Path) {
     let write = |path: &str, text: &str| {
         let path = src.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -335,6 +359,50 @@ final class PluginRuntime {
 }
 "#,
     );
+}
+
+/// Every file under `dir`.
+fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            all_files(&entry.path(), out);
+        } else {
+            out.push(entry.path());
+        }
+    }
+}
+
+/// Compiles every file under `src` into `classes`.
+fn javac(src: &Path, classes: &Path) -> std::process::Output {
+    let mut sources = Vec::new();
+    all_files(src, &mut sources);
+    Command::new("javac")
+        .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+        .arg(classes)
+        .args(&sources)
+        .output()
+        .unwrap()
+}
+
+/// The Java stub compiled with the runtime and a handler, and run: each call decoded,
+/// dispatched and answered; then a handler that lacks a method does not compile.
+#[test]
+fn the_java_stub_compiles_and_dispatches() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stub = stubs(&plugin, &model).unwrap().remove(0);
+    let src = dir.0.join("java");
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    java_world(&src);
     write("com/acme/meter/MeterApi.java", &stub.text);
     let handler = r#"package com.acme.meter;
 import dev.frus.plugin.Answer;
@@ -495,6 +563,259 @@ final class MeterApple: NSObject {
         .arg(dir.0.join("Runtime.swift"))
         .arg(dir.0.join("MeterApi.swift"))
         .arg(dir.0.join("MeterApple.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        stub.text
+    );
+}
+
+/// Raw identifiers are their plain names on the wire and in every language (review of #532).
+#[test]
+fn raw_identifiers_lose_their_prefix() {
+    let dir = Crate::new(
+        "raw",
+        &[(
+            "src/lib.rs",
+            "#[frus::plugin] pub trait A { async fn r#type(r#in: u8) -> S; #[event] fn r#loop() -> u8; }
+             pub struct S { r#type: u8, r#enum: E }
+             pub enum E { Plain }",
+        )],
+    );
+    let model = read(&dir.0).unwrap().unwrap();
+    let m = &model.declaration.methods[0];
+    assert_eq!((m.name.as_str(), m.params[0].name.as_str()), ("type", "in"));
+    assert_eq!(model.declaration.events[0].name, "loop");
+    let TypeDef::Struct(s) = &model.types[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (s.fields[0].ident.as_str(), s.fields[0].wire.as_str()),
+        ("type", "type")
+    );
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    let stubs = stubs(&plugin, &model).unwrap();
+    assert!(
+        stubs[0].text.contains("case \"type\": {"),
+        "{}",
+        stubs[0].text
+    );
+    assert!(!stubs.iter().any(|s| s.text.contains("r#")));
+}
+
+/// A 64-bit integer may arrive in a browser as a BigInt (review of #532).
+#[test]
+fn long_integers_are_number_or_bigint_in_typescript() {
+    let dir = Crate::new(
+        "bigint",
+        &[(
+            "src/lib.rs",
+            "#[frus::plugin] pub trait A { async fn f(small: u32, big: i64, size: usize) -> Vec<u64>; }",
+        )],
+    );
+    let model = read(&dir.0).unwrap().unwrap();
+    let text = ts::generate(&model, "AWeb");
+    assert!(
+        text.contains(
+            "f(args: { small: number; big: number | bigint; size: number | bigint }): \
+             Array<number | bigint> | Promise<Array<number | bigint>>;"
+        ),
+        "{text}"
+    );
+}
+
+/// iOS compiles `apple`'s and `ios`'s folders, macOS `apple`'s and `macos`'s: the Swift stub
+/// goes where each one compiles it, once per folder (review of #532).
+#[test]
+fn the_swift_stub_goes_where_each_platform_compiles_it() {
+    let dir = Crate::new("folders", &[("src/lib.rs", LIB)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.apple = Apple {
+        handler: Some("MeterApple".into()),
+        ..Apple::default()
+    };
+    plugin.ios.swift = vec!["ios".into()];
+    plugin.macos.swift = vec!["macos".into()];
+    let swift = |plugin: &Plugin| -> Vec<Stub> {
+        stubs(plugin, &model)
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.path.ends_with(".swift"))
+            .collect()
+    };
+    let paths = |stubs: Vec<Stub>| -> Vec<String> { stubs.into_iter().map(|s| s.path).collect() };
+    assert_eq!(
+        paths(swift(&plugin)),
+        ["ios/MeterApi.swift", "macos/MeterApi.swift"]
+    );
+    // A shared folder: once, compiled by both.
+    plugin.apple.swift = vec!["apple".into()];
+    assert_eq!(paths(swift(&plugin)), ["apple/MeterApi.swift"]);
+    // A handler per platform, each in its own folder.
+    plugin.apple = Apple::default();
+    plugin.ios.handler = Some("MeterIos".into());
+    plugin.macos.handler = Some("MeterMac".into());
+    let both = swift(&plugin);
+    assert!(both[0].text.contains("extension MeterIos: MeterApi {}"));
+    assert!(both[1].text.contains("extension MeterMac: MeterApi {}"));
+}
+
+const ODD: &str = r#"
+use serde::{Deserialize, Serialize};
+
+/// Odd names, and a doc of C:\users and \u{1F600} that javac must not read as an escape.
+#[derive(Serialize, Deserialize)]
+pub struct Odd {
+    pub r#type: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(skip_serializing)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub inner: Inner,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Inner {
+    #[serde(default)]
+    pub tags: std::collections::HashMap<String, bool>,
+}
+
+/// Parameters named like the dispatch's own locals: C:\temp\u0041.
+#[frus::plugin]
+pub trait OddApi {
+    async fn echo(call: u32, result: String, e: bool, answer: Odd, reply: i64) -> Odd;
+}
+"#;
+
+/// Names that were the dispatch's own (`call`, `result`, `e`, `answer`, `reply`), a raw
+/// identifier, backslashes in docs, and fields the Rust side leaves out: compiled and run
+/// (review of #532).
+#[test]
+fn the_java_stub_takes_any_name_and_absent_fields() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java-odd", &[("src/lib.rs", ODD)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.android.handler = Some("com.acme.odd.OddAndroid".into());
+    let stub = stubs(&plugin, &model).unwrap().remove(0);
+    assert!(stub.text.contains("&#92;u{1F600}"), "{}", stub.text);
+    assert!(
+        stub.text.contains(
+            "public abstract void echo(long call, String result, boolean e, Odd answer, long \
+             reply, dev.frus.plugin.Answer<Odd> frusAnswer1);"
+        ),
+        "{}",
+        stub.text
+    );
+    let src = dir.0.join("java");
+    java_world(&src);
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("com/acme/odd/OddApi.java", &stub.text);
+    write(
+        "com/acme/odd/OddAndroid.java",
+        r#"package com.acme.odd;
+public final class OddAndroid extends OddApi {
+    @Override public void echo(long call, String result, boolean e, Odd answer, long reply,
+            dev.frus.plugin.Answer<Odd> frusAnswer1) {
+        answer.count = call + reply;
+        answer.notes.add(result + " " + e + " " + answer.secret + " " + answer.inner.tags.size());
+        frusAnswer1.success(answer);
+    }
+}
+"#,
+    );
+    write(
+        "dev/frus/plugin/Drive.java",
+        r#"package dev.frus.plugin;
+public final class Drive {
+    public static void main(String[] a) {
+        com.acme.odd.OddAndroid p = new com.acme.odd.OddAndroid();
+        java.util.Map<String, Object> odd = new java.util.LinkedHashMap<String, Object>();
+        odd.put("type", 7L);
+        java.util.Map<String, Object> args = new java.util.LinkedHashMap<String, Object>();
+        args.put("call", 1L);
+        args.put("result", "r");
+        args.put("e", true);
+        args.put("answer", odd);
+        args.put("reply", 2L);
+        p.onCall(new PluginCall("echo", args), new PluginResult(1));
+    }
+}
+"#,
+    );
+    let classes = dir.0.join("classes");
+    let compiled = javac(&src, &classes);
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let ran = Command::new("java")
+        .arg("-cp")
+        .arg(&classes)
+        .arg("dev.frus.plugin.Drive")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(
+        out.contains(
+            "reply 1 true {type=7, notes=[r true null 0], secret=null, count=3, inner={tags={}}}"
+        ),
+        "{out}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
+/// On a Mac, the same names type-check in Swift (CI's macOS job).
+#[test]
+fn on_a_mac_the_swift_stub_takes_any_name() {
+    if Command::new("xcrun").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = Crate::new("swift-odd", &[("src/lib.rs", ODD)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let mut plugin = meter();
+    plugin.root = dir.0.clone();
+    plugin.apple.handler = Some("OddApple".into());
+    let stub = stubs(&plugin, &model)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.path.ends_with(".swift"))
+        .unwrap();
+    std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    std::fs::write(dir.0.join("OddApi.swift"), &stub.text).unwrap();
+    std::fs::write(
+        dir.0.join("OddApple.swift"),
+        r#"import Foundation
+final class OddApple: NSObject {
+    func echo(call: Int, result: String, e: Bool, answer: Odd, reply: Int, frusAnswer1: FrusAnswer<Odd>) {
+        frusAnswer1.success(answer)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let checked = Command::new("xcrun")
+        .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
+        .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("OddApi.swift"))
+        .arg(dir.0.join("OddApple.swift"))
         .output()
         .unwrap();
     assert!(

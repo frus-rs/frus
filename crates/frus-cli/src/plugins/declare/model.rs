@@ -13,6 +13,7 @@
 // Each crate uses its part: the macro the Rust types as written, the CLI the shapes and names.
 #![allow(dead_code)]
 
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
     Attribute, Error, FnArg, GenericArgument, Ident, ItemTrait, Lit, Pat, PathArguments,
@@ -33,8 +34,10 @@ pub struct Declaration {
 
 /// A call: `async fn set_level(level: f64) -> Battery;`.
 pub struct Method {
-    /// The function's name, which is the name on the wire.
+    /// The function's name, as written (`r#type` stays raw for Rust).
     pub ident: Ident,
+    /// The name on the wire, and the base of every other language's: `type` for `r#type`.
+    pub name: String,
     pub docs: Vec<String>,
     pub params: Vec<Param>,
     /// The answer's type as written; `None` for `()`.
@@ -46,14 +49,18 @@ pub struct Method {
 /// One parameter of a method: sent in a map keyed by its name.
 pub struct Param {
     pub ident: Ident,
+    /// The key on the wire: the name without `r#`.
+    pub name: String,
     pub ty: Type,
     pub shape: Shape,
 }
 
 /// An event stream: `#[event] fn changed() -> Battery;`.
 pub struct Event {
-    /// The function's name, which is the event's name on the wire.
+    /// The function's name, as written.
     pub ident: Ident,
+    /// The event's name on the wire, without `r#`.
+    pub name: String,
     pub docs: Vec<String>,
     /// The type of each value, as written.
     pub ty: Type,
@@ -66,8 +73,10 @@ pub enum Shape {
     /// `()`: nothing (null).
     Unit,
     Bool,
-    /// Every integer up to 64 bits.
+    /// An integer of up to 32 bits: a plain number everywhere.
     Int,
+    /// `i64`, `u64`, `isize`, `usize`: a number, or a `BigInt` in a browser past 2^53.
+    Long,
     /// `f32`, `f64`.
     Float,
     /// `String`, `char`.
@@ -136,8 +145,8 @@ impl Shape {
                 };
                 match name.as_str() {
                     "bool" => Ok(Shape::Bool),
-                    "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "isize"
-                    | "usize" => Ok(Shape::Int),
+                    "i8" | "i16" | "i32" | "u8" | "u16" | "u32" => Ok(Shape::Int),
+                    "i64" | "u64" | "isize" | "usize" => Ok(Shape::Long),
                     "i128" | "u128" => Err(Error::new(
                         ty.span(),
                         format!(
@@ -216,6 +225,48 @@ fn is_event(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("event"))
 }
 
+/// Refuses any attribute but `///` comments (and `#[event]` where `event` is allowed): a
+/// `#[cfg]` or `#[deprecated]` would hold for the Rust side only, and the other sides would
+/// still have the function. A plugin gates a call in its side's code, not in the declaration.
+fn plain(attrs: &[Attribute], event: bool, what: &str) -> Result<(), Error> {
+    for attr in attrs {
+        let last = attr.path().segments.last().map(|s| s.ident.to_string());
+        // `#[frus::plugin]` itself, which the CLI reads with the trait.
+        let marker = !event && last.as_deref() == Some("plugin");
+        if marker || attr.path().is_ident("doc") || (event && attr.path().is_ident("event")) {
+            continue;
+        }
+        let name = attr
+            .path()
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect::<Vec<_>>()
+            .join("::");
+        return Err(Error::new(
+            attr.span(),
+            format!(
+                "`#[{name}]` on {what}: a declaration takes `///` comments only (and `#[event]` \
+                 on a function), since every platform's side must have what it declares"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The name of the answer's parameter for `params` (their names as the target language
+/// spells them, through `spell`): `answer`, unless a parameter has it.
+pub fn answer_param(params: &[Param], spell: impl Fn(&str) -> String) -> String {
+    let taken: Vec<String> = params.iter().map(|p| spell(&p.name)).collect();
+    let mut candidate = "answer".to_string();
+    let mut n = 0;
+    while taken.contains(&spell(&candidate)) {
+        n += 1;
+        candidate = format!("frus_answer_{n}");
+    }
+    spell(&candidate)
+}
+
 impl Declaration {
     /// Reads `item`, or the first mistake in it.
     pub fn read(item: &ItemTrait) -> Result<Declaration, Error> {
@@ -225,6 +276,7 @@ impl Declaration {
                 "a plugin's declaration takes no generics",
             ));
         }
+        plain(&item.attrs, false, "the declaration")?;
         if !item.supertraits.is_empty() {
             return Err(Error::new(
                 item.supertraits.span(),
@@ -247,6 +299,7 @@ impl Declaration {
                 ));
             };
             let sig = &function.sig;
+            plain(&function.attrs, true, &format!("`{}`", sig.ident.unraw()))?;
             if function.default.is_some() {
                 return Err(Error::new(
                     function.span(),
@@ -259,14 +312,12 @@ impl Declaration {
                     "a declared function takes no generics",
                 ));
             }
-            let name = sig.ident.to_string();
-            for reserved in ["into_handler"] {
-                if name == reserved {
-                    return Err(Error::new(
-                        sig.ident.span(),
-                        format!("`{reserved}` is the name the generated side trait uses"),
-                    ));
-                }
+            let name = sig.ident.unraw().to_string();
+            if name == "into_handler" {
+                return Err(Error::new(
+                    sig.ident.span(),
+                    "`into_handler` is the name the generated side trait uses",
+                ));
             }
             let mut params = Vec::new();
             for input in &sig.inputs {
@@ -289,6 +340,7 @@ impl Declaration {
                         };
                         params.push(Param {
                             ident: pat.ident.clone(),
+                            name: pat.ident.unraw().to_string(),
                             ty: (*typed.ty).clone(),
                             shape: Shape::of(&typed.ty)?,
                         });
@@ -325,6 +377,7 @@ impl Declaration {
                 names.push(name.clone());
                 declaration.events.push(Event {
                     ident: sig.ident.clone(),
+                    name: name.clone(),
                     docs: docs(&function.attrs),
                     ty,
                     shape,
@@ -343,6 +396,7 @@ impl Declaration {
                 names.push(name.clone());
                 declaration.methods.push(Method {
                     ident: sig.ident.clone(),
+                    name: name.clone(),
                     docs: docs(&function.attrs),
                     params,
                     output: output.filter(|ty| !matches!(ty, Type::Tuple(t) if t.elems.is_empty())),

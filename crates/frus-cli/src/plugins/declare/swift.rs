@@ -69,7 +69,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A Rust name as a Swift identifier: `set_level` → `setLevel`, a keyword in backquotes.
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     let camel = lower_camel(name);
     if KEYWORDS.contains(&camel.as_str()) {
         format!("`{camel}`")
@@ -102,7 +102,7 @@ fn ty(shape: &Shape, owner: &str) -> String {
     match shape {
         Shape::Unit => "Void".into(),
         Shape::Bool => "Bool".into(),
-        Shape::Int => "Int".into(),
+        Shape::Int | Shape::Long => "Int".into(),
         Shape::Float => "Double".into(),
         Shape::Text => "String".into(),
         Shape::Bytes => "Data".into(),
@@ -119,6 +119,7 @@ fn mangle(shape: &Shape) -> String {
         Shape::Unit => "Unit".into(),
         Shape::Bool => "Bool".into(),
         Shape::Int => "Int".into(),
+        Shape::Long => "Int64".into(),
         Shape::Float => "Double".into(),
         Shape::Text => "String".into(),
         Shape::Bytes => "Data".into(),
@@ -133,7 +134,9 @@ fn mangle(shape: &Shape) -> String {
 fn encode(shape: &Shape, expr: &str) -> String {
     match shape {
         Shape::Unit => "NSNull()".into(),
-        Shape::Bool | Shape::Int | Shape::Float | Shape::Text | Shape::Bytes => expr.into(),
+        Shape::Bool | Shape::Int | Shape::Long | Shape::Float | Shape::Text | Shape::Bytes => {
+            expr.into()
+        }
         _ => format!("frusEncode{}({expr})", mangle(shape)),
     }
 }
@@ -143,7 +146,7 @@ fn decode(shape: &Shape, expr: &str, at: &str) -> String {
     match shape {
         Shape::Unit => "()".into(),
         Shape::Bool => format!("FrusPluginValues.bool({expr}, {at})"),
-        Shape::Int => format!("FrusPluginValues.int({expr}, {at})"),
+        Shape::Int | Shape::Long => format!("FrusPluginValues.int({expr}, {at})"),
         Shape::Float => format!("FrusPluginValues.double({expr}, {at})"),
         Shape::Text => format!("FrusPluginValues.string({expr}, {at})"),
         Shape::Bytes => format!("FrusPluginValues.data({expr}, {at})"),
@@ -192,21 +195,22 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
         let mut params: Vec<String> = method
             .params
             .iter()
-            .map(|p| format!("{}: {}", ident(&p.ident.to_string()), ty(&p.shape, handler)))
+            .map(|p| format!("{}: {}", ident(&p.name.clone()), ty(&p.shape, handler)))
             .collect();
         params.push(format!(
-            "answer: FrusAnswer<{}>",
+            "{}: FrusAnswer<{}>",
+            super::model::answer_param(&method.params, ident),
             ty(&method.answer, handler)
         ));
         let _ = writeln!(
             out,
             "    func {}({})",
-            ident(&method.ident.to_string()),
+            ident(&method.name.clone()),
             params.join(", ")
         );
     }
     for event in &d.events {
-        let wire = event.ident.to_string();
+        let wire = event.name.clone();
         let camel = upper_camel(&wire);
         let mut lines = event.docs.clone();
         if !lines.is_empty() {
@@ -235,7 +239,7 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
             let _ = writeln!(
                 out,
                 "    func cancel{}() {{}}",
-                upper_camel(&event.ident.to_string())
+                upper_camel(&event.name.clone())
             );
         }
         let _ = writeln!(out, "}}\n");
@@ -282,11 +286,11 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
     let _ = writeln!(out, "extension {handler}: FrusPluginHandler {{");
     let _ = writeln!(
         out,
-        "    func handle(_ call: FrusPluginCall, result: FrusPluginResult) {{"
+        "    func handle(_ frus_call: FrusPluginCall, result frus_result: FrusPluginResult) {{"
     );
-    let _ = writeln!(out, "        switch call.method {{");
+    let _ = writeln!(out, "        switch frus_call.method {{");
     for method in &d.methods {
-        let wire = method.ident.to_string();
+        let wire = method.name.clone();
         let _ = writeln!(out, "        case {}:", quoted(&wire));
         let mut args = Vec::new();
         if !method.params.is_empty() {
@@ -294,20 +298,23 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
                 let _ = writeln!(
                     out,
                     "            let {}: {}",
-                    ident(&p.ident.to_string()),
+                    ident(&p.name.clone()),
                     ty(&p.shape, "")
                 );
             }
             let _ = writeln!(out, "            do {{");
             for p in &method.params {
-                let arg = p.ident.to_string();
+                let arg = p.name.clone();
                 let _ = writeln!(
                     out,
                     "                {} = try {}",
                     ident(&arg),
                     decode(
                         &p.shape,
-                        &format!("FrusPluginValues.arg(call.arguments, {})", quoted(&arg)),
+                        &format!(
+                            "FrusPluginValues.arg(frus_call.arguments, {})",
+                            quoted(&arg)
+                        ),
                         &quoted(&format!("the argument `{arg}` of `{wire}`"))
                     )
                 );
@@ -315,55 +322,56 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
             let _ = writeln!(out, "            }} catch {{");
             let _ = writeln!(
                 out,
-                "                result.error(code: \"codec\", message: \"\\(error)\", details: nil)"
+                "                frus_result.error(code: \"codec\", message: \"\\(error)\", details: nil)"
             );
             let _ = writeln!(out, "                return");
             let _ = writeln!(out, "            }}");
             for p in &method.params {
-                let id = ident(&p.ident.to_string());
+                let id = ident(&p.name.clone());
                 args.push(format!("{}: {id}", id.trim_matches('`')));
             }
         }
         let answer_ty = ty(&method.answer, "");
         args.push(format!(
-            "answer: FrusAnswer<{answer_ty}>(result) {{ {} }}",
+            "{}: FrusAnswer<{answer_ty}>(frus_result) {{ {} }}",
+            super::model::answer_param(&method.params, ident).trim_matches('`'),
             encoder(&method.answer, handler)
         ));
         let _ = writeln!(out, "            {}({})", ident(&wire), args.join(", "));
     }
     let _ = writeln!(out, "        default:");
-    let _ = writeln!(out, "            result.notImplemented()");
+    let _ = writeln!(out, "            frus_result.notImplemented()");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
     if !d.events.is_empty() {
         let _ = writeln!(
             out,
-            "\n    func listen(_ event: String, sink: FrusPluginEventSink) {{"
+            "\n    func listen(_ frus_event: String, sink frus_sink: FrusPluginEventSink) {{"
         );
-        let _ = writeln!(out, "        switch event {{");
+        let _ = writeln!(out, "        switch frus_event {{");
         for event in &d.events {
-            let wire = event.ident.to_string();
+            let wire = event.name.clone();
             let item = ty(&event.shape, "");
             let encoder = encoder(&event.shape, handler);
             let _ = writeln!(out, "        case {}:", quoted(&wire));
             let _ = writeln!(
                 out,
-                "            listen{}(events: FrusEmitter<{item}>(sink) {{ {encoder} }})",
+                "            listen{}(events: FrusEmitter<{item}>(frus_sink) {{ {encoder} }})",
                 upper_camel(&wire)
             );
         }
         let _ = writeln!(out, "        default:");
         let _ = writeln!(
             out,
-            "            sink.error(code: \"unimplemented\", message: \"no event \\(event)\", details: nil)"
+            "            frus_sink.error(code: \"unimplemented\", message: \"no event \\(frus_event)\", details: nil)"
         );
-        let _ = writeln!(out, "            sink.endOfStream()");
+        let _ = writeln!(out, "            frus_sink.endOfStream()");
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "    }}\n");
-        let _ = writeln!(out, "    func cancel(_ event: String) {{");
-        let _ = writeln!(out, "        switch event {{");
+        let _ = writeln!(out, "    func cancel(_ frus_event: String) {{");
+        let _ = writeln!(out, "        switch frus_event {{");
         for event in &d.events {
-            let wire = event.ident.to_string();
+            let wire = event.name.clone();
             let _ = writeln!(out, "        case {}:", quoted(&wire));
             let _ = writeln!(out, "            cancel{}()", upper_camel(&wire));
         }
@@ -381,18 +389,39 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
 fn encoder(shape: &Shape, handler: &str) -> String {
     match shape {
         Shape::Unit => "_ in NSNull()".to_string(),
-        Shape::Bool | Shape::Int | Shape::Float | Shape::Text | Shape::Bytes => "$0".to_string(),
+        Shape::Bool | Shape::Int | Shape::Long | Shape::Float | Shape::Text | Shape::Bytes => {
+            "$0".to_string()
+        }
         shape => format!("{handler}.{}", encode(shape, "$0")),
     }
 }
 
 /// A variant's name as a Swift case: `NotCharging` → `notCharging`.
-fn lower_camel_variant(name: &str) -> String {
+pub(crate) fn lower_camel_variant(name: &str) -> String {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
         None => String::new(),
     }
+}
+
+/// What a field of `shape` the Rust side left out reads as (`#[serde(default)]`,
+/// `skip_serializing_if`): the type's default; `None` for an enum, which has none.
+fn absent(model: &Model, shape: &Shape) -> Option<String> {
+    Some(match shape {
+        Shape::Unit | Shape::Optional(_) => "nil".into(),
+        Shape::Bool => "false".into(),
+        Shape::Int | Shape::Long => "0".into(),
+        Shape::Float => "0.0".into(),
+        Shape::Text => "\"\"".into(),
+        Shape::Bytes => "Data()".into(),
+        Shape::List(_) => "[]".into(),
+        Shape::Map(_) => "[:]".into(),
+        Shape::Named(name) => match model.type_def(name)? {
+            TypeDef::Struct(_) => format!("frusDecode{}([String: Any](), at)", mangle(shape)),
+            TypeDef::Enum(_) => return None,
+        },
+    })
 }
 
 /// `frusEncodeX` and `frusDecodeX` for one shape that needs them, as static functions of the
@@ -466,15 +495,18 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
                     .fields
                     .iter()
                     .map(|f| {
-                        format!(
-                            "            {}: {}",
-                            ident(&f.ident).trim_matches('`'),
-                            decode(
-                                &f.shape,
-                                &format!("map[{}]", quoted(&f.wire)),
-                                &format!("at + {}", quoted(&format!(".{}", f.wire)))
-                            )
-                        )
+                        let read = decode(
+                            &f.shape,
+                            &format!("map[{}]", quoted(&f.wire)),
+                            &format!("at + {}", quoted(&format!(".{}", f.wire))),
+                        );
+                        let value = match absent(model, &f.shape) {
+                            Some(default) if f.may_be_absent => {
+                                format!("map[{}] == nil ? {default} : {read}", quoted(&f.wire))
+                            }
+                            _ => read,
+                        };
+                        format!("            {}: {value}", ident(&f.ident).trim_matches('`'))
                     })
                     .collect();
                 let _ = writeln!(

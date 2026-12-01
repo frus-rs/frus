@@ -17,8 +17,9 @@ fn ty(shape: &Shape) -> String {
     match shape {
         Shape::Unit => "null".into(),
         Shape::Bool => "boolean".into(),
-        // A number; past 2^53 a BigInt, which the declaration cannot know ahead.
         Shape::Int | Shape::Float => "number".into(),
+        // A 64-bit integer arrives as a BigInt past 2^53, and may be sent as one.
+        Shape::Long => "number | bigint".into(),
         Shape::Text => "string".into(),
         Shape::Bytes => "Uint8Array".into(),
         Shape::Optional(inner) => format!("{} | null", ty(inner)),
@@ -137,7 +138,7 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
             let fields: Vec<String> = method
                 .params
                 .iter()
-                .map(|p| format!("{}: {}", key(&p.ident.to_string()), ty(&p.shape)))
+                .map(|p| format!("{}: {}", key(&p.name.clone()), ty(&p.shape)))
                 .collect();
             format!("args: {{ {} }}", fields.join("; "))
         };
@@ -148,7 +149,7 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
         let _ = writeln!(
             out,
             "    {}({args}): {answer} | Promise<{answer}>;",
-            key(&method.ident.to_string())
+            key(&method.name.clone())
         );
     }
     if !d.events.is_empty() {
@@ -159,13 +160,13 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
             }
             lines.push(format!(
                 "The first subscriber to `{}` arrived: send to `sink` until the function returned is called.",
-                event.ident
+                event.name
             ));
             jsdoc(&mut out, &lines, "    ");
             let _ = writeln!(
                 out,
                 "    listen(event: {}, sink: Sink<{}>): (() => void) | undefined;",
-                quoted(&event.ident.to_string()),
+                quoted(&event.name.clone()),
                 ty(&event.shape)
             );
         }

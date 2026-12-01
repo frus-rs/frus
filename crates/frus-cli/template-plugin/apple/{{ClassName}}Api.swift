@@ -77,27 +77,27 @@ extension {{ClassName}}Apple {
 }
 
 extension {{ClassName}}Apple: FrusPluginHandler {
-    func handle(_ call: FrusPluginCall, result: FrusPluginResult) {
-        switch call.method {
+    func handle(_ frus_call: FrusPluginCall, result frus_result: FrusPluginResult) {
+        switch frus_call.method {
         case "battery":
-            battery(answer: FrusAnswer<Battery>(result) { {{ClassName}}Apple.frusEncodeBattery($0) })
+            battery(answer: FrusAnswer<Battery>(frus_result) { {{ClassName}}Apple.frusEncodeBattery($0) })
         default:
-            result.notImplemented()
+            frus_result.notImplemented()
         }
     }
 
-    func listen(_ event: String, sink: FrusPluginEventSink) {
-        switch event {
+    func listen(_ frus_event: String, sink frus_sink: FrusPluginEventSink) {
+        switch frus_event {
         case "battery_changes":
-            listenBatteryChanges(events: FrusEmitter<Battery>(sink) { {{ClassName}}Apple.frusEncodeBattery($0) })
+            listenBatteryChanges(events: FrusEmitter<Battery>(frus_sink) { {{ClassName}}Apple.frusEncodeBattery($0) })
         default:
-            sink.error(code: "unimplemented", message: "no event \(event)", details: nil)
-            sink.endOfStream()
+            frus_sink.error(code: "unimplemented", message: "no event \(frus_event)", details: nil)
+            frus_sink.endOfStream()
         }
     }
 
-    func cancel(_ event: String) {
-        switch event {
+    func cancel(_ frus_event: String) {
+        switch frus_event {
         case "battery_changes":
             cancelBatteryChanges()
         default:

@@ -6,6 +6,7 @@
 //! variant. `rename` and `rename_all` are followed; what changes the shape further
 //! (`flatten`, `tag`, `untagged`...) is refused by name.
 
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Attribute, Error, Fields, ItemEnum, ItemStruct, LitStr};
 
@@ -127,6 +128,9 @@ fn read_serde(attrs: &[Attribute], what: &str) -> Result<Serde, Error> {
                     serde.with = Some(text.value());
                 }
                 "skip" => serde.skip = true,
+                // Left out of the map Rust writes, sometimes or always: the other sides read
+                // the type's default then.
+                "skip_serializing" => serde.may_be_absent = true,
                 "default" | "skip_serializing_if" => {
                     serde.may_be_absent = true;
                     skip_value(&meta)?;
@@ -223,7 +227,7 @@ pub(crate) fn read_struct(item: &ItemStruct) -> Result<TypeDef, Error> {
     };
     let mut out = Vec::new();
     for field in fields {
-        let ident = field.ident.as_ref().expect("named").to_string();
+        let ident = field.ident.as_ref().expect("named").unraw().to_string();
         let attrs = read_serde(&field.attrs, &format!("`{name}::{ident}`"))?;
         if attrs.skip {
             continue;
@@ -286,7 +290,7 @@ pub(crate) fn read_enum(item: &ItemEnum) -> Result<TypeDef, Error> {
     let container = read_serde(&item.attrs, &format!("`{name}`"))?;
     let mut variants = Vec::new();
     for variant in &item.variants {
-        let ident = variant.ident.to_string();
+        let ident = variant.ident.unraw().to_string();
         if !matches!(variant.fields, Fields::Unit) {
             return Err(Error::new(
                 variant.span(),
@@ -337,12 +341,15 @@ mod tests {
         let TypeDef::Struct(s) = one(r#"#[serde(rename_all = "camelCase")]
             struct Reading { charge_level: f64, #[serde(rename = "st")] state: State,
                 #[serde(skip)] cache: u8, #[serde(default, with = "serde_bytes")] raw: Vec<u8>,
-                #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> }"#)
+                #[serde(skip_serializing_if = "Option::is_none")] note: Option<String>,
+                #[serde(skip_serializing)] local: u8 }"#)
         .unwrap() else {
             panic!()
         };
         let wires: Vec<&str> = s.fields.iter().map(|f| f.wire.as_str()).collect();
-        assert_eq!(wires, ["chargeLevel", "st", "raw", "note"]);
+        assert_eq!(wires, ["chargeLevel", "st", "raw", "note", "local"]);
+        // Never written by Rust: the other sides read its default.
+        assert!(s.fields[4].may_be_absent);
         assert_eq!(s.fields[2].shape, Shape::Bytes);
         assert!(s.fields[2].may_be_absent && s.fields[3].may_be_absent);
         assert!(!s.fields[0].may_be_absent);

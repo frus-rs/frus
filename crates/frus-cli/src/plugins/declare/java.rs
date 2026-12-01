@@ -71,7 +71,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A Rust name as a Java identifier: `set_level` → `setLevel`, a keyword gets a `_`.
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     let camel = lower_camel(name);
     if KEYWORDS.contains(&camel.as_str()) {
         camel + "_"
@@ -81,7 +81,7 @@ fn ident(name: &str) -> String {
 }
 
 /// A Rust name as a Java constant: `NotCharging` → `NOT_CHARGING`.
-fn constant(name: &str) -> String {
+pub(crate) fn constant(name: &str) -> String {
     let mut out = String::new();
     for (i, ch) in name.char_indices() {
         if i > 0 && ch.is_uppercase() {
@@ -116,8 +116,8 @@ fn ty(shape: &Shape, boxed: bool) -> String {
         Shape::Unit => "Void".into(),
         Shape::Bool if boxed => "Boolean".into(),
         Shape::Bool => "boolean".into(),
-        Shape::Int if boxed => "Long".into(),
-        Shape::Int => "long".into(),
+        Shape::Int | Shape::Long if boxed => "Long".into(),
+        Shape::Int | Shape::Long => "long".into(),
         Shape::Float if boxed => "Double".into(),
         Shape::Float => "double".into(),
         Shape::Text => "String".into(),
@@ -134,7 +134,8 @@ fn mangle(shape: &Shape) -> String {
     match shape {
         Shape::Unit => "Unit".into(),
         Shape::Bool => "Bool".into(),
-        Shape::Int => "Long".into(),
+        Shape::Int => "Int".into(),
+        Shape::Long => "Long".into(),
         Shape::Float => "Double".into(),
         Shape::Text => "String".into(),
         Shape::Bytes => "Bytes".into(),
@@ -149,7 +150,9 @@ fn mangle(shape: &Shape) -> String {
 fn encode(shape: &Shape, expr: &str) -> String {
     match shape {
         Shape::Unit => "null".into(),
-        Shape::Bool | Shape::Int | Shape::Float | Shape::Text | Shape::Bytes => expr.into(),
+        Shape::Bool | Shape::Int | Shape::Long | Shape::Float | Shape::Text | Shape::Bytes => {
+            expr.into()
+        }
         _ => format!("encode{}({expr})", mangle(shape)),
     }
 }
@@ -160,7 +163,7 @@ fn decode(shape: &Shape, expr: &str, at: &str) -> String {
     match shape {
         Shape::Unit => "null".into(),
         Shape::Bool => format!("{V}.bool({expr}, {at})"),
-        Shape::Int => format!("{V}.integer({expr}, {at})"),
+        Shape::Int | Shape::Long => format!("{V}.integer({expr}, {at})"),
         Shape::Float => format!("{V}.real({expr}, {at})"),
         Shape::Text => format!("{V}.text({expr}, {at})"),
         Shape::Bytes => format!("{V}.bytes({expr}, {at})"),
@@ -174,7 +177,7 @@ fn javadoc(out: &mut String, lines: &[String], indent: &str) {
         return;
     }
     let lines = &super::wrapped(lines, 93 - indent.len());
-    let escape = |line: &str| line.replace("*/", "*&#47;");
+    let escape = |line: &str| line.replace('\\', "&#92;").replace("*/", "*&#47;");
     if lines.len() == 1 {
         let _ = writeln!(out, "{indent}/** {} */", escape(&lines[0]));
         return;
@@ -224,21 +227,22 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
         let mut params: Vec<String> = method
             .params
             .iter()
-            .map(|p| format!("{} {}", ty(&p.shape, false), ident(&p.ident.to_string())))
+            .map(|p| format!("{} {}", ty(&p.shape, false), ident(&p.name.clone())))
             .collect();
         params.push(format!(
-            "dev.frus.plugin.Answer<{}> answer",
-            ty(&method.answer, true)
+            "dev.frus.plugin.Answer<{}> {}",
+            ty(&method.answer, true),
+            super::model::answer_param(&method.params, ident)
         ));
         let _ = writeln!(
             out,
             "    public abstract void {}({});\n",
-            ident(&method.ident.to_string()),
+            ident(&method.name.clone()),
             params.join(", ")
         );
     }
     for event in &d.events {
-        let wire = event.ident.to_string();
+        let wire = event.name.clone();
         let camel = super::model::upper_camel(&wire);
         let mut docs = event.docs.clone();
         if !docs.is_empty() {
@@ -265,11 +269,11 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
     let _ = writeln!(out, "    @Override");
     let _ = writeln!(
         out,
-        "    public final void onCall(dev.frus.plugin.PluginCall call, dev.frus.plugin.PluginResult result) {{"
+        "    public final void onCall(dev.frus.plugin.PluginCall frus$call, dev.frus.plugin.PluginResult frus$result) {{"
     );
-    let _ = writeln!(out, "        switch (call.method) {{");
+    let _ = writeln!(out, "        switch (frus$call.method) {{");
     for method in &d.methods {
-        let wire = method.ident.to_string();
+        let wire = method.name.clone();
         let _ = writeln!(out, "            case {}: {{", quoted(&wire));
         let mut names = Vec::new();
         if !method.params.is_empty() {
@@ -278,12 +282,12 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
                     out,
                     "                final {} {};",
                     ty(&p.shape, false),
-                    ident(&p.ident.to_string())
+                    ident(&p.name.clone())
                 );
             }
             let _ = writeln!(out, "                try {{");
             for p in &method.params {
-                let arg = p.ident.to_string();
+                let arg = p.name.clone();
                 let local = ident(&arg);
                 let _ = writeln!(
                     out,
@@ -291,7 +295,7 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
                     decode(
                         &p.shape,
                         &format!(
-                            "dev.frus.plugin.PluginValues.arg(call.arguments, {})",
+                            "dev.frus.plugin.PluginValues.arg(frus$call.arguments, {})",
                             quoted(&arg)
                         ),
                         &quoted(&format!("the argument `{arg}` of `{wire}`")),
@@ -301,17 +305,17 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
             }
             let _ = writeln!(
                 out,
-                "                }} catch (IllegalArgumentException e) {{"
+                "                }} catch (IllegalArgumentException frus$error) {{"
             );
             let _ = writeln!(
                 out,
-                "                    result.error(\"codec\", e.getMessage(), null);"
+                "                    frus$result.error(\"codec\", frus$error.getMessage(), null);"
             );
             let _ = writeln!(out, "                    return;");
             let _ = writeln!(out, "                }}");
         }
         names.push(format!(
-            "new dev.frus.plugin.Answer<{}>(result, ENCODE_{})",
+            "new dev.frus.plugin.Answer<{}>(frus$result, ENCODE_{})",
             ty(&method.answer, true),
             mangle(&method.answer).to_ascii_uppercase()
         ));
@@ -325,7 +329,7 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
         let _ = writeln!(out, "            }}");
     }
     let _ = writeln!(out, "            default:");
-    let _ = writeln!(out, "                result.notImplemented();");
+    let _ = writeln!(out, "                frus$result.notImplemented();");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}\n");
 
@@ -333,15 +337,15 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
         let _ = writeln!(out, "    @Override");
         let _ = writeln!(
             out,
-            "    public final void onListen(String event, dev.frus.plugin.PluginEventSink sink) {{"
+            "    public final void onListen(String frus$event, dev.frus.plugin.PluginEventSink frus$sink) {{"
         );
-        let _ = writeln!(out, "        switch (event) {{");
+        let _ = writeln!(out, "        switch (frus$event) {{");
         for event in &d.events {
-            let wire = event.ident.to_string();
+            let wire = event.name.clone();
             let _ = writeln!(out, "            case {}:", quoted(&wire));
             let _ = writeln!(
                 out,
-                "                listen{}(new dev.frus.plugin.Emitter<{}>(sink, ENCODE_{}));",
+                "                listen{}(new dev.frus.plugin.Emitter<{}>(frus$sink, ENCODE_{}));",
                 super::model::upper_camel(&wire),
                 ty(&event.shape, true),
                 mangle(&event.shape).to_ascii_uppercase()
@@ -349,14 +353,17 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
             let _ = writeln!(out, "                return;");
         }
         let _ = writeln!(out, "            default:");
-        let _ = writeln!(out, "                super.onListen(event, sink);");
+        let _ = writeln!(
+            out,
+            "                super.onListen(frus$event, frus$sink);"
+        );
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "    }}\n");
         let _ = writeln!(out, "    @Override");
-        let _ = writeln!(out, "    public final void onCancel(String event) {{");
-        let _ = writeln!(out, "        switch (event) {{");
+        let _ = writeln!(out, "    public final void onCancel(String frus$event) {{");
+        let _ = writeln!(out, "        switch (frus$event) {{");
         for event in &d.events {
-            let wire = event.ident.to_string();
+            let wire = event.name.clone();
             let _ = writeln!(out, "            case {}:", quoted(&wire));
             let _ = writeln!(
                 out,
@@ -479,6 +486,28 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
     out
 }
 
+/// What a field of `shape` the Rust side left out reads as (`#[serde(default)]`,
+/// `skip_serializing_if`): the type's default; `None` for an enum, which has none.
+fn absent(model: &Model, shape: &Shape) -> Option<String> {
+    Some(match shape {
+        Shape::Unit | Shape::Optional(_) => "null".into(),
+        Shape::Bool => "false".into(),
+        Shape::Int | Shape::Long => "0L".into(),
+        Shape::Float => "0.0".into(),
+        Shape::Text => "\"\"".into(),
+        Shape::Bytes => "new byte[0]".into(),
+        Shape::List(inner) => format!("new java.util.ArrayList<{}>()", ty(inner, true)),
+        Shape::Map(inner) => format!("new java.util.LinkedHashMap<String, {}>()", ty(inner, true)),
+        Shape::Named(name) => match model.type_def(name)? {
+            TypeDef::Struct(_) => format!(
+                "decode{}(new java.util.LinkedHashMap<String, Object>(), at)",
+                mangle(shape)
+            ),
+            TypeDef::Enum(_) => return None,
+        },
+    })
+}
+
 /// `encodeX` and `decodeX` for one shape that needs them.
 fn converters(out: &mut String, model: &Model, shape: &Shape) {
     let m = mangle(shape);
@@ -542,16 +571,18 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
                     "    static {name} decode{m}(Object value, String at) {{\n        java.util.Map<?, ?> map = dev.frus.plugin.PluginValues.map(value, at);\n        {name} out = new {name}();"
                 );
                 for f in &s.fields {
-                    let _ = writeln!(
-                        out,
-                        "        out.{} = {};",
-                        ident(&f.ident),
-                        decode(
-                            &f.shape,
-                            &format!("map.get({})", quoted(&f.wire)),
-                            &format!("at + {}", quoted(&format!(".{}", f.wire)))
-                        )
+                    let read = decode(
+                        &f.shape,
+                        &format!("map.get({})", quoted(&f.wire)),
+                        &format!("at + {}", quoted(&format!(".{}", f.wire))),
                     );
+                    let value = match absent(model, &f.shape) {
+                        Some(default) if f.may_be_absent => {
+                            format!("map.containsKey({}) ? {read} : {default}", quoted(&f.wire))
+                        }
+                        _ => read,
+                    };
+                    let _ = writeln!(out, "        out.{} = {value};", ident(&f.ident));
                 }
                 let _ = writeln!(out, "        return out;\n    }}\n");
             }

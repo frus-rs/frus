@@ -26,31 +26,31 @@ public abstract class {{ClassName}}Api extends dev.frus.plugin.FrusPlugin {
     public void cancelBatteryChanges() {}
 
     @Override
-    public final void onCall(dev.frus.plugin.PluginCall call, dev.frus.plugin.PluginResult result) {
-        switch (call.method) {
+    public final void onCall(dev.frus.plugin.PluginCall frus$call, dev.frus.plugin.PluginResult frus$result) {
+        switch (frus$call.method) {
             case "battery": {
-                battery(new dev.frus.plugin.Answer<Battery>(result, ENCODE_BATTERY));
+                battery(new dev.frus.plugin.Answer<Battery>(frus$result, ENCODE_BATTERY));
                 return;
             }
             default:
-                result.notImplemented();
+                frus$result.notImplemented();
         }
     }
 
     @Override
-    public final void onListen(String event, dev.frus.plugin.PluginEventSink sink) {
-        switch (event) {
+    public final void onListen(String frus$event, dev.frus.plugin.PluginEventSink frus$sink) {
+        switch (frus$event) {
             case "battery_changes":
-                listenBatteryChanges(new dev.frus.plugin.Emitter<Battery>(sink, ENCODE_BATTERY));
+                listenBatteryChanges(new dev.frus.plugin.Emitter<Battery>(frus$sink, ENCODE_BATTERY));
                 return;
             default:
-                super.onListen(event, sink);
+                super.onListen(frus$event, frus$sink);
         }
     }
 
     @Override
-    public final void onCancel(String event) {
-        switch (event) {
+    public final void onCancel(String frus$event) {
+        switch (frus$event) {
             case "battery_changes":
                 cancelBatteryChanges();
                 return;

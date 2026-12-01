@@ -117,7 +117,8 @@ The types are `serde` types, and each has one shape on every side:
 | Rust | Java | Swift | TypeScript |
 | --- | --- | --- | --- |
 | `bool` | `boolean` | `Bool` | `boolean` |
-| `i8` … `i64`, `u8` … `u64`, `usize` | `long` | `Int` | `number` |
+| `i8` … `i32`, `u8` … `u32` | `long` | `Int` | `number` |
+| `i64`, `u64`, `isize`, `usize` | `long` | `Int` | `number \| bigint` (a `BigInt` past 2^53) |
 | `f32`, `f64` | `double` | `Double` | `number` |
 | `String`, `char` | `String` | `String` | `string` |
 | `serde_bytes::ByteBuf`, or `Vec<u8>` with `#[serde(with = "serde_bytes")]` | `byte[]` | `Data` | `Uint8Array` |
@@ -132,7 +133,16 @@ The types are `serde` types, and each has one shape on every side:
 other sides read. What has no shape on the other side is an error naming it, at compile time
 (a tuple, `i128`, a reference, a `Result`, a generic type) or when the stubs are written (an
 enum whose variants carry data, a tuple struct, `#[serde(flatten)]` or `tag`). The plugin's
-own types must be declared in its `src/`.
+own types must be declared in its `src/`. A field the Rust side may leave out
+(`#[serde(default)]`, `skip_serializing_if`, `skip_serializing`) reads as its type's default on
+the other sides (null, zero, empty), and is optional in TypeScript.
+
+Names are free: a parameter may be called `answer` or `call`, a raw identifier (`r#type`) is
+its plain name on the wire and in every language. Two names another language spells alike
+(`level_2` and `level2`, both `level2` in Java and Swift) are refused, naming both. A declared
+function takes `///` comments and nothing else: a `#[cfg]` or `#[deprecated]` would hold for
+the Rust side only while the other sides kept the function, so it is an error; a platform
+without the capability answers `unsupported` from its side.
 
 ## Writing the native sides' base
 
@@ -141,12 +151,14 @@ cd battery_plugin
 frus plugins stubs
 ```
 
-reads the declaration and writes, where the tables of `Cargo.toml` say each side lives:
+reads the declaration and writes, where the tables of `Cargo.toml` say each side lives (the
+examples below take a declaration `BatteryApi` with handlers `BatteryAndroid`, `BatteryApple`
+and `BatteryWeb`; the template names them after the crate, `BatteryPluginApi` and so on):
 
 | Side | File | What it is |
 | --- | --- | --- |
 | Android | `<java folder>/<handler's package>/BatteryApi.java` | an abstract class extending `dev.frus.plugin.FrusPlugin`: it decodes each call's arguments and calls an abstract method per call, `battery(Answer<Battery>)`, `savePower(long minutes, String reason, Answer<Void>)`, and per event, `listenBatteryChanges(Emitter<Battery>)` (and `cancelBatteryChanges()`, which does nothing unless written). The types are classes and enums nested in it. |
-| iOS, macOS | `<swift folder>/BatteryApi.swift` | a protocol of the same methods, the types nested in the handler class, and that class's conformance to `FrusPluginHandler` and to the protocol |
+| iOS, macOS | `<swift folder>/BatteryApi.swift` (in `apple`'s first folder, or in `ios`'s and `macos`'s when `apple` has none) | a protocol of the same methods, the types nested in the handler class, and that class's conformance to `FrusPluginHandler` and to the protocol |
 | The web | `<script's folder>/BatteryApi.d.ts` | the handler object's type, `BatteryApi.Handler`, and the types |
 
 The handler (the class or object the table's `handler` names) extends or conforms to it, so a
@@ -169,19 +181,19 @@ permissions = ["android.permission.BLUETOOTH_CONNECT"]
 manifest = ['<uses-feature android:name="android.hardware.bluetooth" android:required="false"/>']
 application = ['<receiver android:name="com.acme.ping.PingReceiver" android:exported="false"/>']
 java = ["android/java"]
-handler = "com.example.battery_plugin.BatteryPluginAndroid"
+handler = "com.example.battery_plugin.BatteryAndroid"
 
 [package.metadata.frus.plugin.apple]
 info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your tags." }
 swift = ["apple"]
-handler = "BatteryPluginApple"
+handler = "BatteryApple"
 
 [package.metadata.frus.plugin.macos]
 frameworks = ["IOKit"]
 
 [package.metadata.frus.plugin.web]
 scripts = ["web/battery_plugin.js"]
-handler = "BatteryPluginWeb"
+handler = "BatteryWeb"
 
 [package.metadata.frus.plugin.windows]
 handler = "battery_plugin::windows::handler"
@@ -229,7 +241,7 @@ import android.os.BatteryManager;
 import dev.frus.plugin.Answer;
 import dev.frus.plugin.Emitter;
 
-public final class BatteryPluginAndroid extends BatteryPluginApi {
+public final class BatteryAndroid extends BatteryApi {
     @Override
     public void battery(Answer<Battery> answer) {
         Intent status = getContext().registerReceiver(
@@ -243,6 +255,12 @@ public final class BatteryPluginAndroid extends BatteryPluginApi {
     }
 
     @Override
+    public void savePower(long minutes, String reason, Answer<Void> answer) {
+        // `reason` is null when Rust passed None.
+        answer.success(null);
+    }
+
+    @Override
     public void listenBatteryChanges(Emitter<Battery> events) {
         // Register a receiver; events.success(...) from it until cancelBatteryChanges().
     }
@@ -252,14 +270,18 @@ public final class BatteryPluginAndroid extends BatteryPluginApi {
 `getContext()` is the application's context, `getActivity()` the activity, and `onAttach()`
 runs once before the first call. In Kotlin, the class extends the same Java base (kept in a
 `java` folder beside the `kotlin` one) and names the nested types through it:
-`BatteryPluginApi.Battery`.
+`BatteryApi.Battery`.
 
 ### iOS and macOS: Swift
 
 ```swift
-final class BatteryPluginApple: NSObject {
+final class BatteryApple: NSObject {
     func battery(answer: FrusAnswer<Battery>) {
         answer.success(Battery(level: 0.8, state: .charging))
+    }
+
+    func savePower(minutes: Int, reason: String?, answer: FrusAnswer<Void>) {
+        answer.success(())
     }
 
     func listenBatteryChanges(events: FrusEmitter<Battery>) {
@@ -268,19 +290,23 @@ final class BatteryPluginApple: NSObject {
 }
 ```
 
-The class is an `NSObject` with an `init()`; `BatteryPluginApi.swift` makes it the plugin's
+The class is an `NSObject` with an `init()`; `BatteryApi.swift` makes it the plugin's
 handler. `frus::platform::apple` gives a Rust side the main thread, the key window and the view
 controller to present from.
 
 ### The web: JavaScript
 
 ```js
-/// <reference path="./BatteryPluginApi.d.ts" />
+/// <reference path="./BatteryApi.d.ts" />
 // @ts-check
-globalThis.BatteryPluginWeb = {
+globalThis.BatteryWeb = {
   async battery() {
     const battery = await navigator.getBattery();
     return { level: battery.level, state: battery.charging ? "charging" : "discharging" };
+  },
+  save_power({ minutes, reason }) {
+    // The arguments arrive as one object keyed by the parameters' names.
+    return null;
   },
   listen(event, sink) {
     // sink.success(value), sink.error(code, message, details), sink.end();
@@ -292,7 +318,7 @@ globalThis.BatteryPluginWeb = {
 
 A method gets the call's arguments as one object (`null` without any) and returns the answer
 or a promise of it; a thrown `{code, message, details}` is the error. With `// @ts-check`, an
-editor or `tsc --checkJs` checks the object against `BatteryPluginApi.Handler`.
+editor or `tsc --checkJs` checks the object against `BatteryApi.Handler`.
 
 ### Windows and Linux: Rust
 
@@ -308,6 +334,7 @@ use frus::plugin::{Answer, Emitter, Handler};
 #[frus::plugin(windows = desktop::handler, linux = desktop::handler)]
 pub trait BatteryApi {
     async fn battery() -> Battery;
+    async fn save_power(minutes: u32, reason: Option<String>);
     #[event]
     fn battery_changes() -> Battery;
 }
@@ -320,6 +347,11 @@ mod desktop {
     impl BatteryApi for Desktop {
         fn battery(&self, answer: Answer<Battery>) {
             answer.ok(&Battery { level: 0.8 });
+        }
+
+        fn save_power(&self, minutes: u32, reason: Option<String>, answer: Answer<()>) {
+            # let _ = (minutes, reason);
+            answer.ok(&());
         }
 
         fn listen_battery_changes(&self, events: Emitter<Battery>) {
@@ -370,6 +402,7 @@ use frus::plugin::{register, Answer, Emitter};
 # #[frus::plugin]
 # pub trait BatteryApi {
 #     async fn battery() -> Battery;
+#     async fn save_power(minutes: u32, reason: Option<String>);
 #     #[event]
 #     fn battery_changes() -> Battery;
 # }
@@ -379,6 +412,9 @@ struct Phone;
 impl BatteryApi for Phone {
     fn battery(&self, answer: Answer<Battery>) {
         answer.ok(&Battery { level: 0.8 });
+    }
+    fn save_power(&self, _minutes: u32, _reason: Option<String>, answer: Answer<()>) {
+        answer.ok(&());
     }
     fn listen_battery_changes(&self, events: Emitter<Battery>) {
         events.emit(&Battery { level: 0.81 });

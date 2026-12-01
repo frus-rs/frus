@@ -194,11 +194,107 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
             clash.name()
         ));
     }
-    Ok(Some(Model {
+    let model = Model {
         declaration,
         types,
         file: source.path.clone(),
-    }))
+    };
+    distinct_names(&model).map_err(|e| format!("{}: {e}", source.path))?;
+    Ok(Some(model))
+}
+
+/// Refuses two Rust names another language spells alike (`level_2` and `level2` are both
+/// `level2` in Java and Swift, `foo_bar` and `_foo_bar` both `fooBar`), and two fields or
+/// variants with one name on the wire.
+fn distinct_names(model: &Model) -> Result<(), String> {
+    fn once<'a>(
+        what: &str,
+        names: impl IntoIterator<Item = (String, &'a str)>,
+    ) -> Result<(), String> {
+        let mut seen: Vec<(String, &str)> = Vec::new();
+        for (spelt, rust) in names {
+            if let Some((_, first)) = seen.iter().find(|(s, _)| *s == spelt) {
+                return Err(format!(
+                    "{what}: `{first}` and `{rust}` are both `{spelt}` on another side; rename one"
+                ));
+            }
+            seen.push((spelt, rust));
+        }
+        Ok(())
+    }
+    let d = &model.declaration;
+    // The handler's methods, in Java and Swift (one spelling: lowerCamelCase).
+    let mut methods: Vec<(String, &str)> = Vec::new();
+    for m in &d.methods {
+        methods.push((java::ident(&m.name), &m.name));
+        once(
+            &format!("the parameters of `{}`", m.name),
+            m.params
+                .iter()
+                .map(|p| (java::ident(&p.name), p.name.as_str())),
+        )?;
+        once(
+            &format!("the parameters of `{}` in Swift", m.name),
+            m.params
+                .iter()
+                .map(|p| (swift::ident(&p.name), p.name.as_str())),
+        )?;
+    }
+    for e in &d.events {
+        let camel = model::upper_camel(&e.name);
+        methods.push((format!("listen{camel}"), &e.name));
+        methods.push((format!("cancel{camel}"), &e.name));
+    }
+    once("the declaration's functions", methods)?;
+    once(
+        "the declaration's events on the wire",
+        d.events.iter().map(|e| (e.name.clone(), e.name.as_str())),
+    )?;
+    for def in &model.types {
+        match def {
+            TypeDef::Struct(s) => {
+                let what = format!("the fields of `{}`", s.name);
+                once(
+                    &what,
+                    s.fields
+                        .iter()
+                        .map(|f| (java::ident(&f.ident), f.ident.as_str())),
+                )?;
+                once(
+                    &what,
+                    s.fields
+                        .iter()
+                        .map(|f| (swift::ident(&f.ident), f.ident.as_str())),
+                )?;
+                once(
+                    &format!("{what} (on the wire)"),
+                    s.fields.iter().map(|f| (f.wire.clone(), f.ident.as_str())),
+                )?;
+            }
+            TypeDef::Enum(e) => {
+                let what = format!("the variants of `{}`", e.name);
+                once(
+                    &what,
+                    e.variants
+                        .iter()
+                        .map(|v| (java::constant(&v.ident), v.ident.as_str())),
+                )?;
+                once(
+                    &what,
+                    e.variants
+                        .iter()
+                        .map(|v| (swift::lower_camel_variant(&v.ident), v.ident.as_str())),
+                )?;
+                once(
+                    &format!("{what} (on the wire)"),
+                    e.variants
+                        .iter()
+                        .map(|v| (v.wire.clone(), v.ident.as_str())),
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `#[frus::plugin]` or `#[plugin]` (imported).
@@ -318,26 +414,42 @@ pub(crate) fn stubs(plugin: &Plugin, model: &Model) -> Result<Vec<Stub>, String>
             side: "Android",
         });
     }
-    let apple = [&plugin.apple, &plugin.ios, &plugin.macos];
-    let handlers: Vec<&String> = apple.iter().filter_map(|a| a.handler.as_ref()).collect();
-    if let Some(first) = handlers.first() {
-        if handlers.iter().any(|h| h != first) {
-            return Err(format!(
-                "{}: the declaration's Swift is written for one handler class; declare it once, \
-                 in [package.metadata.frus.plugin.apple]",
-                plugin.name
-            ));
-        }
-        let Some(folder) = apple.iter().find_map(|a| a.swift.first()) else {
-            return Err(format!(
-                "{}: the declaration's Swift goes in a `swift` folder; add `swift = [\"apple\"]` \
-                 to [package.metadata.frus.plugin.apple]",
-                plugin.name
-            ));
+    // Swift: iOS compiles `apple`'s folders and `ios`'s, macOS `apple`'s and `macos`'s. The
+    // stub goes in one folder each platform compiles: `apple`'s first when it has one (both
+    // compile it), else the platform's own; one file per folder, for that platform's handler.
+    let mut swift_stubs: Vec<(String, &String)> = Vec::new();
+    for own in [&plugin.ios, &plugin.macos] {
+        let Some(handler) = own.handler.as_ref().or(plugin.apple.handler.as_ref()) else {
+            continue;
         };
+        let Some(folder) = plugin.apple.swift.first().or(own.swift.first()) else {
+            continue;
+        };
+        let folder = relative(&plugin.root, folder);
+        match swift_stubs.iter().find(|(f, _)| *f == folder) {
+            Some((_, other)) if *other != handler => {
+                return Err(format!(
+                    "{}: iOS and macOS compile `{folder}` with different handlers ({other},                      {handler}); the declaration's Swift is written for one: give each                      platform its own `swift` folder",
+                    plugin.name
+                ))
+            }
+            Some(_) => {}
+            None => swift_stubs.push((folder, handler)),
+        }
+    }
+    let any_handler = [&plugin.apple, &plugin.ios, &plugin.macos]
+        .iter()
+        .any(|a| a.handler.is_some());
+    if any_handler && swift_stubs.is_empty() {
+        return Err(format!(
+            "{}: the declaration's Swift goes in a `swift` folder; add `swift = [\"apple\"]`              to [package.metadata.frus.plugin.apple]",
+            plugin.name
+        ));
+    }
+    for (folder, handler) in swift_stubs {
         out.push(Stub {
-            path: format!("{}/{name}.swift", relative(&plugin.root, folder)),
-            text: swift::generate(model, first),
+            path: format!("{folder}/{name}.swift"),
+            text: swift::generate(model, handler),
             side: "iOS and macOS",
         });
     }
@@ -396,7 +508,7 @@ pub(crate) fn missing_in_scripts(plugin: &Plugin, model: &Model) -> Vec<String> 
     }
     let mut missing = Vec::new();
     for method in &model.declaration.methods {
-        let name = method.ident.to_string();
+        let name = method.name.clone();
         let found = [
             format!("{name}("),
             format!("{name}:"),
@@ -410,7 +522,7 @@ pub(crate) fn missing_in_scripts(plugin: &Plugin, model: &Model) -> Vec<String> 
         }
     }
     for event in &model.declaration.events {
-        let name = event.ident.to_string();
+        let name = event.name.clone();
         if !(text.contains(&format!("\"{name}\""))
             || text.contains(&format!("'{name}'"))
             || text.contains(&format!("`{name}`")))

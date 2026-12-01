@@ -108,7 +108,7 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let mut functions = Vec::new();
     for method in &declaration.methods {
         let ident = &method.ident;
-        let wire = ident.to_string();
+        let wire = &method.name;
         let docs = doc_attrs(&method.docs);
         let answer = match &method.output {
             Some(ty) => quote!(#ty),
@@ -123,7 +123,7 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         } else {
             let entries = method.params.iter().map(|p| {
                 let ident = &p.ident;
-                let key = ident.to_string();
+                let key = &p.name;
                 quote!((#key, #frus::to_value(&#ident)))
             });
             quote!(#frus::args([#(#entries),*]))
@@ -137,7 +137,7 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     }
     for event in &declaration.events {
         let ident = &event.ident;
-        let wire = ident.to_string();
+        let wire = &event.name;
         let docs = doc_attrs(&event.docs);
         let ty = &event.ty;
         functions.push(quote! {
@@ -153,7 +153,7 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let mut calls = Vec::new();
     for method in &declaration.methods {
         let ident = &method.ident;
-        let wire = ident.to_string();
+        let wire = &method.name;
         let docs = doc_attrs(&method.docs);
         let answer = match &method.output {
             Some(ty) => quote!(#ty),
@@ -167,17 +167,22 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
                 quote!(#ident: #ty)
             })
             .collect();
+        // `answer`, unless a parameter has the name.
+        let answer_name = format_ident!(
+            "{}",
+            crate::plugin_declaration::answer_param(&method.params, |n| n.to_string())
+        );
         required.push(quote! {
             #(#docs)*
-            fn #ident(&self, #(#params,)* answer: #frus::Answer<#answer>);
+            fn #ident(&self, #(#params,)* #answer_name: #frus::Answer<#answer>);
         });
         let decode = method.params.iter().map(|p| {
             let ident = &p.ident;
-            let key = ident.to_string();
+            let key = &p.name;
             quote! {
-                let #ident = match call.arg(#key) {
+                let #ident = match __frus_call.arg(#key) {
                     ::core::result::Result::Ok(value) => value,
-                    ::core::result::Result::Err(error) => return reply.error(error),
+                    ::core::result::Result::Err(__frus_error) => return __frus_reply.error(__frus_error),
                 };
             }
         });
@@ -185,16 +190,16 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         calls.push(quote! {
             #wire => {
                 #(#decode)*
-                self.0.#ident(#(#names,)* #frus::Answer::new(reply))
+                self.0.#ident(#(#names,)* #frus::Answer::new(__frus_reply))
             }
         });
     }
     let mut listens = Vec::new();
     let mut cancels = Vec::new();
     for event in &declaration.events {
-        let wire = event.ident.to_string();
-        let listen = format_ident!("listen_{}", event.ident);
-        let cancel = format_ident!("cancel_{}", event.ident);
+        let wire = &event.name;
+        let listen = format_ident!("listen_{}", event.name);
+        let cancel = format_ident!("cancel_{}", event.name);
         let ty = &event.ty;
         let docs = doc_attrs(&event.docs);
         let listen_doc = format!(
@@ -240,11 +245,11 @@ fn generate(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
                 struct Side<S>(S);
                 impl<S: #name> #frus::Handler for Side<S> {
                     #[allow(unused_variables)]
-                    fn call(&self, call: #frus::Call, reply: #frus::Reply) {
-                        match call.method() {
+                    fn call(&self, __frus_call: #frus::Call, __frus_reply: #frus::Reply) {
+                        match __frus_call.method() {
                             #(#calls)*
-                            other => reply.error(#frus::PluginError::unimplemented(
-                                ::std::format!("no method `{}`", other),
+                            __frus_other => __frus_reply.error(#frus::PluginError::unimplemented(
+                                ::std::format!("no method `{}`", __frus_other),
                             )),
                         }
                     }

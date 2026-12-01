@@ -121,6 +121,40 @@ pointer), each platform's side, threads and errors, testing on the desktop and o
 versioning, publishing (`include`, `cargo package --list`, `--dry-run`) and a README template.
 Its Rust examples are compiled and run as doctests of `frus` (`GuidePlugins`).
 
+### Review fixes (#532)
+
+- **No reserved names.** The generated code's own names cannot meet a parameter's: Rust's
+  dispatch uses `__frus_call`, `__frus_reply`; Java's `frus$call`, `frus$result`, `frus$error`
+  (`$` never comes from a Rust name); Swift's `frus_call`, `frus_result` (a parameter's name is
+  spelt in lowerCamelCase there, so it has no `_`). The answer's own parameter is `answer`, or
+  `frus_answer_1`, `frus_answer_2`... when a parameter has the name (`answer_param`, shared).
+- **Fields Rust leaves out** (`#[serde(default)]`, `skip_serializing_if`, `skip_serializing`)
+  read as their type's default in Java and Swift (null, `false`, zero, `""`, empty bytes, list
+  or map, a struct decoded from an empty map), instead of failing with `codec`.
+- **Raw identifiers** are unprefixed (`IdentExt::unraw`) for the wire and every language;
+  Rust keeps the raw token.
+- **Javadoc** escapes backslashes (`&#92;`): `\u` in a comment is a unicode escape to `javac`.
+- **Swift stubs** go where each platform compiles them: `apple`'s first `swift` folder when it
+  has one (both compile it), otherwise `ios`'s and `macos`'s, once per folder, each for that
+  platform's handler.
+- **Attributes** other than `///` (and `#[event]`) are refused on the trait and its functions:
+  forwarding `#[cfg]` would gate the Rust side only while the native sides kept the method, and
+  the CLI would have to evaluate `cfg` for six targets. A platform without the capability
+  answers `unsupported` from its side.
+- **Names one language spells alike** are refused, naming both: methods and `listen…`/`cancel…`
+  in lowerCamelCase, each call's parameters, a struct's fields (and their names on the wire),
+  an enum's Java constants, Swift cases and wire names.
+- **TypeScript integers**: `i64`, `u64`, `isize`, `usize` are `Shape::Long`, typed `number |
+  bigint` (the browser hands a `BigInt` past 2^53); 32-bit ones stay `number`.
+- **The guide**'s examples now follow its declaration (`BatteryApi` with `save_power`, handlers
+  `BatteryAndroid`, `BatteryApple`, `BatteryWeb`, every side implementing `save_power`).
+
+Each has a test: `plugin_declaration_names.rs` (frus: `answer`/`reply`/`call` parameters, raw
+identifiers, the wire's plain names), `declare::tests` (attributes and collisions refused, raw
+names, `number | bigint`, Swift folders per platform, a Java stub with every former local's name,
+absent fields and backslashed docs compiled with `javac` and run; the same in Swift on a Mac),
+`types::tests` (`skip_serializing` may be absent).
+
 ## Alternatives weighed
 
 - **A proc macro writing the Java and Swift files.** A macro that writes outside the build's
