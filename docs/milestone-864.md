@@ -167,7 +167,50 @@ Its Rust examples are compiled and run as doctests of `frus` (`GuidePlugins`).
 
 ## Device evidence
 
-DEVICE_EVIDENCE
+A plugin and an application made outside the repository with the CLI of this branch (both
+`--frus-path` to this checkout, since crates.io's frus 0.6.0 has no `#[frus::plugin]` yet):
+`frus create battery_plugin --template plugin --org dev.example`, then `frus create
+battery_app`, then in the application **`cargo add --path ../battery_plugin` and nothing else**
+in its manifest. Its screen calls `battery_plugin::battery()` and shows
+`battery_plugin::battery_changes()`, logging each as `BATTERY-PLUGIN`.
+
+- **The package.** `frus plugins stubs --check` in the fresh plugin: "the stubs are what the
+  declaration `BatteryPluginApi` gives". `cargo package --list` lists 17 files, among them
+  `android/java/dev/example/battery_plugin/BatteryPluginAndroid.java` and
+  `BatteryPluginApi.java`, `apple/BatteryPluginApi.swift` and `BatteryPluginApple.swift`,
+  `web/BatteryPluginApi.d.ts` and `web/battery_plugin.js`. `cargo publish --dry-run` refuses the
+  path dependency, as it must ("dependency `frus` does not specify a version"); with `frus =
+  "0.6"` (and a `[patch.crates-io]` to this checkout) it packs the 17 files (150.6 KiB, 39.8 KiB
+  compressed), and its verification step builds the tarball against crates.io's frus 0.6.0,
+  which lacks the macro (cargo does not apply the patch there), so it fails until frus is
+  released with J864; `--dry-run --no-verify` goes through to "Uploading battery_plugin
+  v0.1.0" and stops there.
+- **The build warning, seen for real.** The first desktop build used a plugin created by an
+  earlier build of this branch's CLI, whose Swift and TypeScript stubs predated a change to the
+  generator: `warning: battery_plugin 0.1.0: apple/BatteryPluginApi.swift,
+  web/BatteryPluginApi.d.ts are not what the declaration `BatteryPluginApi` gives: run `frus
+  plugins stubs` in …`. With the plugin made again, no warning.
+- **Windows** (`frus build desktop`, the program started): the window shows `battery(): 22 %
+  (Charging)` and `battery_changes(): 22 % (Charging)`; the log has `BATTERY-PLUGIN invoke: 22 %
+  (Charging)` and `BATTERY-PLUGIN event: 22 % (Charging)` (the Rust side, `Desktop`
+  implementing the trait, `GetSystemPowerStatus`).
+- **The web** (`frus build web`, the site served on localhost, headless Edge over CDP): the page
+  carries `<script src="./frus-plugins/battery_plugin/web/battery_plugin.js">` and
+  `{"battery_plugin":"BatteryPluginWeb"}`; the console has `BATTERY-PLUGIN invoke: 31 %
+  (Charging)`, `BATTERY-PLUGIN event: 31 % (Charging)` and, as the laptop charged, `BATTERY-PLUGIN
+  event: 32 % (Charging)`; the screenshot shows both lines.
+- **Android** (`frus build apk --profile`: optimised, signed with the debug key, since `--release`
+  asks for the application's own key; installed with `adb install -r` on the Huawei STK-L21,
+  Android 10): "Compiling the plugins' Android code (battery_plugin)…", `classes2.dex` of 21 KB
+  (the runtime, the generated `BatteryPluginApi` and the handler). Launched: logcat
+  `battery_app::battery_screen: BATTERY-PLUGIN invoke: 100 % (Full)` and `BATTERY-PLUGIN event:
+  100 % (Full)`, and the screen shows both. The generated base decoded nothing here (no
+  arguments) but encoded the `Battery` the handler built with `new Battery(level, state)` and
+  the `FULL` enum constant as `"full"`, which Rust read as `BatteryState::Full`.
+- **iOS and macOS**: the Swift stub and the template's handler are compiled only by CI's macOS
+  job (two tests); not run.
+- **Linux**: compiled by CI's Linux job (the template's tests); not run on a machine with a
+  battery.
 
 ## What is left
 
