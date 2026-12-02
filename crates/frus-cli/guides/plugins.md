@@ -453,8 +453,9 @@ Swift is linked into it on a Mac. Saving the application's Rust, or a Rust side 
 patches the running application, which keeps answering. A patch carries Rust only: when the
 Java, the Swift or a file changes, `frus run` says so, and `R` starts the application again
 with the new one; `R` also reads the plugins' tables in `Cargo.toml` again (a permission, a
-file, a plugin added). A plugin that ships compiled Android code (`jars`, `dex`) cannot enter
-the hot-reload build: an Android run with it restarts to reload instead.
+file, a plugin added). Compiled Android code a plugin ships (`jars`, `dex`) enters the
+hot-reload build too: a library is compiled against and packaged, a dex file packaged beside the
+application's code, through a small Gradle plugin `frus run` writes into that build.
 
 ## Versioning
 

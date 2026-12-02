@@ -717,7 +717,7 @@ fn runtime_classes(tools: &Tools, work: &Path) -> Result<Runtime, String> {
 }
 
 /// An `.aar`'s `classes.jar`, unpacked into `dir`; a `.jar` as it is.
-fn classes_jar(file: &Path, dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn classes_jar(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     if file.extension().is_none_or(|e| e != "aar") {
         return Ok(file.to_path_buf());
     }

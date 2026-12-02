@@ -315,30 +315,11 @@ fn run_session(options: &RunOptions) -> Result<ExitCode, String> {
             hot = false;
         }
     }
-    // The engine's Gradle project takes the plugins' Java and Kotlin, not the code they ship
-    // compiled (milestone 867): with such a plugin, an Android run restarts to reload.
-    // The plugins read here are the run's: read once (milestone 867).
+    // The plugins read here are the run's: read once (milestone 867). The engine's Gradle
+    // project takes their Java and Kotlin, and the code they ship compiled (milestone 880).
     let mut android_loaded: Option<Vec<crate::plugins::Plugin>> = None;
     if hot && android {
-        let plugins = android_plugins(&project)?;
-        let compiled = crate::plugins::hot::android_compiled(&plugins);
-        android_loaded = Some(plugins);
-        if !compiled.is_empty() {
-            let names = compiled.join(", ");
-            if options.hot == Some(true) {
-                return Err(format!(
-                    "--hot on Android builds the package with the hot-reload engine's Gradle \
-                     project, which takes the plugins' Java and Kotlin but not the compiled code \
-                     (jars, dex) {names} ships: run without --hot"
-                ));
-            }
-            report::say(&format!(
-                "{names} ships compiled Android code (jars, dex), which the hot-reload engine's \
-                 Gradle project cannot take in: this run restarts to reload instead (`r`, every \
-                 state kept)."
-            ));
-            hot = false;
-        }
+        android_loaded = Some(android_plugins(&project)?);
     }
     let options = &RunOptions {
         hot: Some(hot),
@@ -1403,6 +1384,7 @@ fn run_android_hot(
             &crate::hot::AndroidPlugins {
                 merged: crate::plugins::android::merge(plugins, package)?,
                 keep_rules: crate::plugins::hot::android_keep_rules(plugins)?,
+                compiled: crate::plugins::hot::has_compiled(plugins),
             },
             crate::hot::AndroidSdk {
                 min: project.android_min_sdk,
@@ -1431,13 +1413,23 @@ fn run_android_hot(
     let port_text = port.to_string();
     let java_dir =
         crate::hot::engine_android_java(&target, &project.lib, options.mode == Mode::Release);
+    let gradle_root =
+        crate::hot::engine_android_root(&target, &project.lib, options.mode == Mode::Release);
     let mut native =
         crate::plugins::hot::NativeWatch::new(crate::plugins::hot::android_native(&plugins)?);
     let mut native_checked = Instant::now();
     let start = |plugins: &[crate::plugins::Plugin]| -> Result<Child, String> {
         crate::hot::clear_dependency_archives(&target);
-        // The plugins' sources as they are now, for the engine's Gradle build to compile.
+        // The plugins' sources as they are now, for the engine's Gradle build to compile, and
+        // the code they ship compiled, for it to package (milestone 880).
         crate::plugins::hot::android_sources(plugins, &java_dir)?;
+        let compiled = crate::plugins::hot::android_compiled(plugins, &gradle_root)?;
+        if !compiled.is_empty() {
+            report::say(&format!(
+                "Into the package, from the plugins' compiled code: {}.",
+                compiled.join(", ")
+            ));
+        }
         let mut command = crate::hot::engine_command(&engine);
         command
             .args([
