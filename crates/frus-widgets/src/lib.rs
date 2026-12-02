@@ -500,6 +500,23 @@ pub use frus_core::{
 pub use frus_lottie::{Animation as LottieAnimation, AnimationHandle as LottieHandle, LottieError};
 /// `#[derive(Routes)]`: an enum whose variants are the application's routes. See [`trait@Routes`].
 pub use frus_macros::Routes;
+/// `obfuscated!("…")` and `#[obfuscate_strings]`: hide string literals from a passive look at the
+/// shipped binary (`strings`, `grep`, unzip), encrypting them at compile time and decrypting at
+/// first use (milestone 876). Obfuscation, not secrecy — the key is in the binary. Pair with
+/// `plain!`, the opt-out, to keep a literal visible.
+pub use frus_macros::{obfuscate_strings, obfuscated};
+
+/// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
+///
+/// ```
+/// assert_eq!(frus_widgets::plain!("https"), "https");
+/// ```
+#[macro_export]
+macro_rules! plain {
+    ($literal:literal) => {
+        $literal
+    };
+}
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};

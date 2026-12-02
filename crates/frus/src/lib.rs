@@ -127,6 +127,9 @@ pub struct GuideMobile;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/guide/plugins.md")]
 pub struct GuidePlugins;
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guide/hardening.md")]
+pub struct GuideHardening;
 
 // Widgets, theming, layout, and the DSL (`row!` / `column!`) — all of `frus-widgets`.
 pub use frus_widgets::*;
@@ -242,6 +245,30 @@ pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification
 /// `frus plugins stubs` writes the Java, Swift and TypeScript sides' typed base from the same
 /// declaration.
 pub use frus_macros::plugin;
+/// **Hardening a build against passive inspection** (milestone 876): `frus::obfuscated!("…")`
+/// hides a string literal from `strings`, `grep` and unzip by encrypting it at compile time and
+/// decrypting it once at first use (evaluating to a `&'static str`); `#[frus::obfuscate_strings]`
+/// does the same for every literal in a module, function or `impl`, with `frus::plain!` to keep
+/// one visible. It is obfuscation, not secrecy — the key is in the binary, so a debugger or a
+/// proxy still recovers the value; keep real secrets on a server. See the hardening guide.
+pub use frus_macros::{obfuscate_strings, obfuscated};
+
+/// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
+///
+/// `#[frus::obfuscate_strings]` leaves the body of every macro untouched, so wrapping a literal
+/// in `frus::plain!` hands back exactly that literal, un-obfuscated. Use it for a value that must
+/// stay a plain literal: a `format!` template, a constant, a key another tool reads from the
+/// binary on purpose.
+///
+/// ```
+/// assert_eq!(frus::plain!("https"), "https");
+/// ```
+#[macro_export]
+macro_rules! plain {
+    ($literal:literal) => {
+        $literal
+    };
+}
 /// **Haptic feedback** (milestone 777): `frus::haptics::light()`, `medium()`, `heavy()`,
 /// `selection()`, `success()`, `warning()`, `error()` and `vibrate(duration)`.
 ///

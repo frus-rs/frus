@@ -15,10 +15,15 @@
 //! - `#[plugin]` turns a trait declaring a plugin's calls and events into its Rust: the
 //!   functions an application calls and the contract of a side written in Rust (milestone 864).
 //!   Plugins reach it as `#[frus::plugin]`.
+//! - `obfuscated!` and `#[obfuscate_strings]` hide string literals from passive inspection of a
+//!   release binary — `strings`, `grep`, unzip — by encrypting them at compile time and
+//!   decrypting at first use (milestone 876). Applications reach them as `frus::obfuscated!` and
+//!   `#[frus::obfuscate_strings]`.
 
 #![deny(missing_docs)]
 
 mod messages;
+mod obfuscate;
 mod plugin;
 mod plugin_declaration;
 mod routes;
@@ -141,6 +146,57 @@ pub fn derive_routes(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn plugin(attr: TokenStream, item: TokenStream) -> TokenStream {
     plugin::expand(attr.into(), item.into()).into()
+}
+
+/// Hides a string literal from a passive look at the shipped binary.
+///
+/// ```ignore
+/// let endpoint = frus::obfuscated!("https://api.example.com/v1");
+/// assert_eq!(endpoint, "https://api.example.com/v1");
+/// ```
+///
+/// The bytes are encrypted when the application compiles and decrypted once, the first time the
+/// value is used, so `strings`, `grep` or unzipping the package shows only random bytes where the
+/// literal was. It evaluates to a `&'static str`: usable wherever a string slice is, but not in a
+/// `const` or `static` (a value decoded at runtime is not a constant).
+///
+/// **This is obfuscation, not secrecy.** The application has to decrypt a string to use it, so
+/// the key is in the binary. It defeats `strings`, `grep`, automated scanners and a casual look;
+/// it does **not** hide a value from a debugger, from the device's memory, or from a proxy on the
+/// connection. Keep real secrets (API keys, tokens) on a server, and pin the server's
+/// certificate; never ship one in the application. See the hardening guide.
+///
+/// The key is a per-build one, split across the output so no single constant is the key. Setting
+/// `FRUS_OBFUSCATION_SEED` pins it, for a reproducible build. The guide has the detail.
+#[proc_macro]
+pub fn obfuscated(input: TokenStream) -> TokenStream {
+    obfuscate::obfuscated(input.into()).into()
+}
+
+/// Routes every string literal in a module, function or `impl` through [`obfuscated!`], so a
+/// whole file is hardened at once instead of one literal at a time.
+///
+/// ```ignore
+/// #[frus::obfuscate_strings]
+/// mod endpoints {
+///     pub fn base() -> &'static str { "https://api.example.com" }
+///     // Kept visible on purpose — a format string, say, or a value that must stay a constant:
+///     pub fn scheme() -> &'static str { frus::plain!("https") }
+/// }
+/// ```
+///
+/// It leaves alone the places a runtime value cannot go or a literal is not really text:
+/// attribute contents (`#[doc = "…"]`), the body of any nested macro (`println!`, `format!`,
+/// `vec!`, your own — and `frus::plain!`, the blessed opt-out), and `const`/`static`
+/// initializers and `const fn` bodies. It cannot see a literal another macro produces. Wrap any
+/// literal it skips, and that you still want hidden, with [`obfuscated!`] in an ordinary
+/// expression. See the hardening guide for exactly what it does and does not protect.
+///
+/// The same honest limit as [`obfuscated!`] holds: this is passive-inspection hardening, not
+/// secrecy.
+#[proc_macro_attribute]
+pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
+    obfuscate::obfuscate_strings(attr.into(), item.into()).into()
 }
 
 fn expand(input: TokenStream) -> Result<TokenStream, (String, Span)> {

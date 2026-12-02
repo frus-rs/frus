@@ -177,12 +177,15 @@ opt-level = 3
 # release: use it for anything that leaves your machine.
 #
 # These settings are what make that release build small without costing frame time.
+# `strip` also drops the symbol names, so the shipped binary carries no map of your functions
+# for a passive look — see "Hardening a build" in the guide, and `frus::obfuscated!` there for
+# hiding the strings too. Set `strip = false` here if you need the symbols (a crash reporter).
 [profile.release]
 opt-level = 3        # frames first: a UI is measured in milliseconds
 lto = "fat"          # cross-crate inlining, and the dead code goes out with it
 codegen-units = 1    # a single unit: better optimisation, slower build
 panic = "abort"      # no unwinding tables (cargo ignores this for tests)
-strip = true         # symbols and debuginfo out of the shipped binary
+strip = true         # symbol names and debug info out of the shipped binary
 
 # `frus run --profile` and `frus build --profile`: optimised as the release is, so what is
 # measured is what ships, with the symbols a profiler reads kept and the frames timed in the
