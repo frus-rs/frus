@@ -127,7 +127,8 @@ pub fn derive_routes(input: TokenStream) -> TokenStream {
 ///   cancel_battery_changes(&self)` (which does nothing unless written), and
 ///   `into_handler(self)`, which dispatches calls and events to them by name.
 /// - Types are `serde` types: numbers, `bool`, `String`, `Option`, `Vec`, maps keyed by
-///   `String`, `serde_bytes::ByteBuf`, and the plugin's own structs and unit enums. A type with
+///   `String`, `serde_bytes::ByteBuf`, and the plugin's own structs and enums (their variants
+///   may carry data, tagged as `serde` tags them; fields may be `flatten`ed). A type with
 ///   no shape on the other side (a tuple, `i128`, a reference, a `Result`) is a compile error
 ///   naming it.
 ///

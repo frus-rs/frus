@@ -17,6 +17,17 @@ any release may break.
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names
   for that version (`git tag v1.0.0`).
+- **A plugin's types may be enums that carry data, and flatten fields** (J881, #216). The
+  declaration refused an enum whose variants carry data, `#[serde(tag)]` and
+  `#[serde(flatten)]`. Each now maps to every side as `serde` writes it: by default
+  `{"Circle": 2.5}`, with `tag` `{"kind": "moved", "x": 1.5}`, with `tag` and `content`
+  `{"t": "Two", "c": [1, 2]}`. Java gets an abstract class with a final class per variant
+  (`Shape.Circle`, its value in `value`, a tuple's in `value0`...), Swift an enum with
+  associated values (`case rect(w: Int, h: Int)`), TypeScript a union of the exact forms. A
+  flattened struct lends its entries to the outer map; a flattened map takes the entries no
+  field does. `rename_all_fields` is followed. `untagged`, which no other side could tell
+  apart, stays refused with the fix named. Plain enums and structs give the same stubs as
+  before.
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
