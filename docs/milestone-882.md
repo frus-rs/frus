@@ -89,6 +89,27 @@ declaration's comment say the same.
   nothing; a new file in `src/` counts; the native watch takes the plugin as told.
 - `create`: the plugin template's stubs are what its declaration gives (the new header).
 
+## Evidence
+
+`frus run -d windows` (hot reload, the default) of J867's `battery_app` with `battery_plugin`
+beside it as a `path` dependency, built from the top of this stack (J880, J882, J881). The
+plugin's stubs were J867's, with the old header.
+
+- As the run started, before the build: "battery_plugin 0.1.0: wrote
+  android/java/dev/example/battery_plugin/BatteryPluginApi.java (Android),
+  apple/BatteryPluginApi.swift (iOS and macOS), web/BatteryPluginApi.d.ts (the web) from its
+  declaration `BatteryPluginApi`." The three files carry the new header.
+- The application ran (`PLUGIN-CHECK … pid=18448 count=0 battery=99 % (Charging) ping=pong
+  from ping_side.dll v1`). The comment of `battery()` in the declaration was edited and saved at
+  15:19:56; at 15:20:01 the run said "The declaration `BatteryPluginApi` of battery_plugin
+  changed: frus wrote BatteryPluginApi.java (Android), BatteryPluginApi.swift (iOS and macOS),
+  BatteryPluginApi.d.ts (the web) again." with no `R` (on Windows the plugin's side is Rust),
+  and the new comment was in all three files. The application went on in the same process.
+- Then the application's label was saved: "Patched src\counter.rs in 9.6 s.", `PLUGIN-CHECK
+  v4 J882 stack pid=18448 count=280 …`: hot reload works as before with the watch running.
+- Android, where the message asks for `R`: covered by the unit test, not run on a phone (none
+  was connected).
+
 ## What is left
 
 - The web hot run does not watch the declarations: its stub is a TypeScript declaration that
