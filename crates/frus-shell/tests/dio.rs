@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
+
+//! `dio` end to end, over real sockets: a small HTTP/1.1 server on a loopback port per
+//! test, and the native engine talking to it. Nothing leaves the machine.
+
+#![cfg(all(feature = "net", not(target_arch = "wasm32")))]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use frus_shell::dio::{
+    BaseOptions, Dio, DioException, DioExceptionType, DioFuture, Headers, HttpClientAdapter,
+    Options, Parameters, RequestBody, RequestOptions, ResponseBody, ResponseData, ResponseType,
+};
+
+/// A request as the test server read it.
+#[derive(Debug, Clone, Default)]
+struct Seen {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    fn header_count(&self, name: &str) -> usize {
+        self.headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .count()
+    }
+}
+
+/// What the test server answers.
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// Waits this long before the status line.
+    delay: Duration,
+}
+
+impl Reply {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
+    }
+    fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+    fn delay(mut self, d: Duration) -> Self {
+        self.delay = d;
+        self
+    }
+}
+
+/// The requests a server saw, in order.
+type Log = Arc<Mutex<Vec<Seen>>>;
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Seen> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).ok()?;
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        let (n, v) = h.split_once(':')?;
+        headers.push((n.trim().to_string(), v.trim().to_string()));
+    }
+    let mut seen = Seen {
+        method,
+        target,
+        headers,
+        body: Vec::new(),
+    };
+    if seen.header("expect").is_some() {
+        let stream = reader.get_mut();
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let len: usize = seen
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).ok()?;
+    seen.body = body;
+    Some(seen)
+}
+
+/// Serves on a loopback port until the test ends: every connection on its own thread,
+/// requests answered one after another on it (the client keeps connections open).
+fn serve(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> (String, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let log: Log = Arc::default();
+    let handler = Arc::new(handler);
+    let log2 = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let handler = handler.clone();
+            let log = log2.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                while let Some(seen) = read_request(&mut reader) {
+                    log.lock().unwrap().push(seen.clone());
+                    let reply = handler(&seen);
+                    thread::sleep(reply.delay);
+                    let reason = match reply.status {
+                        200 => "OK",
+                        404 => "Not Found",
+                        _ => "Whatever",
+                    };
+                    let mut head = format!("HTTP/1.1 {} {reason}\r\n", reply.status);
+                    for (n, v) in &reply.headers {
+                        head.push_str(&format!("{n}: {v}\r\n"));
+                    }
+                    head.push_str(&format!("Content-Length: {}\r\n\r\n", reply.body.len()));
+                    let stream = reader.get_mut();
+                    if stream.write_all(head.as_bytes()).is_err() {
+                        return;
+                    }
+                    if seen.method != "HEAD" && stream.write_all(&reply.body).is_err() {
+                        return;
+                    }
+                    let _ = stream.flush();
+                }
+            });
+        }
+    });
+    (base, log)
+}
+
+/// A server that echoes `METHOD target` and the body, as text.
+fn echo() -> (String, Log) {
+    serve(|seen| {
+        let mut body = format!("{} {}\n", seen.method, seen.target).into_bytes();
+        body.extend_from_slice(&seen.body);
+        Reply::new(200, body).header("Content-Type", "text/plain")
+    })
+}
+
+fn block<F: std::future::IntoFuture>(f: F) -> F::Output {
+    futures_lite::future::block_on(f.into_future())
+}
+
+fn text(data: &Option<ResponseData>) -> &str {
+    data.as_ref().and_then(ResponseData::as_text).unwrap_or("")
+}
+
+#[test]
+fn every_method_reaches_the_server() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    for (request, verb) in [
+        (dio.get("m"), "GET"),
+        (dio.post("m").data("b"), "POST"),
+        (dio.put("m").data("b"), "PUT"),
+        (dio.patch("m").data("b"), "PATCH"),
+        (dio.delete("m"), "DELETE"),
+        (dio.query("m").data("b"), "QUERY"),
+        (
+            dio.request("m").options(Options::new().method("options")),
+            "OPTIONS",
+        ),
+    ] {
+        let response = block(request).expect("an answer");
+        assert_eq!(response.status_code, Some(200));
+        assert!(
+            text(&response.data).starts_with(&format!("{verb} /m")),
+            "{verb}"
+        );
+    }
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[1].body, b"b");
+    assert_eq!(seen.len(), 7);
+}
+
+#[test]
+fn head_has_headers_and_no_body() {
+    let (base, _) = serve(|_| Reply::new(200, "ignored").header("X-Kind", "head"));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let response = block(dio.head("h")).unwrap();
+    assert_eq!(response.status_code, Some(200));
+    assert_eq!(response.headers.value("x-kind"), Some("head"));
+    assert_eq!(text(&response.data), "");
+    assert_eq!(response.request_options.method, "HEAD");
+}
+
+#[test]
+fn base_url_and_query_parameters_merge() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(format!("{base}api/"))
+            .query_parameters(Parameters::from([("k", "base"), ("lang", "en")])),
+    );
+    let response = block(
+        dio.get("items")
+            .query("k", "request")
+            .query("tags", vec!["a b", "c"])
+            .query_parameters(Parameters::from([("page", 2)])),
+    )
+    .unwrap();
+    let target = &log.lock().unwrap()[0].target;
+    assert_eq!(
+        target,
+        "/api/items?k=request&lang=en&tags=a+b&tags=c&page=2"
+    );
+    assert!(response.real_uri().ends_with(target.as_str()));
+
+    // An absolute address wins over the base address.
+    let (other, other_log) = echo();
+    block(dio.get_uri(format!("{other}elsewhere"))).unwrap();
+    assert_eq!(
+        other_log.lock().unwrap()[0].target,
+        "/elsewhere?k=base&lang=en"
+    );
+}
+
+#[test]
+fn headers_merge_case_insensitively() {
+    let (base, log) = serve(|_| Reply::new(200, "").header("X-Answer", "42"));
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .header("X-A", "base")
+            .header("X-B", "base"),
+    );
+    let response = block(dio.get("").options(Options::new().header("x-a", "request"))).unwrap();
+    let seen = &log.lock().unwrap()[0];
+    assert_eq!(seen.header("x-a"), Some("request"));
+    assert_eq!(seen.header_count("x-a"), 1);
+    assert_eq!(seen.header("X-B"), Some("base"));
+    assert_eq!(response.headers.value("x-answer"), Some("42"));
+    assert_eq!(response.headers.value("X-ANSWER"), Some("42"));
+}
+
+#[test]
+fn a_refused_status_is_a_bad_response_with_the_response() {
+    let (base, _) =
+        serve(|_| Reply::new(404, "no such thing").header("Content-Type", "text/plain"));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let e = block(dio.get("missing")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadResponse);
+    let response = e.response.as_ref().expect("the response");
+    assert_eq!(response.status_code, Some(404));
+    assert_eq!(response.status_message.as_deref(), Some("Not Found"));
+    assert_eq!(text(&response.data), "no such thing");
+    assert!(e.to_string().contains("404"));
+
+    // Without the body.
+    let e = block(
+        dio.get("missing")
+            .options(Options::new().receive_data_when_status_error(false)),
+    )
+    .unwrap_err();
+    assert!(e.response.as_ref().unwrap().data.is_none());
+
+    // A typed request carries the body of a refused status as it would be read.
+    let e = block(dio.get("missing").bytes()).unwrap_err();
+    assert_eq!(
+        e.response.as_ref().unwrap().data,
+        Some(ResponseData::Bytes(b"no such thing".to_vec()))
+    );
+
+    // An application that handles 404 itself.
+    let ok = block(
+        dio.get("missing")
+            .options(Options::new().validate_status(|s: u16| s < 500)),
+    )
+    .unwrap();
+    assert_eq!(ok.status_code, Some(404));
+}
+
+#[test]
+fn the_receive_timeout_is_a_receive_timeout() {
+    let (base, _) = serve(|_| Reply::new(200, "late").delay(Duration::from_millis(1500)));
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .receive_timeout(Duration::from_millis(200)),
+    );
+    let e = block(dio.get("slow")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ReceiveTimeout, "{e}");
+}
+
+#[test]
+fn the_connect_timeout_is_a_connection_timeout() {
+    // A TLS handshake is part of connecting: a server that accepts and never speaks keeps
+    // an `https` request connecting until the deadline.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let held2 = held.clone();
+    thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            held2.lock().unwrap().push(s);
+        }
+    });
+    let dio = Dio::with_options(BaseOptions::new().connect_timeout(Duration::from_millis(300)));
+    let started = std::time::Instant::now();
+    let e = block(dio.get(format!("https://{addr}/"))).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionTimeout, "{e}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn the_send_timeout_is_a_send_timeout() {
+    // A server that reads the head and then nothing: a large body fills the socket's
+    // buffers and the write waits until the deadline.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let held2 = held.clone();
+    thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            held2.lock().unwrap().push(s);
+        }
+    });
+    let dio = Dio::with_options(BaseOptions::new().send_timeout(Duration::from_millis(300)));
+    let body = vec![b'x'; 64 * 1024 * 1024];
+    let e = block(
+        dio.post(format!("http://{addr}/upload"))
+            .data(body)
+            .options(Options::new().content_type("application/octet-stream")),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::SendTimeout, "{e}");
+}
+
+#[test]
+fn a_refused_connection_is_a_connection_error() {
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let e = block(Dio::new().get(format!("http://127.0.0.1:{port}/"))).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionError, "{e}");
+    assert!(e.error.is_some());
+}
+
+fn redirecting() -> (String, Log) {
+    serve(|seen| match seen.target.as_str() {
+        "/r1" => Reply::new(302, "").header("Location", "/r2"),
+        "/r2" => Reply::new(301, "").header("Location", "final"),
+        "/see-other" => Reply::new(303, "").header("Location", "/final"),
+        "/loop" => Reply::new(302, "").header("Location", "/loop2"),
+        "/loop2" => Reply::new(302, "").header("Location", "/loop"),
+        "/final" => Reply::new(200, format!("done by {}", seen.method)),
+        _ => Reply::new(404, ""),
+    })
+}
+
+#[test]
+fn redirects_are_followed_and_recorded() {
+    let (base, _) = redirecting();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+    let response = block(dio.get("r1")).unwrap();
+    assert_eq!(text(&response.data), "done by GET");
+    assert!(response.is_redirect);
+    let hops: Vec<(u16, &str, String)> = response
+        .redirects
+        .iter()
+        .map(|r| (r.status_code, r.method.as_str(), r.location.clone()))
+        .collect();
+    assert_eq!(
+        hops,
+        vec![
+            (302, "GET", format!("{base}r2")),
+            (301, "GET", format!("{base}final")),
+        ]
+    );
+    assert_eq!(response.real_uri(), format!("{base}final"));
+
+    // A POST answered with 303 is followed with a GET, its body dropped.
+    let response = block(dio.post("see-other").data("payload")).unwrap();
+    assert_eq!(text(&response.data), "done by GET");
+    assert_eq!(response.redirects[0].method, "GET");
+}
+
+#[test]
+fn redirects_are_limited() {
+    let (base, _) = redirecting();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base).max_redirects(1));
+    let e = block(dio.get("r1")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Unknown);
+    assert!(e.to_string().contains("Redirect limit exceeded"), "{e}");
+
+    let dio = Dio::with_options(BaseOptions::new().base_url(e.request_options.base_url.clone()));
+    let e = block(dio.get("loop")).unwrap_err();
+    assert!(e.to_string().contains("Redirect loop"), "{e}");
+}
+
+#[test]
+fn redirects_can_be_left_unfollowed() {
+    let (base, log) = redirecting();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base).follow_redirects(false));
+    // A 302 is not a success by default...
+    let e = block(dio.get("r1")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadResponse);
+    let response = e.response.unwrap();
+    assert_eq!(response.status_code, Some(302));
+    assert!(response.is_redirect && response.redirects.is_empty());
+    assert_eq!(response.headers.value("location"), Some("/r2"));
+    // ...unless the application says it is.
+    let response = block(
+        dio.get("r1")
+            .options(Options::new().validate_status(|s: u16| s < 400)),
+    )
+    .unwrap();
+    assert_eq!(response.status_code, Some(302));
+    assert_eq!(log.lock().unwrap().len(), 2, "nothing followed");
+
+    // A POST answered with 302 is not followed even when redirects are.
+    let dio = Dio::with_options(BaseOptions::new().base_url(e.request_options.base_url.clone()));
+    let e = block(dio.post("r1").data("x")).unwrap_err();
+    assert_eq!(e.response.unwrap().status_code, Some(302));
+}
+
+#[test]
+fn bodies_decode_as_the_response_type_says() {
+    let (base, _) = serve(|seen| match seen.target.as_str() {
+        "/json" => Reply::new(200, r#"{"name":"Ada","n":[1,2]}"#)
+            .header("Content-Type", "application/json; charset=utf-8"),
+        "/empty-json" => Reply::new(200, "").header("Content-Type", "application/json"),
+        "/text" => Reply::new(200, "[1,2]").header("Content-Type", "text/plain"),
+        _ => Reply::new(200, vec![0xff, 0x00, 0x7f]),
+    });
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+
+    // Text that looks like JSON stays text when the server does not say it is JSON.
+    let r = block(dio.get("text")).unwrap();
+    assert_eq!(r.data, Some(ResponseData::Text("[1,2]".into())));
+    // Bytes as they are.
+    let r = block(
+        dio.get("bytes")
+            .options(Options::new().response_type(ResponseType::Bytes)),
+    )
+    .unwrap();
+    assert_eq!(r.data, Some(ResponseData::Bytes(vec![0xff, 0x00, 0x7f])));
+    let r = block(dio.get("bytes").bytes()).unwrap();
+    assert_eq!(r.data, Some(vec![0xff, 0x00, 0x7f]));
+    // Plain reads JSON as text.
+    let r = block(dio.get("json").text()).unwrap();
+    assert_eq!(r.data.as_deref(), Some(r#"{"name":"Ada","n":[1,2]}"#));
+    assert_eq!(r.request_options.response_type, ResponseType::Plain);
+    let r = block(
+        dio.get("json")
+            .options(Options::new().response_type(ResponseType::Plain)),
+    )
+    .unwrap();
+    assert!(matches!(r.data, Some(ResponseData::Text(_))));
+
+    #[cfg(feature = "json")]
+    {
+        let r = block(dio.get("json")).unwrap();
+        assert_eq!(
+            r.data,
+            Some(ResponseData::Json(
+                serde_json::json!({"name": "Ada", "n": [1, 2]})
+            ))
+        );
+        let r = block(dio.get("empty-json")).unwrap();
+        assert_eq!(r.data, None);
+
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Person {
+            name: String,
+            n: Vec<u8>,
+        }
+        let r = block(dio.get("json").json::<Person>()).unwrap();
+        assert_eq!(
+            r.data,
+            Some(Person {
+                name: "Ada".into(),
+                n: vec![1, 2]
+            })
+        );
+        // Asked for as JSON, a body is read as JSON whatever its content type.
+        let r = block(dio.get("text").json::<Vec<u8>>()).unwrap();
+        assert_eq!(r.data, Some(vec![1, 2]));
+        // A body that is not the type asked for.
+        let e = block(dio.get("text").json::<Person>()).unwrap_err();
+        assert_eq!(e.kind, DioExceptionType::Unknown);
+        assert!(e.to_string().contains("not the JSON expected"), "{e}");
+        // A response that says JSON and is not.
+        let (bad, _) =
+            serve(|_| Reply::new(200, "{oops").header("Content-Type", "application/json"));
+        let e = block(Dio::new().get(bad)).unwrap_err();
+        assert_eq!(e.kind, DioExceptionType::Unknown);
+    }
+}
+
+#[test]
+fn a_form_is_url_encoded() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    block(dio.post("form").data(Parameters::from([
+        ("name", "Ada Lovelace"),
+        ("lang", "rust&ui"),
+    ])))
+    .unwrap();
+    let seen = &log.lock().unwrap()[0];
+    assert_eq!(
+        seen.header("content-type"),
+        Some(Headers::FORM_URL_ENCODED_CONTENT_TYPE)
+    );
+    assert_eq!(seen.body, b"name=Ada+Lovelace&lang=rust%26ui");
+}
+
+#[test]
+fn text_data_is_taken_for_json_unless_told_otherwise() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    block(dio.post("a").data(r#"{"x":1}"#)).unwrap();
+    block(
+        dio.post("b")
+            .data("hello")
+            .options(Options::new().content_type(Headers::TEXT_PLAIN_CONTENT_TYPE)),
+    )
+    .unwrap();
+    block(dio.post("c").data(vec![1u8, 2])).unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].header("content-type"), Some("application/json"));
+    assert_eq!(seen[1].header("content-type"), Some("text/plain"));
+    assert_eq!(seen[1].body, b"hello");
+    assert_eq!(seen[2].header("content-type"), None);
+    assert_eq!(seen[2].body, [1, 2]);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_data_is_sent_as_json_or_as_a_form() {
+    #[derive(serde::Serialize)]
+    struct New {
+        name: &'static str,
+        tags: Vec<&'static str>,
+    }
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    block(dio.post("j").data_json(&New {
+        name: "Ada",
+        tags: vec!["x"],
+    }))
+    .unwrap();
+    block(
+        dio.post("f")
+            .data(serde_json::json!({"name": "Ada", "tags": ["x", "y"]}))
+            .options(Options::new().content_type(Headers::FORM_URL_ENCODED_CONTENT_TYPE)),
+    )
+    .unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].header("content-type"), Some("application/json"));
+    assert_eq!(seen[0].body, br#"{"name":"Ada","tags":["x"]}"#);
+    assert_eq!(seen[1].body, b"name=Ada&tags=x&tags=y");
+}
+
+#[test]
+fn persistent_connection_off_says_close() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .persistent_connection(false),
+    );
+    block(dio.get("x")).unwrap();
+    assert_eq!(log.lock().unwrap()[0].header("connection"), Some("close"));
+}
+
+#[test]
+fn a_closed_client_refuses_new_requests() {
+    let (base, _) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    block(dio.get("x")).unwrap();
+    dio.close(false);
+    let e = block(dio.get("x")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionError);
+}
+
+#[test]
+fn close_with_force_breaks_off_requests_under_way() {
+    let (base, _) = serve(|_| Reply::new(200, "late").delay(Duration::from_secs(3)));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let pending = dio.get("slow").send();
+    let closer = dio.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        closer.close(true);
+    });
+    let started = std::time::Instant::now();
+    let e = block(pending).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionError, "{e}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn fetch_sends_request_options_as_they_are() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url("http://unused.invalid/"));
+    let response = block(
+        dio.fetch(
+            RequestOptions::new("direct")
+                .base_url(base)
+                .method("PUT")
+                .data("d")
+                .query("q", "1"),
+        ),
+    )
+    .unwrap();
+    assert!(text(&response.data).starts_with("PUT /direct?q=1"));
+    assert_eq!(log.lock().unwrap()[0].body, b"d");
+}
+
+#[test]
+fn an_invalid_method_fails_before_sending() {
+    let e = block(
+        Dio::new()
+            .request("http://127.0.0.1:9/")
+            .options(Options::new().method("GE T")),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Unknown);
+}
+
+/// The engine is swappable: a stand-in that answers without a network.
+#[test]
+fn the_engine_can_be_swapped() {
+    struct Canned(Mutex<Vec<String>>);
+    impl HttpClientAdapter for Canned {
+        fn fetch(
+            &self,
+            options: RequestOptions,
+            body: Option<RequestBody>,
+        ) -> DioFuture<Result<ResponseBody, DioException>> {
+            self.0.lock().unwrap().push(format!(
+                "{} {} {:?}",
+                options.method,
+                options.uri(),
+                body.and_then(RequestBody::into_bytes)
+            ));
+            Box::pin(async {
+                Ok(ResponseBody::from_string("canned", 201).status_message("Created"))
+            })
+        }
+        fn close(&self, _force: bool) {}
+    }
+    let canned = Arc::new(Canned(Mutex::new(Vec::new())));
+    let mut dio = Dio::with_options(BaseOptions::new().base_url("https://api.test/"));
+    dio.http_client_adapter = canned.clone();
+    let r = block(dio.post("things").data(vec![7u8])).unwrap();
+    assert_eq!(r.status_code, Some(201));
+    assert_eq!(r.status_message.as_deref(), Some("Created"));
+    assert_eq!(text(&r.data), "canned");
+    assert_eq!(
+        canned.0.lock().unwrap()[0],
+        "POST https://api.test/things Some([7])"
+    );
+}
+
+/// The futures are `Send`: what `Command::perform_async` needs natively.
+#[test]
+fn requests_are_send() {
+    fn is_send<T: Send>(_: &T) {}
+    let dio = Dio::new();
+    is_send(&dio.get("x").send());
+    is_send(&dio.get("x").text());
+    is_send(&dio);
+}

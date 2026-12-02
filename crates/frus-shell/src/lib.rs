@@ -129,6 +129,10 @@ mod memory_pressure;
 #[cfg_attr(not(android), allow(dead_code))]
 mod textservices;
 // Opening an address in the system's handler (milestone 775).
+/// **Dio**, the HTTP client (behind the `net` feature; JSON with `json`): options,
+/// typed responses and errors, a swappable engine (milestone 872).
+#[cfg(feature = "net")]
+pub mod dio;
 /// Cross-platform `fetch` HTTP helper (behind the `net` feature).
 #[cfg(feature = "net")]
 pub mod net;
