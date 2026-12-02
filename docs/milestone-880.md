@@ -108,13 +108,18 @@ cannot take now.
   holds `Ldev/example/helper/Helper;` (the library, dexed by Gradle), `classes6.dex` the
   plugin's classes (compiled against the library), `classes8.dex` `Ldev/example/dexonly/
   DexOnly;` (the plugin's dex, numbered after the others by the packager).
-- **On a device**: not run. The Huawei phone was unplugged during the work and the emulator's
-  system images are no longer installed. Owed: `frus run` on a phone with the same plugin, the
-  handler logging `jar=helper.jar v1 dex=extra.dex v1` before and after a patch, in the same
-  process.
+- **On the Huawei STK-L21** (Android 10), `frus run -d XMJNW19B23011768` with hot reload (the
+  default), built from the top of the stack (J880, J882, J881), the plugin declaring
+  `jars = ["android/libs/helper.jar"]` and `dex = ["android/dex/extra.dex"]`. The run said
+  "Into the package, from the plugins' compiled code: helper.jar, extra.dex." and did not
+  restart to reload. The plugin's handler, at each battery call, logs what the library and the
+  dex answer: `FRUS-880: jar=helper.jar v1 dex=extra.dex v1` in process 20788, beside
+  `PLUGIN-CHECK v4 J882 stack pid=20788 count=0 battery=94 % (Charging)`. The application's
+  label was then saved: "Patched src\counter.rs in 12.6 s.", `PLUGIN-CHECK v5 J880 phone
+  pid=20788 count=30 …`, `FRUS-880: jar=helper.jar v1 dex=extra.dex v1` still logged by 20788,
+  and `pidof` gave 20788: patched in place, both kinds of compiled code still answering.
 
 ## What is left
 
-- The device run above.
 - An `.aar`'s resources and manifest are not merged, under hot reload as in `frus build apk`
   (its code only).
