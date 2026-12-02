@@ -443,7 +443,7 @@ pub use datepicker::DatePicker;
 pub use datepickerdialog::{
     days_in_month, format_date, is_leap_year, month_lead_cells, parse_date, CalendarDate,
     DatePickerDialog, DatePickerDialogTheme, DatePickerEvent, DatePickerMode, DatePickerModel,
-    DatePickerOutcome, DATE_PICKER_INSET_PADDING, DATE_PICKER_WIDTH,
+    DatePickerOutcome, DATE_PICKER_INSET_PADDING, DATE_PICKER_MIN_DAY_WIDTH, DATE_PICKER_WIDTH,
 };
 pub use datetimepicker::DateTimePicker;
 pub use datetimerange::DateTimeRange;
