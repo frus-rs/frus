@@ -8,10 +8,29 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 869 so far, each documenting the objective, the alternatives
+> record — one per step, 872 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
+
+- **Dio, the HTTP client** (J872, `net` feature; JSON with `json`): `frus::dio::Dio` holds
+  `BaseOptions` (base address, headers, query parameters, connect/send/receive timeouts,
+  response type, content type, `validate_status`, redirects, `extra`, list format) that each
+  request may override with its own `Options`; `get`/`post`/`put`/`patch`/`delete`/`head`/
+  `query`, `request` and their `_uri` forms return a request to add `data`, `query` and
+  `options` to, then await (a `Response` whose data is JSON, text or bytes) or finish with
+  `.text()`, `.bytes()` or `.json::<T>()`; `fetch(RequestOptions)` sends merged options as
+  they are. Data is text, bytes, a form (`Parameters`, url-encoded) or JSON (`data_json`),
+  its content type implied when none is given. Responses carry `Headers` (case-insensitive,
+  several values), the status and its text, the redirects followed (`RedirectRecord`) and
+  the real address. Failures are a `DioException` whose `DioExceptionType` says which:
+  connection, send or receive timeout, bad certificate, bad response (with the response),
+  connection error, unknown. The engine is an `HttpClientAdapter` to swap: natively over
+  ureq on the blocking pool, redirects followed one at a time so each is recorded (and
+  credentials dropped when one leaves the origin), certificates checked against the system's
+  trust store (bundled roots on Android, and where it cannot be read); on the web over `XMLHttpRequest`, whose limits (no
+  connection step, redirects hidden, no certificate hook) are documented. Paths are
+  percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
 
 - **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now

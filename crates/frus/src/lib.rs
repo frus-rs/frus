@@ -304,6 +304,13 @@ pub use frus_shell::{
     fetch, fetch_bytes, net, FetchError, Method, Request, Response, MAX_RESPONSE_BYTES,
 };
 
+// **Dio**, the HTTP client (feature `net`; JSON with `json`, milestone 872): a base address,
+// headers, query parameters and timeouts shared by every request, per-request options,
+// typed responses, errors that say what kind they are, and a swappable engine. See the
+// module's own documentation.
+#[cfg(feature = "net")]
+pub use frus_shell::dio;
+
 #[cfg(all(feature = "net", not(target_arch = "wasm32")))]
 pub use frus_shell::DEFAULT_DISK_CACHE_BYTES;
 /// **The cache of network images** (feature `net`, milestone 795): `frus::image_cache()`

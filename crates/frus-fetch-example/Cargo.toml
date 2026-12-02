@@ -56,3 +56,8 @@ value = "frus_native_activity_on_create"
 [package.metadata.android.sdk]
 min_sdk_version = 24
 target_sdk_version = 34
+
+# The whole point of this example is HTTP: without this permission Android refuses every
+# socket and each request fails with a connection error.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
