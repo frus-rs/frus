@@ -8773,6 +8773,32 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     .copied()
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
             }
+            // **Nothing taller than the window shows, for a panel that can give way**
+            // (milestone 868). A command palette with the keyboard up in landscape has a
+            // hundred-odd points of height: laid out again at that height, its list shrinks
+            // and scrolls in what is left, and its field stays in sight. A panel that cannot
+            // give way (a dialog's text and buttons) keeps its height and starts at the top
+            // of the room, as before. The vertical margin is kept where the panel fits inside
+            // it and given up where it does not: a few more rows of a list are worth more than
+            // twenty-four points of scrim.
+            if placement == Placement::Center
+                && !fills_window
+                && size.height > bounds.height
+                && content.overlay_fits_height()
+            {
+                rects = self.cached_rects(
+                    oid,
+                    content,
+                    Constraints {
+                        tight: true,
+                        ..Constraints::scroll(size.width, bounds.height, false, false)
+                    },
+                );
+                size = rects
+                    .first()
+                    .copied()
+                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+            }
 
             // A drawer's slide-in from the left / right edge.
             let from_left = -(1.0 - progress) * size.width;

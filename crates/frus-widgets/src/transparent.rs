@@ -744,6 +744,10 @@ macro_rules! forward_transparent {
                 self.inner.overlay_pinned()
             }
 
+            fn overlay_fits_height(&self) -> bool {
+                self.inner.overlay_fits_height()
+            }
+
             fn back_dismiss(&self) -> Option<Msg> {
                 self.inner.back_dismiss()
             }

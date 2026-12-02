@@ -1351,6 +1351,17 @@ pub trait Widget<Msg = crate::callback::Callback> {
         false
     }
 
+    /// If `true`, this widget, shown **centred** as an overlay's content, is never taller than
+    /// what the window shows: the window less the system's bars, a cutout and the keyboard
+    /// (milestone 868). Where it would be, it is laid out again at that height, and what
+    /// gives way is up to it — a list that scrolls within what is left, as the command
+    /// palette's does. Its vertical margin is kept where there is room for it and given up
+    /// where there is not. Default: `false`, a panel keeps its height and one taller than
+    /// the room starts at its top.
+    fn overlay_fits_height(&self) -> bool {
+        false
+    }
+
     /// If `true`, this widget's overlay, when it hangs **below** it
     /// ([`Placement::Below`](crate::Placement::Below)), is laid out at the widget's own
     /// width: a suggestion list as wide as the field it completes. Its height stays its
@@ -2748,6 +2759,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn overlay_pinned(&self) -> bool {
         (**self).overlay_pinned()
+    }
+    fn overlay_fits_height(&self) -> bool {
+        (**self).overlay_fits_height()
     }
     fn back_dismiss(&self) -> Option<Msg> {
         (**self).back_dismiss()

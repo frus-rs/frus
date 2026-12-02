@@ -38,7 +38,7 @@
 //! End for the week), Enter or Space picks the day under it.
 
 use frus_core::{Color, Insets, Point, Rect, Scene, TextStyle};
-use frus_layout::{Align, Dimension, Justify, Style};
+use frus_layout::{Align, Dimension, FlexDirection, Justify, Style};
 
 use crate::flex::Flex;
 use crate::interaction::Status;
@@ -621,7 +621,16 @@ pub struct DatePickerDialogTheme {
     /// How far the dialog is held off the window's edges (milestone 866). Unset,
     /// [`DATE_PICKER_INSET_PADDING`].
     pub inset_padding: Option<Insets>,
+    /// The narrowest a day's column gets when the window is too narrow for the calendar's
+    /// usual 48 (milestone 868). Unset, [`DATE_PICKER_MIN_DAY_WIDTH`].
+    pub min_day_width: Option<f32>,
 }
+
+/// **The narrowest a day's column gets** (milestone 868), unless the theme says otherwise.
+/// On a window too narrow for seven columns of 48, the columns share the room there is, down
+/// to this: 32 still holds a two-figure day and a circle around it, and seven of them, with
+/// the calendar's sides and the picker's inset, fit a window 280 wide.
+pub const DATE_PICKER_MIN_DAY_WIDTH: f32 = 32.0;
 
 /// **How far a date picker is held off the window's edges**, unless said otherwise
 /// (milestone 866): sixteen across and twenty-four down, closer than a dialog's forty, so that
@@ -643,8 +652,57 @@ fn themed_inset(theme: Option<&Theme>) -> Insets {
 
 /// A day cell's side.
 const DAY: f32 = 40.0;
-/// A day column's width: the dialog's 360 less 12 at each side, over seven.
+/// A day column's width where there is room: the dialog's 360 less 12 at each side, over
+/// seven. Narrower windows share what they have (see [`DATE_PICKER_MIN_DAY_WIDTH`]).
 const COLUMN: f32 = 48.0;
+/// A year's cell in the list of years where there is room: three to the dialog's 360 less
+/// 24 at each side.
+const YEAR_CELL: f32 = 104.0;
+/// The pill drawn around a year.
+const YEAR_PILL: (f32, f32) = (72.0, 36.0);
+
+/// A column of the calendar or of the list of years: `basis` wide where there is room,
+/// narrower where there is not, never below `min` (milestone 868).
+fn column_style(basis: f32, min: f32, height: f32) -> Style {
+    Style {
+        // A width, not a basis: it is also what the column asks for when its row is
+        // measured, so a calendar with room is its 360 and not seven floors.
+        width: Dimension::Length(basis),
+        flex_shrink: 1.0,
+        min_width: Dimension::Length(min.min(basis)),
+        height: Dimension::Length(height),
+        justify: Justify::Center,
+        align: Align::Center,
+        ..Default::default()
+    }
+}
+
+/// A weekday's column, holding its initial centred in a box as wide as the column.
+struct HeadCell<Msg> {
+    min: f32,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg: Clone> Widget<Msg> for HeadCell<Msg> {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            justify: Justify::Start,
+            align: Align::Stretch,
+            ..column_style(COLUMN, self.min, ROW)
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+}
 /// A day row's height.
 const ROW: f32 = 42.0;
 /// The dialog's width in calendar mode.
@@ -665,15 +723,13 @@ struct DayLook {
 struct DayCell<Msg> {
     look: DayLook,
     message: Option<Msg>,
+    /// The narrowest its column gets.
+    min: f32,
 }
 
 impl<Msg: Clone> Widget<Msg> for DayCell<Msg> {
     fn style(&self) -> Style {
-        Style {
-            width: Dimension::Length(COLUMN),
-            height: Dimension::Length(ROW),
-            ..Default::default()
-        }
+        column_style(COLUMN, self.min, ROW)
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
@@ -689,7 +745,9 @@ impl<Msg: Clone> Widget<Msg> for DayCell<Msg> {
         let o = status.opacity;
         let cx = bounds.x + bounds.width * 0.5;
         let cy = bounds.y + bounds.height * 0.5;
-        let circle = Rect::new(cx - DAY * 0.5, cy - DAY * 0.5, DAY, DAY);
+        // As wide as the column leaves room for, in a narrow calendar.
+        let side = DAY.min(bounds.width).min(bounds.height);
+        let circle = Rect::new(cx - side * 0.5, cy - side * 0.5, side, side);
         let band_color = t
             .range_background
             .unwrap_or(theme.scheme.secondary_container)
@@ -697,13 +755,13 @@ impl<Msg: Clone> Widget<Msg> for DayCell<Msg> {
         let (left, right) = l.band;
         if left {
             scene.fill_rect(
-                Rect::new(bounds.x, circle.y, cx - bounds.x, DAY),
+                Rect::new(bounds.x, circle.y, cx - bounds.x, side),
                 band_color,
             );
         }
         if right {
             scene.fill_rect(
-                Rect::new(cx, circle.y, bounds.x + bounds.width - cx, DAY),
+                Rect::new(cx, circle.y, bounds.x + bounds.width - cx, side),
                 band_color,
             );
         }
@@ -721,22 +779,22 @@ impl<Msg: Clone> Widget<Msg> for DayCell<Msg> {
             (None, theme.scheme.on_surface)
         };
         if let Some(fill) = fill {
-            scene.draw_rect(circle, fill.fade(o), DAY * 0.5, 0.0, Color::TRANSPARENT);
+            scene.draw_rect(circle, fill.fade(o), side * 0.5, 0.0, Color::TRANSPARENT);
         } else if !l.disabled {
             let wash = theme.state_layer(Color::TRANSPARENT, theme.scheme.on_surface, &status);
             if wash.a > 0.0 {
-                scene.draw_rect(circle, wash.fade(o), DAY * 0.5, 0.0, Color::TRANSPARENT);
+                scene.draw_rect(circle, wash.fade(o), side * 0.5, 0.0, Color::TRANSPARENT);
             }
         }
         if l.today && !l.selected {
-            scene.draw_rect(circle, Color::TRANSPARENT, DAY * 0.5, 1.0, primary.fade(o));
+            scene.draw_rect(circle, Color::TRANSPARENT, side * 0.5, 1.0, primary.fade(o));
         }
         if l.cursor {
-            let ring = Rect::new(circle.x - 2.0, circle.y - 2.0, DAY + 4.0, DAY + 4.0);
+            let ring = Rect::new(circle.x - 2.0, circle.y - 2.0, side + 4.0, side + 4.0);
             scene.draw_rect(
                 ring,
                 Color::TRANSPARENT,
-                DAY * 0.5 + 2.0,
+                side * 0.5 + 2.0,
                 2.0,
                 theme.scheme.secondary.fade(o),
             );
@@ -782,11 +840,7 @@ struct YearCell<Msg> {
 
 impl<Msg: Clone> Widget<Msg> for YearCell<Msg> {
     fn style(&self) -> Style {
-        Style {
-            width: Dimension::Length(104.0),
-            height: Dimension::Length(52.0),
-            ..Default::default()
-        }
+        column_style(YEAR_CELL, YEAR_PILL.0, 52.0)
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
@@ -796,11 +850,12 @@ impl<Msg: Clone> Widget<Msg> for YearCell<Msg> {
     fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
         let t = theme.widgets.date_picker_dialog;
         let o = status.opacity;
+        let (pw, ph) = YEAR_PILL;
         let pill = Rect::new(
-            bounds.x + (bounds.width - 72.0) * 0.5,
-            bounds.y + (bounds.height - 36.0) * 0.5,
-            72.0,
-            36.0,
+            bounds.x + (bounds.width - pw) * 0.5,
+            bounds.y + (bounds.height - ph) * 0.5,
+            pw,
+            ph,
         );
         let primary = t.today_color.unwrap_or(theme.scheme.primary);
         let fg = if self.selected {
@@ -1042,10 +1097,9 @@ fn panel<Msg: Clone + 'static>(
                 )
                 .child(toggle),
         );
-    let mut col = Flex::column()
-        .width(DATE_PICKER_WIDTH)
-        .child(header)
-        .child(crate::Divider::new());
+    // As wide as the dialog: 360 where the window has room, the room where it has not
+    // (milestone 868).
+    let mut col = Flex::column().child(header).child(crate::Divider::new());
     col = if input {
         col.child(input_body(model, on, theme))
     } else if model.years {
@@ -1123,18 +1177,25 @@ fn calendar<Msg: Clone + 'static>(
     let l10n = crate::localizations::of();
     let first = l10n.first_day_of_week_index() % 7;
     let initials = l10n.narrow_weekdays();
+    let min = theme
+        .widgets
+        .date_picker_dialog
+        .min_day_width
+        .unwrap_or(DATE_PICKER_MIN_DAY_WIDTH);
     let mut heads = Flex::row();
     for column in 0..7 {
-        heads = heads.child(
-            crate::Container::new()
-                .width(COLUMN)
-                .height(ROW)
-                .alignment(frus_core::Alignment::CENTER)
-                .child(
-                    Text::styled(initials[(first + column) % 7], theme.text.body_large)
-                        .color(theme.scheme.on_surface),
-                ),
-        );
+        heads = heads.child(HeadCell {
+            min,
+            children: vec![Box::new(
+                crate::Container::new()
+                    .height(ROW)
+                    .alignment(frus_core::Alignment::CENTER)
+                    .child(
+                        Text::styled(initials[(first + column) % 7], theme.text.body_large)
+                            .color(theme.scheme.on_surface),
+                    ),
+            )],
+        });
     }
     let mut grid = Flex::column().child(heads);
     let cells = month_cells(model);
@@ -1148,6 +1209,7 @@ fn calendar<Msg: Clone + 'static>(
             row = row.child(DayCell {
                 look: *look,
                 message,
+                min,
             });
         }
         grid = grid.child(row);
@@ -1158,52 +1220,53 @@ fn calendar<Msg: Clone + 'static>(
     }
     let rtl = theme.direction.is_rtl();
     let (back, fwd) = if rtl { (1, -1) } else { (-1, 1) };
-    let keys =
-        crate::CallbackShortcuts::new(crate::Focus::new(grid.padding_each(0.0, 12.0, 0.0, 12.0)))
-            .bind(
-                KeyStroke::new(ShortcutKey::Left),
-                on(DatePickerEvent::MoveCursor(back)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Right),
-                on(DatePickerEvent::MoveCursor(fwd)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Up),
-                on(DatePickerEvent::MoveCursor(-7)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Down),
-                on(DatePickerEvent::MoveCursor(7)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::PageUp),
-                on(DatePickerEvent::MoveCursorMonths(-1)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::PageDown),
-                on(DatePickerEvent::MoveCursorMonths(1)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Home),
-                on(DatePickerEvent::CursorToWeekEdge(false)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::End),
-                on(DatePickerEvent::CursorToWeekEdge(true)),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Enter),
-                on(DatePickerEvent::SelectCursor),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Space),
-                on(DatePickerEvent::SelectCursor),
-            )
-            .bind(
-                KeyStroke::new(ShortcutKey::Escape),
-                on(DatePickerEvent::Cancel),
-            );
+    // The grid gives way with its columns where the panel is narrower than its 360.
+    let grid = grid.padding_each(0.0, 12.0, 0.0, 12.0).shrink(1.0);
+    let keys = crate::CallbackShortcuts::new(crate::Focus::new(grid))
+        .bind(
+            KeyStroke::new(ShortcutKey::Left),
+            on(DatePickerEvent::MoveCursor(back)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Right),
+            on(DatePickerEvent::MoveCursor(fwd)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Up),
+            on(DatePickerEvent::MoveCursor(-7)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Down),
+            on(DatePickerEvent::MoveCursor(7)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::PageUp),
+            on(DatePickerEvent::MoveCursorMonths(-1)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::PageDown),
+            on(DatePickerEvent::MoveCursorMonths(1)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Home),
+            on(DatePickerEvent::CursorToWeekEdge(false)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::End),
+            on(DatePickerEvent::CursorToWeekEdge(true)),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Enter),
+            on(DatePickerEvent::SelectCursor),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Space),
+            on(DatePickerEvent::SelectCursor),
+        )
+        .bind(
+            KeyStroke::new(ShortcutKey::Escape),
+            on(DatePickerEvent::Cancel),
+        );
     Box::new(keys)
 }
 
@@ -1250,7 +1313,6 @@ fn input_body<Msg: Clone + 'static>(
                 .outlined()
                 .label(label.to_string())
                 .helper(l10n.date_input_pattern().to_string())
-                .width(DATE_PICKER_WIDTH - 48.0)
                 .on_input(move |text| on(make(text)));
             if let Some(e) = error {
                 f = f.error(e.clone());
@@ -1287,6 +1349,8 @@ impl<Msg: Clone + 'static> Widget<Msg> for DatePickerDialog<Msg> {
     fn style(&self) -> Style {
         Style {
             width: Dimension::Length(self.width),
+            // The panel is as wide as this, not as its content (milestone 868).
+            flex_direction: FlexDirection::Column,
             ..Default::default()
         }
     }
@@ -1558,5 +1622,112 @@ mod tests {
         let rect = picker_rect(picker().inset_padding(Insets::symmetric(0.0, 0.0)), &theme);
         assert_eq!(rect.width, DATE_PICKER_WIDTH, "{rect:?}");
         assert_eq!(rect.x, (423.0 - DATE_PICKER_WIDTH) * 0.5, "{rect:?}");
+    }
+
+    /// The picker's dialog and what it announces, on a window `width` wide.
+    fn picker_nodes(
+        model: &DatePickerModel,
+        theme: &Theme,
+        width: f32,
+    ) -> (Rect, Vec<(Rect, Option<String>)>) {
+        let dialog = DatePickerDialog::new(Some(model), |e: DatePickerEvent| e)
+            .body(crate::Container::new());
+        let ui = crate::build_ui(
+            &dialog,
+            frus_core::Size::new(width, 900.0),
+            &crate::Runtime::default(),
+            theme,
+        );
+        let sem = ui.semantics();
+        let panel = sem
+            .iter()
+            .find(|(_, _, s)| s.role == frus_core::Role::Dialog)
+            .map(|(_, rect, _)| *rect)
+            .expect("the picker is open");
+        let nodes = sem
+            .iter()
+            .filter(|(_, r, s)| s.role != frus_core::Role::Dialog && r.width > 0.0)
+            .map(|(_, r, s)| (*r, s.label.clone()))
+            .collect();
+        (panel, nodes)
+    }
+
+    fn day_rect(nodes: &[(Rect, Option<String>)], day: &str) -> Rect {
+        nodes
+            .iter()
+            .find(|(_, l)| l.as_deref() == Some(day))
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("no day {day}: {nodes:?}"))
+    }
+
+    /// Everything the picker shows lies across inside its panel.
+    fn assert_inside(panel: Rect, nodes: &[(Rect, Option<String>)], what: &str) {
+        for (r, label) in nodes {
+            assert!(
+                r.x >= panel.x - 0.5 && r.x + r.width <= panel.x + panel.width + 0.5,
+                "{what}: {label:?} at {r:?} spills out of the panel {panel:?}"
+            );
+        }
+    }
+
+    /// **The calendar shrinks to a narrow window** (milestone 868): on a window 320 or 360
+    /// wide the picker is held 16 off the sides, its seven columns share the room, and the
+    /// month, the arrows, the days and the buttons all lie inside it. Where the window has
+    /// room the columns stay 48.
+    #[test]
+    fn the_calendar_shrinks_to_a_narrow_window() {
+        // September: the longest month name, thirty days over five weeks.
+        let model = DatePickerModel::single(Some(d(2026, 9, 30)), d(2020, 1, 1), d(2030, 12, 31));
+        let theme = Theme::default();
+        for width in [320.0, 360.0] {
+            let (panel, nodes) = picker_nodes(&model, &theme, width);
+            let room = width - 32.0;
+            assert_eq!((panel.x, panel.width), (16.0, room), "{width}: {panel:?}");
+            assert_inside(panel, &nodes, &format!("calendar at {width}"));
+            let column = (room - 24.0) / 7.0;
+            let (one, two) = (day_rect(&nodes, "1"), day_rect(&nodes, "2"));
+            assert!((one.width - column).abs() < 0.5, "{width}: {one:?}");
+            assert!(
+                (two.x - one.x - column).abs() < 0.5,
+                "{width}: {one:?} {two:?}"
+            );
+        }
+        let (panel, nodes) = picker_nodes(&model, &theme, 423.0);
+        assert_eq!(panel.width, DATE_PICKER_WIDTH, "{panel:?}");
+        assert_eq!(day_rect(&nodes, "1").width, COLUMN);
+
+        // The list of years and the typed date fit too.
+        let mut years = model.clone();
+        years.years = true;
+        let (panel, nodes) = picker_nodes(&years, &theme, 320.0);
+        assert_inside(panel, &nodes, "years at 320");
+        let (panel, nodes) = picker_nodes(&model.clone().input_mode(), &theme, 320.0);
+        assert_inside(panel, &nodes, "input at 320");
+
+        // The floor is the theme's to move: at 48 the columns no longer shrink.
+        let mut wide = Theme::default();
+        wide.widgets.date_picker_dialog.min_day_width = Some(COLUMN);
+        let (_, nodes) = picker_nodes(&model, &wide, 320.0);
+        assert_eq!(day_rect(&nodes, "1").width, COLUMN);
+        // And the default floor holds below 280.
+        let (_, nodes) = picker_nodes(&model, &theme, 240.0);
+        assert_eq!(day_rect(&nodes, "1").width, DATE_PICKER_MIN_DAY_WIDTH);
+
+        // Docked in a page, out of any dialog, the panel is its own 360 wide: the columns
+        // keep their 48 and do not hug the figures.
+        let docked = DatePickerDialog::new(Some(&model), |e: DatePickerEvent| e);
+        let ui = crate::build_ui(
+            &crate::Flex::column().child(docked),
+            frus_core::Size::new(600.0, 900.0),
+            &crate::Runtime::default(),
+            &theme,
+        );
+        let one = ui
+            .semantics()
+            .iter()
+            .find(|(_, _, s)| s.label.as_deref() == Some("1"))
+            .map(|(_, r, _)| *r)
+            .expect("day 1");
+        assert_eq!(one.width, COLUMN, "{one:?}");
     }
 }

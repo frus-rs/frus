@@ -337,6 +337,9 @@ pub(crate) struct Surface<Msg> {
     pub(crate) semantics: Option<frus_core::SemanticsProperties>,
     /// Where the theme's word comes from: the hover card's, or the command palette's.
     pub(crate) themed: fn(&Theme) -> SurfaceStyle,
+    /// Whether, shown centred, it is held to the height the window shows (milestone 868):
+    /// the command palette's is, its list giving way.
+    pub(crate) fits_height: bool,
 }
 
 impl<Msg> Surface<Msg> {
@@ -390,6 +393,10 @@ impl<Msg: Clone> Widget<Msg> for Surface<Msg> {
 
     fn style_themed(&self, theme: &Theme) -> Style {
         self.sizing(Some(theme))
+    }
+
+    fn overlay_fits_height(&self) -> bool {
+        self.fits_height
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
@@ -691,6 +698,7 @@ impl<Msg: Clone + 'static> HoverCard<Msg> {
                 themed_gap: |theme| theme.widgets.hover_card.gap.unwrap_or(GAP),
                 semantics: None,
                 themed: HoverCardTheme::surface,
+                fits_height: false,
             }));
         }
         self
