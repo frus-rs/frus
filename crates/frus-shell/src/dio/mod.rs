@@ -47,17 +47,43 @@
 //! through the browser's `XMLHttpRequest` (`BrowserHttpClientAdapter`, which documents
 //! what the browser keeps to itself: redirects, the connection step, certificates).
 //!
+//! **Interceptors** see every request before it is sent, every response and every error,
+//! and may change them, answer in the server's place, or retry (`Interceptor`,
+//! `InterceptorsWrapper`, `QueuedInterceptor` for one call at a time, `LogInterceptor`).
+//! A **`CancelToken`** stops the requests it is given to, wherever they are.
+//!
+//! ```no_run
+//! use frus_shell::dio::{CancelToken, Dio, InterceptorsWrapper, LogInterceptor};
+//!
+//! # async fn run() -> Result<(), frus_shell::dio::DioException> {
+//! let mut dio = Dio::new();
+//! dio.interceptors.push(InterceptorsWrapper::new().on_request(|mut options, handler| {
+//!     options.headers.set("Authorization", "Bearer secret");
+//!     handler.next(options);
+//! }));
+//! dio.interceptors.push(LogInterceptor::new());
+//!
+//! let token = CancelToken::new();
+//! let request = dio.get("https://api.example.com/feed").cancel_token(&token);
+//! // `token.cancel("left the page")` from anywhere stops it.
+//! let _feed = request.await?;
+//! # Ok(()) }
+//! ```
+//!
 //! The older [`crate::Request`] builder and [`crate::fetch`] shortcut
 //! remain, unchanged.
 
 mod adapter;
 #[cfg(web)]
 mod browser_adapter;
+mod cancel;
 mod data;
 mod exception;
 mod headers;
+mod interceptor;
 #[cfg(not(web))]
 mod io_adapter;
+mod log_interceptor;
 mod options;
 mod params;
 mod response;
@@ -66,14 +92,23 @@ use std::future::IntoFuture;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pub use adapter::{DioFuture, HttpClientAdapter, MaybeSendSync, RequestBody};
+use cancel::{or_cancel, Raced};
+
+pub use adapter::{DioFuture, HttpClientAdapter, MaybeSend, MaybeSendSync, RequestBody};
 #[cfg(web)]
 pub use browser_adapter::BrowserHttpClientAdapter;
+pub use cancel::{CancelToken, WhenCancel};
 pub use data::{RequestData, ResponseData};
 pub use exception::{DioException, DioExceptionType};
 pub use headers::Headers;
+pub use interceptor::{
+    ErrorInterceptorHandler, ImplyContentTypeInterceptor, Interceptor, InterceptorFuture,
+    Interceptors, InterceptorsWrapper, QueuedInterceptor, QueuedInterceptorsWrapper,
+    RequestInterceptorHandler, ResponseInterceptorHandler,
+};
 #[cfg(not(web))]
 pub use io_adapter::IoHttpClientAdapter;
+pub use log_interceptor::LogInterceptor;
 pub use options::{BaseOptions, Extra, Options, RequestOptions, ResponseType, ValidateStatus};
 pub use params::{ListFormat, ParamValue, Parameters};
 pub use response::{RedirectRecord, Response, ResponseBody};
@@ -97,12 +132,17 @@ pub fn default_adapter() -> Arc<dyn HttpClientAdapter> {
 /// The HTTP client: its configuration, its engine, and the requests made through them.
 ///
 /// Cloning it is cheap and shares the engine (and so its connections); each clone has
-/// its own [`options`](Dio::options). See the [module documentation](self).
+/// its own [`options`](Dio::options) and its own list of
+/// [`interceptors`](Dio::interceptors) (the interceptors in it are shared). See the
+/// [module documentation](self).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Dio {
     /// What every request starts from; change it in place.
     pub options: BaseOptions,
+    /// The steps every request goes through, in order (see [`Interceptor`]). It starts
+    /// with an [`ImplyContentTypeInterceptor`].
+    pub interceptors: Interceptors,
     /// The engine requests go through.
     pub http_client_adapter: Arc<dyn HttpClientAdapter>,
     closed: Arc<AtomicBool>,
@@ -118,6 +158,7 @@ impl std::fmt::Debug for Dio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Dio")
             .field("options", &self.options)
+            .field("interceptors", &self.interceptors)
             .field("closed", &self.is_closed())
             .finish_non_exhaustive()
     }
@@ -147,6 +188,7 @@ impl Dio {
     pub fn with_options(options: BaseOptions) -> Self {
         Self {
             options,
+            interceptors: Interceptors::new(),
             http_client_adapter: default_adapter(),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -187,20 +229,86 @@ impl Dio {
     }
 
     /// Sends a request whose options are already merged, as they are: its own base
-    /// address, headers and everything else, none of this client's [`BaseOptions`].
+    /// address, headers and everything else, none of this client's [`BaseOptions`]. It
+    /// goes through this client's [`interceptors`](Dio::interceptors), like any request:
+    /// what an interceptor retrying a request calls.
+    ///
+    /// Unlike a request made with [`get`](Dio::get) and the others, one whose
+    /// [`cancel_token`](RequestOptions::cancel_token) is already cancelled still goes
+    /// through the error interceptors.
     pub fn fetch(
         &self,
         request_options: RequestOptions,
     ) -> DioFuture<Result<Response, DioException>> {
         let adapter = self.http_client_adapter.clone();
+        let interceptors = self.interceptors.clone();
         let closed = self.is_closed();
         Box::pin(async move {
             if closed {
                 return Err(closed_error(request_options));
             }
-            dispatch(adapter, request_options).await?.into_dynamic()
+            perform(&interceptors, adapter, request_options)
+                .await?
+                .into_dynamic()
         })
     }
+}
+
+/// What a request's flow ends with: the bare answer when no interceptor had to see it
+/// (its body still bytes, made straight into the type asked for), or the response the
+/// interceptors handed on.
+enum Answer {
+    Raw(Raw),
+    Dynamic(Response),
+}
+
+impl Answer {
+    fn into_dynamic(self) -> Result<Response, DioException> {
+        match self {
+            Answer::Raw(raw) => raw.into_dynamic(),
+            Answer::Dynamic(response) => Ok(response),
+        }
+    }
+
+    /// The response's data made into a `T`: by `decode` from the bytes, or by `convert`
+    /// from what the interceptors handed on.
+    fn into_typed<T>(
+        self,
+        decode: impl FnOnce(Vec<u8>) -> Result<Option<T>, String>,
+        convert: impl FnOnce(ResponseData) -> Result<Option<T>, String>,
+    ) -> Result<Response<T>, DioException> {
+        match self {
+            Answer::Raw(raw) => raw.into_typed(decode),
+            Answer::Dynamic(mut response) => {
+                let data = match response.data.take() {
+                    Some(data) => convert(data)
+                        .map_err(|e| DioException::unknown(response.request_options.clone(), e))?,
+                    None => None,
+                };
+                Ok(response.with_data(data))
+            }
+        }
+    }
+}
+
+/// Takes the request through the interceptors and the engine. With no interceptor but the
+/// default one, the request goes straight to the engine, its content type implied.
+async fn perform(
+    interceptors: &Interceptors,
+    adapter: Arc<dyn HttpClientAdapter>,
+    mut request_options: RequestOptions,
+) -> Result<Answer, DioException> {
+    if let Some(imply) = interceptors.only_defaults() {
+        if imply {
+            data::imply_content_type(&mut request_options);
+        }
+        return dispatch(adapter, request_options).await.map(Answer::Raw);
+    }
+    interceptor::run(interceptors, request_options, move |options| async move {
+        dispatch(adapter, options).await?.into_dynamic()
+    })
+    .await
+    .map(Answer::Dynamic)
 }
 
 /// A request being put together: what [`Dio::get`] and the others return.
@@ -217,6 +325,7 @@ pub struct DioRequest {
     data: Option<RequestData>,
     query_parameters: Option<Parameters>,
     options: Option<Options>,
+    cancel_token: Option<CancelToken>,
     deferred: Option<String>,
 }
 
@@ -228,6 +337,7 @@ impl std::fmt::Debug for DioRequest {
             .field("data", &self.data)
             .field("query_parameters", &self.query_parameters)
             .field("options", &self.options)
+            .field("cancel_token", &self.cancel_token)
             .finish_non_exhaustive()
     }
 }
@@ -241,8 +351,16 @@ impl DioRequest {
             data: None,
             query_parameters: None,
             options: None,
+            cancel_token: None,
             deferred: None,
         }
+    }
+
+    /// The token that cancels this request (see [`CancelToken`]); it wins over the one of
+    /// the [`options`](DioRequest::options). One token may be given to many requests.
+    pub fn cancel_token(mut self, token: &CancelToken) -> Self {
+        self.cancel_token = Some(token.clone());
+        self
     }
 
     /// The body's data: text, bytes, a form, or JSON (see [`RequestData`]).
@@ -298,6 +416,9 @@ impl DioRequest {
         if response_type.is_some() {
             options.response_type = response_type;
         }
+        if self.cancel_token.is_some() {
+            options.cancel_token = self.cancel_token.clone();
+        }
         options.compose(
             &self.dio.options,
             self.path.clone(),
@@ -306,40 +427,70 @@ impl DioRequest {
         )
     }
 
-    fn start(self, response_type: Option<ResponseType>) -> DioFuture<Result<Raw, DioException>> {
+    fn start(self, response_type: Option<ResponseType>) -> DioFuture<Result<Answer, DioException>> {
         let request_options = self.compose(response_type);
-        let adapter = self.dio.http_client_adapter.clone();
         let closed = self.dio.is_closed();
+        let adapter = self.dio.http_client_adapter;
+        let interceptors = self.dio.interceptors;
         let deferred = self.deferred;
         Box::pin(async move {
+            // A request already cancelled does not start: no interceptor sees it.
+            let token = request_options.cancel_token.as_ref();
+            if let Some(error) = token.and_then(|t| t.error_for(&request_options)) {
+                return Err(error);
+            }
             if closed {
                 return Err(closed_error(request_options));
             }
             if let Some(error) = deferred {
                 return Err(DioException::unknown(request_options, error));
             }
-            dispatch(adapter, request_options).await
+            perform(&interceptors, adapter, request_options).await
         })
     }
 
     /// Sends the request: the [`Response`]'s data is what the
     /// [`ResponseType`] makes of the body. The same as awaiting the request.
     pub fn send(self) -> DioFuture<Result<Response, DioException>> {
-        let raw = self.start(None);
-        Box::pin(async move { raw.await?.into_dynamic() })
+        let answer = self.start(None);
+        Box::pin(async move { answer.await?.into_dynamic() })
     }
 
     /// Sends the request and reads the body as **text** (UTF-8, an invalid sequence
     /// becoming `U+FFFD`), whatever its content type.
     pub fn text(self) -> DioFuture<Result<Response<String>, DioException>> {
-        let raw = self.start(Some(ResponseType::Plain));
-        Box::pin(async move { raw.await?.into_typed(|bytes| Ok(Some(data::lossy(bytes)))) })
+        let answer = self.start(Some(ResponseType::Plain));
+        Box::pin(async move {
+            answer.await?.into_typed(
+                |bytes| Ok(Some(data::lossy(bytes))),
+                |data| {
+                    Ok(Some(match data {
+                        ResponseData::Text(text) => text,
+                        ResponseData::Bytes(bytes) => data::lossy(bytes),
+                        #[cfg(feature = "json")]
+                        ResponseData::Json(value) => value.to_string(),
+                    }))
+                },
+            )
+        })
     }
 
     /// Sends the request and keeps the body as **bytes**.
     pub fn bytes(self) -> DioFuture<Result<Response<Vec<u8>>, DioException>> {
-        let raw = self.start(Some(ResponseType::Bytes));
-        Box::pin(async move { raw.await?.into_typed(|bytes| Ok(Some(bytes))) })
+        let answer = self.start(Some(ResponseType::Bytes));
+        Box::pin(async move {
+            answer.await?.into_typed(
+                |bytes| Ok(Some(bytes)),
+                |data| {
+                    Ok(Some(match data {
+                        ResponseData::Bytes(bytes) => bytes,
+                        ResponseData::Text(text) => text.into_bytes(),
+                        #[cfg(feature = "json")]
+                        ResponseData::Json(value) => value.to_string().into_bytes(),
+                    }))
+                },
+            )
+        })
     }
 
     /// Sends the request and reads the body as **JSON** into a `T` (the `json` feature),
@@ -370,8 +521,12 @@ impl DioRequest {
     pub fn json<T: serde::de::DeserializeOwned + 'static>(
         self,
     ) -> DioFuture<Result<Response<T>, DioException>> {
-        let raw = self.start(Some(ResponseType::Json));
-        Box::pin(async move { raw.await?.into_typed(decode_json::<T>) })
+        let answer = self.start(Some(ResponseType::Json));
+        Box::pin(async move {
+            answer
+                .await?
+                .into_typed(decode_json::<T>, convert_json::<T>)
+        })
     }
 }
 
@@ -383,6 +538,18 @@ fn decode_json<T: serde::de::DeserializeOwned>(bytes: Vec<u8>) -> Result<Option<
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|e| format!("the response is not the JSON expected: {e}"))
+}
+
+/// The data the interceptors handed on, as a `T`: JSON converted, text and bytes parsed.
+#[cfg(feature = "json")]
+fn convert_json<T: serde::de::DeserializeOwned>(data: ResponseData) -> Result<Option<T>, String> {
+    match data {
+        ResponseData::Json(value) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(|e| format!("the response is not the JSON expected: {e}")),
+        ResponseData::Text(text) => decode_json(text.into_bytes()),
+        ResponseData::Bytes(bytes) => decode_json(bytes),
+    }
 }
 
 impl IntoFuture for DioRequest {
@@ -468,12 +635,12 @@ fn bad_response(response: Response) -> DioException {
     DioException::bad_response(status, response.request_options.clone(), response)
 }
 
-/// Encodes the body, hands the request to the engine and checks the status.
+/// Encodes the body, hands the request to the engine and checks the status. A
+/// cancellation stops waiting for the engine, whatever the engine does about it.
 async fn dispatch(
     adapter: Arc<dyn HttpClientAdapter>,
-    mut request_options: RequestOptions,
+    request_options: RequestOptions,
 ) -> Result<Raw, DioException> {
-    data::imply_content_type(&mut request_options);
     if !is_token(&request_options.method) {
         let method = request_options.method.clone();
         return Err(DioException::unknown(
@@ -483,9 +650,16 @@ async fn dispatch(
     }
     let body = data::transform_request(&request_options)
         .map_err(|e| DioException::unknown(request_options.clone(), e))?;
-    let response_body = adapter
-        .fetch(request_options.clone(), body.map(RequestBody::from_bytes))
-        .await?;
+    let token = request_options.cancel_token.clone();
+    let fetch = adapter.fetch(request_options.clone(), body.map(RequestBody::from_bytes));
+    let response_body = match or_cancel(fetch, token.clone()).await {
+        Raced::Done(result) => result?,
+        Raced::Cancelled => {
+            return Err(token
+                .and_then(|t| t.error_for(&request_options))
+                .unwrap_or_else(|| DioException::request_cancelled(request_options, "")));
+        }
+    };
     let status = response_body.status_code;
     let accepted = request_options.validate_status.call(status);
     let keep = accepted || request_options.receive_data_when_status_error;

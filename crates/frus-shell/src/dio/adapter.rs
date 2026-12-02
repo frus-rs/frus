@@ -34,6 +34,20 @@ pub trait MaybeSendSync {}
 #[cfg(web)]
 impl<T: ?Sized> MaybeSendSync for T {}
 
+/// `Send` natively; nothing on the web, whose futures stay on the page's thread.
+/// Implemented for every type that qualifies.
+#[cfg(not(web))]
+pub trait MaybeSend: Send {}
+#[cfg(not(web))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+
+/// `Send` natively; nothing on the web, whose futures stay on the page's thread.
+/// Implemented for every type that qualifies.
+#[cfg(web)]
+pub trait MaybeSend {}
+#[cfg(web)]
+impl<T: ?Sized> MaybeSend for T {}
+
 /// The body an [`HttpClientAdapter`] sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

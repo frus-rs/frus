@@ -11,6 +11,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
+use super::cancel::{or_cancel, Raced};
 use super::exception::DioException;
 use super::headers::Headers;
 use super::options::{positive, RequestOptions};
@@ -53,6 +54,9 @@ use super::response::ResponseBody;
 /// - **Credentials** (cookies, HTTP authentication) cross origins when
 ///   [`with_credentials`](BrowserHttpClientAdapter::with_credentials) is on, or when the
 ///   request's [`extra`](super::BaseOptions::extra) holds `"withCredentials"` set to `true`.
+/// - **Cancelling** a request ([`CancelToken`](super::CancelToken)) aborts the browser's
+///   request (`abort()`) and fails it with a [`Cancel`](super::DioExceptionType::Cancel)
+///   exception at once.
 pub struct BrowserHttpClientAdapter {
     with_credentials: bool,
     closed: Cell<bool>,
@@ -139,7 +143,26 @@ impl HttpClientAdapter for BrowserHttpClientAdapter {
                     "Can't establish a connection after the adapter was closed.",
                 ));
             }
-            send(options, body, default_credentials, &active).await
+            let Some(token) = options.cancel_token.clone() else {
+                return send(options, body, default_credentials, &active).await;
+            };
+            if let Some(error) = token.error_for(&options) {
+                return Err(error);
+            }
+            // A cancellation drops the exchange, whose clean-up aborts the browser's
+            // request.
+            let kept = options.clone();
+            let raced = or_cancel(
+                send(options, body, default_credentials, &active),
+                Some(token.clone()),
+            )
+            .await;
+            match raced {
+                Raced::Done(result) => result,
+                Raced::Cancelled => Err(token
+                    .error_for(&kept)
+                    .unwrap_or_else(|| DioException::request_cancelled(kept, ""))),
+            }
         })
     }
 

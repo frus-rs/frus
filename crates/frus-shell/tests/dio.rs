@@ -892,3 +892,414 @@ fn a_dropped_request_leaves_the_client_working() {
     let r = block(dio.get("quick")).unwrap();
     assert_eq!(text(&r.data), "quick");
 }
+
+// --- Interceptors and cancellation (milestone 873) -----------------------------------------
+
+use frus_shell::dio::{
+    CancelToken, InterceptorsWrapper, LogInterceptor, QueuedInterceptorsWrapper,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[test]
+fn a_header_added_by_an_interceptor_reaches_the_server() {
+    let (base, log) = echo();
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    dio.interceptors.push(
+        InterceptorsWrapper::new().on_request(|mut options, handler| {
+            options.headers.set("X-Signed", "yes");
+            handler.next(options);
+        }),
+    );
+    block(dio.get("x")).unwrap();
+    assert_eq!(log.lock().unwrap()[0].header("x-signed"), Some("yes"));
+}
+
+#[test]
+fn an_interceptor_answers_in_the_servers_place() {
+    // Nothing listens there: the request is never sent.
+    let mut dio = Dio::with_options(BaseOptions::new().base_url("http://127.0.0.1:9/"));
+    dio.interceptors
+        .push(InterceptorsWrapper::new().on_request(|options, handler| {
+            let mut response = frus_shell::dio::Response::new(options);
+            response.status_code = Some(200);
+            response.data = Some(ResponseData::Text("cached".into()));
+            handler.resolve(response, false);
+        }));
+    let r = block(dio.get("x").text()).unwrap();
+    assert_eq!(r.data.as_deref(), Some("cached"));
+}
+
+/// The case `QueuedInterceptor` exists for: several requests refused at once with an
+/// expired token, one refresh, every request retried.
+#[test]
+fn an_expired_token_is_refreshed_once_for_requests_refused_together() {
+    let generation = Arc::new(AtomicUsize::new(1));
+    let server_generation = generation.clone();
+    let (base, log) = serve(move |seen| {
+        let current = server_generation.load(Ordering::SeqCst);
+        if seen.target == "/refresh" {
+            let next = server_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            return Reply::new(200, format!("t{next}")).delay(Duration::from_millis(150));
+        }
+        if seen.header("authorization") == Some(&format!("Bearer t{current}")) {
+            Reply::new(200, "data")
+        } else {
+            Reply::new(401, "expired")
+        }
+    });
+    let token = Arc::new(Mutex::new(String::from("t0")));
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refresher = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let signing = token.clone();
+    dio.interceptors.push(
+        InterceptorsWrapper::new().on_request(move |mut options, handler| {
+            let token = signing.lock().unwrap().clone();
+            options
+                .headers
+                .set("Authorization", format!("Bearer {token}"));
+            handler.next(options);
+        }),
+    );
+    // Retries go through a client that signs but does not refresh: a refresh inside the
+    // queue it is waiting on would wait for itself.
+    let retry = dio.clone();
+    let (current, counted) = (token.clone(), refreshes.clone());
+    dio.interceptors
+        .push(
+            QueuedInterceptorsWrapper::new().on_error_async(move |error, handler| {
+                let (current, counted) = (current.clone(), counted.clone());
+                let (refresher, retry) = (refresher.clone(), retry.clone());
+                async move {
+                    let status = error.response.as_ref().and_then(|r| r.status_code);
+                    if status != Some(401) {
+                        handler.next(error);
+                        return Ok(());
+                    }
+                    let sent = error.request_options.headers.value("authorization");
+                    let now = format!("Bearer {}", current.lock().unwrap());
+                    if sent == Some(now.as_str()) {
+                        // Still the token that was refused: refresh it.
+                        let fresh = refresher.post("refresh").text().await?;
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        *current.lock().unwrap() = fresh.data.unwrap_or_default();
+                    }
+                    let response = retry.fetch(*error.request_options).await?;
+                    handler.resolve(response);
+                    Ok(())
+                }
+            }),
+        );
+
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let dio = dio.clone();
+            thread::spawn(move || block(dio.get(format!("data/{i}")).text()))
+        })
+        .collect();
+    for t in threads {
+        let r = t.join().unwrap().unwrap();
+        assert_eq!(r.data.as_deref(), Some("data"));
+    }
+    assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.iter().filter(|s| s.target == "/refresh").count(), 1);
+    assert_eq!(*token.lock().unwrap(), "t2");
+}
+
+#[test]
+fn the_log_interceptor_writes_requests_responses_and_errors() {
+    let (base, _) = serve(|seen| {
+        if seen.target == "/missing" {
+            Reply::new(404, "nope")
+        } else {
+            Reply::new(200, "hello\nworld").header("Content-Type", "text/plain")
+        }
+    });
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+    dio.interceptors.push(
+        LogInterceptor::new()
+            .request_body(true)
+            .response_body(true)
+            .log_print(move |line| sink.lock().unwrap().push(line.to_string())),
+    );
+    block(
+        dio.post("greet")
+            .data("ping")
+            .options(Options::new().header("X-Trace", "7")),
+    )
+    .unwrap();
+    let written = lines.lock().unwrap().clone();
+    for expected in [
+        "*** Request ***".to_string(),
+        format!("uri: {base}greet"),
+        "method: POST".to_string(),
+        " X-Trace: 7".to_string(),
+        " content-type: application/json".to_string(),
+        "data:".to_string(),
+        "ping".to_string(),
+        "*** Response ***".to_string(),
+        "statusCode: 200".to_string(),
+        "statusMessage: OK".to_string(),
+        "Response Text:".to_string(),
+        "hello".to_string(),
+        "world".to_string(),
+    ] {
+        assert!(
+            written.contains(&expected),
+            "{expected:?} not in {written:#?}"
+        );
+    }
+
+    lines.lock().unwrap().clear();
+    block(dio.get("missing")).unwrap_err();
+    let written = lines.lock().unwrap().clone();
+    assert!(written.contains(&"*** DioException ***:".to_string()));
+    assert!(written
+        .iter()
+        .any(|l| l.starts_with("DioException [bad response]")));
+    assert!(written.contains(&"statusCode: 404".to_string()));
+
+    // Each part can be left out.
+    lines.lock().unwrap().clear();
+    let sink = lines.clone();
+    let mut quiet = Dio::with_options(BaseOptions::new().base_url(base));
+    quiet.interceptors.push(
+        LogInterceptor::new()
+            .request(false)
+            .request_url(false)
+            .request_header(false)
+            .response_url(false)
+            .response_header(false)
+            .error(false)
+            .log_print(move |line| sink.lock().unwrap().push(line.to_string())),
+    );
+    block(quiet.get("greet")).unwrap();
+    block(quiet.get("missing")).unwrap_err();
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// A server that reads one request, never answers, and records when the client closes
+/// the connection.
+fn hanging_server() -> (String, Arc<Mutex<Option<Duration>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let closed_after: Arc<Mutex<Option<Duration>>> = Arc::default();
+    let closed2 = closed_after.clone();
+    thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        if read_request(&mut reader).is_none() {
+            return;
+        }
+        let stream = reader.get_mut();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 64];
+        while started.elapsed() < Duration::from_secs(5) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+        *closed2.lock().unwrap() = Some(started.elapsed());
+    });
+    (base, closed_after)
+}
+
+#[test]
+fn cancelling_a_request_under_way_breaks_off_its_connection() {
+    let (base, closed_after) = hanging_server();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let token = CancelToken::new();
+    let pending = dio.get("hang").cancel_token(&token).send();
+    let canceller = token.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        canceller.cancel("the user left");
+    });
+    let started = std::time::Instant::now();
+    let e = block(pending).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel, "{e}");
+    assert!(CancelToken::is_cancel(&e));
+    assert_eq!(e.error.as_ref().unwrap().to_string(), "the user left");
+    assert!(e.request_options.uri().ends_with("/hang"));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // The socket was shut, well before the server's 5 s watch ran out: the engine let go
+    // of the connection rather than leaving a thread blocked on it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while closed_after.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let closed = closed_after
+        .lock()
+        .unwrap()
+        .expect("the server saw the connection close");
+    assert!(closed < Duration::from_secs(2), "closed after {closed:?}");
+}
+
+#[test]
+fn a_cancelled_token_stops_requests_before_they_start() {
+    let (base, log) = echo();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let (on_request, on_error) = (seen.clone(), seen.clone());
+    dio.interceptors.push(
+        InterceptorsWrapper::new()
+            .on_request(move |o, h| {
+                on_request.fetch_add(1, Ordering::SeqCst);
+                h.next(o);
+            })
+            .on_error(move |e, h| {
+                on_error.fetch_add(100, Ordering::SeqCst);
+                h.next(e);
+            }),
+    );
+    let token = CancelToken::new();
+    token.cancel("too late");
+    let e = block(dio.get("x").cancel_token(&token)).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel);
+    let e = block(dio.get("x").options(Options::new().cancel_token(&token))).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel);
+    // No interceptor ran and nothing was sent.
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    assert!(log.lock().unwrap().is_empty());
+
+    // `fetch` still takes it through the error interceptors.
+    let e = block(dio.fetch(RequestOptions::new("x").cancel_token(&token))).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel);
+    assert_eq!(seen.load(Ordering::SeqCst), 100);
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn one_token_cancels_many_requests() {
+    let (base, _) = serve(|_| Reply::new(200, "late").delay(Duration::from_secs(3)));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let token = CancelToken::new();
+    let requests: Vec<_> = (0..3)
+        .map(|i| {
+            let request = dio.get(format!("slow/{i}")).cancel_token(&token);
+            thread::spawn(move || block(request))
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    token.cancel("all of them");
+    for r in requests {
+        assert_eq!(
+            r.join().unwrap().unwrap_err().kind,
+            DioExceptionType::Cancel
+        );
+    }
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // A request not holding the token is not affected.
+    let (base, _) = echo();
+    let other = Dio::with_options(BaseOptions::new().base_url(base));
+    assert!(block(other.get("x")).is_ok());
+}
+
+#[test]
+fn a_client_keeps_working_after_a_cancellation() {
+    let (base, _) = serve(|seen| {
+        if seen.target == "/slow" {
+            Reply::new(200, "late").delay(Duration::from_millis(800))
+        } else {
+            Reply::new(200, "quick")
+        }
+    });
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    // A first request, so that a pooled connection is reused by the cancelled one.
+    assert_eq!(text(&block(dio.get("quick")).unwrap().data), "quick");
+    let token = CancelToken::new();
+    let pending = dio.get("slow").cancel_token(&token).send();
+    let canceller = token.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        canceller.cancel("x");
+    });
+    assert_eq!(block(pending).unwrap_err().kind, DioExceptionType::Cancel);
+    for _ in 0..3 {
+        assert_eq!(text(&block(dio.get("quick")).unwrap().data), "quick");
+    }
+}
+
+#[test]
+fn typed_answers_go_through_the_interceptors() {
+    let (base, _) = serve(|_| Reply::new(200, "body").header("Content-Type", "text/plain"));
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    dio.interceptors.push(
+        InterceptorsWrapper::new().on_response(|mut response, handler| {
+            if let Some(ResponseData::Text(text)) = &mut response.data {
+                text.push('!');
+            }
+            handler.next(response);
+        }),
+    );
+    assert_eq!(
+        block(dio.get("x").text()).unwrap().data.as_deref(),
+        Some("body!")
+    );
+    assert_eq!(
+        block(dio.get("x").bytes()).unwrap().data,
+        Some(b"body".to_vec())
+    );
+    #[cfg(feature = "json")]
+    {
+        let mut json = dio.clone();
+        json.interceptors.clear();
+        json.interceptors.push(
+            InterceptorsWrapper::new().on_response(|mut response, handler| {
+                response.data = Some(ResponseData::Json(serde_json::json!({"n": 3})));
+                handler.next(response);
+            }),
+        );
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct N {
+            n: u32,
+        }
+        let r = block(json.get("x").json::<N>()).unwrap();
+        assert_eq!(r.data, Some(N { n: 3 }));
+    }
+}
+
+#[test]
+fn a_refused_status_reaches_the_error_interceptors_with_its_response() {
+    let (base, _) = serve(|_| Reply::new(503, "busy"));
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+    let seen = statuses.clone();
+    dio.interceptors
+        .push(InterceptorsWrapper::new().on_error(move |e, h| {
+            seen.lock()
+                .unwrap()
+                .push(e.response.as_ref().and_then(|r| r.status_code));
+            h.next(e);
+        }));
+    let e = block(dio.get("x")).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadResponse);
+    assert_eq!(*statuses.lock().unwrap(), vec![Some(503)]);
+}
+
+#[test]
+fn intercepted_requests_are_send() {
+    fn is_send<T: Send>(_: &T) {}
+    let mut dio = Dio::new();
+    dio.interceptors.push(LogInterceptor::new());
+    is_send(&dio.get("x").send());
+    is_send(&dio.fetch(RequestOptions::new("x")));
+    is_send(&CancelToken::new().when_cancel());
+}
