@@ -156,6 +156,10 @@ const ANDROID_ICONS: &str = "frus-android-res";
 /// The manifest of the engine's Android project, written by frus (see [`android_manifest`]).
 const ANDROID_MANIFEST: &str = "AndroidManifest.xml";
 
+/// The keep rules frus writes for the engine's Android project, which copies them beside its
+/// build script (`[android] proguard_rules`).
+const ANDROID_KEEP_RULES: &str = "frus-plugins.pro";
+
 /// What the shadow package does not link: the manifest and lock it has its own versions of, the
 /// files of the engine's Android project it writes (see `android_project_files`), the build
 /// output, and the version-control and editor folders.
@@ -167,6 +171,7 @@ fn is_kept_out(name: &str) -> bool {
             | "Dioxus.toml"
             | "MainActivity.kt"
             | ANDROID_MANIFEST
+            | ANDROID_KEEP_RULES
             | "target"
             | ANDROID_ICONS
     ) || name.starts_with('.')
@@ -408,20 +413,41 @@ fn backslashed(path: &Path) -> String {
     path.display().to_string().replace('/', "\\")
 }
 
+/// What the plugins bring to the engine's Android project (milestone 867).
+#[derive(Default)]
+pub(crate) struct AndroidPlugins {
+    /// Their manifest declarations, merged.
+    pub merged: crate::plugins::android::Merged,
+    /// The keep rules for a release build that shrinks the code
+    /// (`plugins::hot::android_keep_rules`).
+    pub keep_rules: String,
+}
+
+/// The SDK levels the engine's Android project is built with: the application's.
+#[derive(Clone, Copy)]
+pub(crate) struct AndroidSdk {
+    /// The oldest Android it runs on (`min_sdk_version`).
+    pub min: u32,
+    /// The Android it targets and is compiled against (`target_sdk_version`).
+    pub target: u32,
+}
+
 /// The engine's Android project starts the program through its own activity: the files that
 /// make it a plain native activity, as frus's Android shell expects (milestone 680), give the
 /// package the application's identifier, and declare the configuration changes the activity
 /// follows in place, as the application's own manifest does (milestone 763: `config_changes`).
 /// The manifest carries what the plugins declare (`plugins`, merged: their permissions, their
 /// entries and their handlers' meta-data, milestone 867), as the package built without the
-/// engine does.
+/// engine does; the project is built against the application's SDK levels (`sdk`), as that
+/// package is, and keeps what the plugins' code needs if a release build shrinks it.
 pub(crate) fn android_project_files(
     shadow: &Path,
     package: &str,
     resources: &Path,
     config_changes: &str,
     deeplink: Option<&crate::platforms::Deeplink>,
-    plugins: &crate::plugins::android::Merged,
+    plugins: &AndroidPlugins,
+    sdk: AndroidSdk,
 ) -> Result<(), String> {
     // The application's launcher icons (`res/mipmap-*`), and nothing else of its resources: the
     // engine's project has its own theme and strings, which the application's would replace.
@@ -458,11 +484,17 @@ pub(crate) fn android_project_files(
             "# Written by `frus run --hot` for the hot-reload engine's Android build.\n\
              [application]\nandroid_main_activity = \"MainActivity.kt\"\n\
              android_manifest = \"{ANDROID_MANIFEST}\"\n{android_res}\n\
-             [bundle]\nidentifier = \"{package}\"\n"
+             [bundle]\nidentifier = \"{package}\"\n\n\
+             [android]\nmin_sdk = {}\ntarget_sdk = {}\ncompile_sdk = {}\n\
+             proguard_rules = [\"{ANDROID_KEEP_RULES}\"]\n",
+            sdk.min, sdk.target, sdk.target
         ),
     )?;
-    let manifest =
-        crate::plugins::android::apply(&android_manifest(config_changes, deeplink), plugins)?;
+    write_if_changed(&shadow.join(ANDROID_KEEP_RULES), &plugins.keep_rules)?;
+    let manifest = crate::plugins::android::apply(
+        &android_manifest(config_changes, deeplink),
+        &plugins.merged,
+    )?;
     write_if_changed(&shadow.join(ANDROID_MANIFEST), &manifest)?;
     write_if_changed(&shadow.join("MainActivity.kt"), MAIN_ACTIVITY)
 }
@@ -1090,7 +1122,14 @@ resources = "res"
             &shadow.join("res"),
             &changes,
             Some(&link),
-            &merged,
+            &AndroidPlugins {
+                merged,
+                keep_rules: "-keep class dev.frus.plugin.** { *; }\n".into(),
+            },
+            AndroidSdk {
+                min: 26,
+                target: 35,
+            },
         )
         .unwrap();
         let dioxus = std::fs::read_to_string(shadow.join("Dioxus.toml")).unwrap();
@@ -1098,6 +1137,20 @@ resources = "res"
             dioxus.contains("android_manifest = \"AndroidManifest.xml\"\n"),
             "{dioxus}"
         );
+        // The application's SDK levels, not the engine's 24 and 34, and the plugins' keep
+        // rules (milestone 867).
+        assert!(
+            dioxus.contains(
+                "[android]\nmin_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\
+                 proguard_rules = [\"frus-plugins.pro\"]\n"
+            ),
+            "{dioxus}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(shadow.join(ANDROID_KEEP_RULES)).unwrap(),
+            "-keep class dev.frus.plugin.** { *; }\n"
+        );
+        assert!(is_kept_out(ANDROID_KEEP_RULES));
         assert!(
             dioxus.contains("identifier = \"com.acme.tides\""),
             "{dioxus}"

@@ -36,8 +36,11 @@ fn stamp(path: &Path) -> Option<Stamp> {
 
 /// The plugins' native files, watched while a hot-reload run lasts: a change to one is not in
 /// the running application, whatever is patched, and the developer is told once per plugin.
+/// The declared folders are listed again at each check ([`NativeWatch::changed`]), so a source
+/// added or removed counts as a change too.
 pub(crate) struct NativeWatch {
-    files: Vec<(String, PathBuf, Option<Stamp>)>,
+    /// Each file seen when the watch began, with its plugin and what it was.
+    files: HashMap<PathBuf, (String, Option<Stamp>)>,
     said: HashSet<String>,
 }
 
@@ -49,7 +52,7 @@ impl NativeWatch {
             .flat_map(|(plugin, paths)| {
                 paths.into_iter().map(move |path| {
                     let now = stamp(&path);
-                    (plugin.clone(), path, now)
+                    (path, (plugin.clone(), now))
                 })
             })
             .collect();
@@ -59,21 +62,38 @@ impl NativeWatch {
         }
     }
 
-    /// Whether anything is watched.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
     /// The plugins whose native files changed since the watch began, each with the first file
-    /// found changed: once per plugin.
-    pub(crate) fn changed(&mut self) -> Vec<(String, PathBuf)> {
+    /// found changed, added or removed, `now` being the files listed again: once per plugin.
+    pub(crate) fn changed(&mut self, now: Vec<(String, Vec<PathBuf>)>) -> Vec<(String, PathBuf)> {
         let mut found = Vec::new();
-        for (plugin, path, was) in &self.files {
-            if self.said.contains(plugin) || stamp(path) == *was {
-                continue;
+        let mut listed: HashSet<PathBuf> = HashSet::new();
+        for (plugin, paths) in now {
+            for path in paths {
+                listed.insert(path.clone());
+                if self.said.contains(&plugin) {
+                    continue;
+                }
+                let differs = match self.files.get(&path) {
+                    None => true,
+                    Some((_, was)) => stamp(&path) != *was,
+                };
+                if differs {
+                    self.said.insert(plugin.clone());
+                    found.push((plugin.clone(), path));
+                }
             }
-            self.said.insert(plugin.clone());
-            found.push((plugin.clone(), path.clone()));
+        }
+        let mut gone: Vec<(&PathBuf, &String)> = self
+            .files
+            .iter()
+            .filter(|(path, _)| !listed.contains(*path))
+            .map(|(path, (plugin, _))| (path, plugin))
+            .collect();
+        gone.sort();
+        for (path, plugin) in gone {
+            if self.said.insert(plugin.clone()) {
+                found.push((plugin.clone(), path.clone()));
+            }
         }
         found
     }
@@ -121,11 +141,27 @@ pub(crate) fn desktop_native(plugins: &[Plugin]) -> Result<Vec<(String, Vec<Path
     Ok(out)
 }
 
+/// The `files` `plugins` ship for this desktop, placed beside the program (Windows, Linux;
+/// macOS has none).
+pub(crate) fn desktop_files(plugins: &[Plugin]) -> Result<Vec<File>, String> {
+    if cfg!(target_os = "macos") {
+        return Ok(Vec::new());
+    }
+    let platform = if cfg!(windows) {
+        super::Platform::Windows
+    } else {
+        super::Platform::Linux
+    };
+    super::desktop::files_of(plugins, platform)
+}
+
 /// The plugins' `files`, kept in the folder the hot-reload engine builds the desktop program
-/// into. The engine empties that folder at the start of each build (of the program, not of a
-/// patch); [`ProgramFiles::keep`], called every tenth of a second, puts back what is missing
-/// long before the build ends. A file that is there is left alone: the running program may
-/// have it loaded.
+/// into. The engine empties that folder once, when it starts (its first build; a patch does not
+/// empty it); [`ProgramFiles::keep`], called every tenth of a second, puts back what is missing
+/// long before that build ends. A file is the plugin's when its size and time are the source's
+/// (a copy is given the source's time); one that is not (a copy cut short, an old library that
+/// outlived the last run because Windows had not let go of it yet) is replaced, and when it
+/// cannot be, [`ProgramFiles::not_placed`] says so as the program starts.
 pub(crate) struct ProgramFiles {
     files: Vec<File>,
     dir: PathBuf,
@@ -142,9 +178,9 @@ impl ProgramFiles {
         }
     }
 
-    /// Places what is missing, once the engine has made the folder. Returns how many files it
-    /// placed. A copy that fails (the engine emptying the folder at that moment) is tried again
-    /// at the next call; [`ProgramFiles::missing`] says what is still not there.
+    /// Places what is missing or not the plugin's, once the engine has made the folder. Returns
+    /// how many files it placed. A copy that fails (the engine emptying the folder at that
+    /// moment, the running program holding the old file) is tried again at the next call.
     pub(crate) fn keep(&mut self) -> usize {
         if !self.dir.is_dir() {
             return 0;
@@ -152,11 +188,13 @@ impl ProgramFiles {
         let mut placed = 0;
         for file in &self.files {
             let to = self.dir.join(&file.name);
-            if to.is_file() {
+            let wanted = stamp(&file.source);
+            if wanted.is_some() && stamp(&to) == wanted {
+                self.failed.remove(&file.name);
                 continue;
             }
-            match std::fs::copy(&file.source, &to) {
-                Ok(_) => {
+            match copy_with_time(&file.source, &to) {
+                Ok(()) => {
                     self.failed.remove(&file.name);
                     placed += 1;
                 }
@@ -168,15 +206,24 @@ impl ProgramFiles {
         placed
     }
 
-    /// The files not beside the program, each with why: said when the program starts without
-    /// them.
-    pub(crate) fn missing(&self) -> Vec<String> {
+    /// The files that are not beside the program as the plugins ship them, missing or old,
+    /// each with why: said when the program starts without them.
+    pub(crate) fn not_placed(&self) -> Vec<String> {
         self.files
             .iter()
-            .filter(|f| !self.dir.join(&f.name).is_file())
-            .map(|f| match self.failed.get(&f.name) {
-                Some(why) => format!("{} ({why})", f.name),
-                None => f.name.clone(),
+            .filter_map(|f| {
+                let to = self.dir.join(&f.name);
+                let state = if !to.is_file() {
+                    "missing"
+                } else if stamp(&to) != stamp(&f.source) {
+                    "an older copy"
+                } else {
+                    return None;
+                };
+                Some(match self.failed.get(&f.name) {
+                    Some(why) => format!("{} ({state}: {why})", f.name),
+                    None => format!("{} ({state})", f.name),
+                })
             })
             .collect()
     }
@@ -185,6 +232,19 @@ impl ProgramFiles {
     pub(crate) fn names(&self) -> Vec<&str> {
         self.files.iter().map(|f| f.name.as_str()).collect()
     }
+}
+
+/// Copies `from` to `to` and gives the copy the time of `from`, so that a later look can tell
+/// the copy from another file by its size and time.
+fn copy_with_time(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    if let Ok(time) = std::fs::metadata(from).and_then(|m| m.modified()) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(to)?
+            .set_modified(time)?;
+    }
+    Ok(())
 }
 
 /// The engine's `--rustc-args` for `link_args`, each as `-Clink-arg=…`: one string the engine
@@ -295,6 +355,57 @@ pub(crate) fn android_sources(plugins: &[Plugin], java: &Path) -> Result<usize, 
     Ok(written.len())
 }
 
+/// The keep rules for the engine's Gradle project (written beside its build script, which
+/// hands every `.pro` there to R8 when it shrinks a release package): frus's plugin runtime,
+/// each plugin's handler, and every class in the packages of the plugins' sources. They are
+/// reached through JNI and the manifest's meta-data, which R8 does not follow: renamed or
+/// dropped, every call would answer `unavailable`. `frus build apk` keeps the same.
+pub(crate) fn android_keep_rules(plugins: &[Plugin]) -> Result<String, String> {
+    let mut rules = vec!["-keep class dev.frus.plugin.** { *; }".to_string()];
+    for plugin in plugins {
+        if let Some(handler) = &plugin.android.handler {
+            rules.push(format!("-keep class {handler} {{ *; }}"));
+        }
+        for dir in plugin.android.java.iter().chain(&plugin.android.kotlin) {
+            let dir = plugin.root.join(dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            for source in super::android::files_below(&dir, &["java", "kt"])? {
+                let Ok(relative) = source.strip_prefix(&dir) else {
+                    continue;
+                };
+                let package = relative
+                    .parent()
+                    .map(|p| {
+                        p.components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join(".")
+                    })
+                    .unwrap_or_default();
+                let rule = if package.is_empty() {
+                    "-keep class * { *; }".to_string()
+                } else {
+                    format!("-keep class {package}.* {{ *; }}")
+                };
+                if !rules.contains(&rule) {
+                    rules.push(rule);
+                }
+            }
+        }
+    }
+    let mut text = String::from(
+        "# Written by `frus run` (milestone 867): what the plugins' code needs kept when the\n\
+         # hot-reload engine shrinks a release package.\n",
+    );
+    for rule in rules {
+        text.push_str(&rule);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,26 +477,66 @@ mod tests {
         );
         // The engine has not made the folder yet: nothing to do, and it is said missing.
         assert_eq!(files.keep(), 0);
-        assert_eq!(files.missing(), ["acme.dll"]);
+        assert_eq!(files.not_placed(), ["acme.dll (missing)"]);
         std::fs::create_dir_all(&program).unwrap();
         assert_eq!(files.keep(), 1);
         assert_eq!(
             std::fs::read_to_string(program.join("acme.dll")).unwrap(),
             "library"
         );
-        assert!(files.missing().is_empty());
-        // Placed once: a file there is left alone (the program may have it loaded).
+        assert!(files.not_placed().is_empty());
+        // The plugin's copy is left alone (the program may have it loaded).
         assert_eq!(files.keep(), 0);
-        // The engine empties the folder for a build: placed again.
+        // The engine empties the folder: placed again.
         std::fs::remove_dir_all(&program).unwrap();
         std::fs::create_dir_all(&program).unwrap();
         assert_eq!(files.keep(), 1);
         assert!(program.join("acme.dll").is_file());
         assert_eq!(files.names(), ["acme.dll"]);
+        // A copy cut short, or an old one that outlived the last run: replaced.
+        write(&program.join("acme.dll"), "lib");
+        assert_eq!(files.keep(), 1);
+        assert_eq!(
+            std::fs::read_to_string(program.join("acme.dll")).unwrap(),
+            "library"
+        );
+        // The plugin's file changed: the copy is replaced too.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&source, "library, new");
+        assert_eq!(files.keep(), 1);
+        assert_eq!(files.keep(), 0);
+        assert_eq!(
+            std::fs::read_to_string(program.join("acme.dll")).unwrap(),
+            "library, new"
+        );
+    }
+
+    /// An old copy that cannot be replaced (the running program holds it) is said as the
+    /// program starts.
+    #[test]
+    fn an_old_copy_that_cannot_be_replaced_is_said() {
+        let dir = Dir::new("held");
+        let source = dir.0.join("acme.dat");
+        write(&source, "new data");
+        let program = dir.0.join("app");
+        // A directory where the file should be: no copy can replace it.
+        std::fs::create_dir_all(program.join("acme.dat")).unwrap();
+        let mut files = ProgramFiles::new(
+            vec![File {
+                source,
+                name: "acme.dat".into(),
+                from: "acme 1.0.0".into(),
+            }],
+            program,
+        );
+        assert_eq!(files.keep(), 0);
+        let said = files.not_placed();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("acme.dat (missing: "), "{said:?}");
     }
 
     #[test]
-    fn a_changed_native_file_is_said_once_per_plugin() {
+    fn a_changed_added_or_removed_native_file_is_said_once_per_plugin() {
         let dir = Dir::new("watch");
         let (a, b, c) = (
             dir.0.join("a.java"),
@@ -395,26 +546,48 @@ mod tests {
         write(&a, "class A {}");
         write(&b, "class B {}");
         write(&c, "c");
-        let mut watch = NativeWatch::new(vec![
-            ("one".into(), vec![a.clone(), b.clone()]),
-            ("two".into(), vec![c.clone()]),
-        ]);
-        assert!(!watch.is_empty());
-        assert!(watch.changed().is_empty());
+        let listing = |paths: &[&PathBuf]| -> Vec<(String, Vec<PathBuf>)> {
+            let one: Vec<PathBuf> = paths
+                .iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "java"))
+                .map(|p| (*p).clone())
+                .collect();
+            let two: Vec<PathBuf> = paths
+                .iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "dll"))
+                .map(|p| (*p).clone())
+                .collect();
+            vec![("one".into(), one), ("two".into(), two)]
+        };
+        let mut watch = NativeWatch::new(listing(&[&a, &b, &c]));
+        assert!(watch.changed(listing(&[&a, &b, &c])).is_empty());
         write(&b, "class B { int x; }");
         write(&a, "class A { int y; }");
-        let changed = watch.changed();
+        let changed = watch.changed(listing(&[&a, &b, &c]));
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].0, "one");
-        assert!(watch.changed().is_empty(), "said once");
+        assert!(
+            watch.changed(listing(&[&a, &b, &c])).is_empty(),
+            "said once"
+        );
         std::fs::remove_file(&c).unwrap();
-        assert_eq!(watch.changed(), [("two".to_string(), c.clone())]);
+        assert_eq!(
+            watch.changed(listing(&[&a, &b])),
+            [("two".to_string(), c.clone())]
+        );
         let message = changed_message("two", &c);
         assert!(
             message.starts_with("c.dll of two changed") && message.contains("`R`"),
             "{message}"
         );
-        assert!(NativeWatch::new(Vec::new()).is_empty());
+        // A source added after the watch began.
+        let mut watch = NativeWatch::new(listing(&[&a, &b]));
+        let d = dir.0.join("d.java");
+        write(&d, "class D {}");
+        assert_eq!(
+            watch.changed(listing(&[&a, &b, &d])),
+            [("one".to_string(), d.clone())]
+        );
     }
 
     #[test]
@@ -484,6 +657,18 @@ mod tests {
         assert_eq!(native[0].0, "one");
         assert_eq!(native[0].1.len(), 2);
         assert!(android_compiled(&plugins).is_empty());
+        // What a shrinking release build must keep: the runtime, the handler, every class of
+        // the sources' packages.
+        let rules = android_keep_rules(&plugins).unwrap();
+        for rule in [
+            "-keep class dev.frus.plugin.** { *; }\n",
+            "-keep class dev.example.one.OneAndroid { *; }\n",
+            "-keep class dev.example.one.* { *; }\n",
+            "-keep class dev.example.two.* { *; }\n",
+        ] {
+            assert!(rules.contains(rule), "{rule}: {rules}");
+        }
+        assert_eq!(rules.matches("dev.example.one.*").count(), 1, "{rules}");
 
         // No plugin with sources: an empty folder, no runtime.
         assert_eq!(android_sources(&plugins[2..], &java).unwrap(), 0);

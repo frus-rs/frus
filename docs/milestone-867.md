@@ -45,6 +45,17 @@ engine (the first time, and at `R`):
   apk`): their permissions, their `<manifest>` and `<application>` elements, and the meta-data
   naming each handler, which `PluginRuntime` reads. A permission the engine's manifest has
   already is taken once.
+- writes the application's SDK levels into the engine's `Dioxus.toml` (`[android] min_sdk`,
+  `target_sdk`, `compile_sdk`), so the plugins' Java compiles against the platform `frus build
+  apk` compiles it against, not the engine's defaults (24 and 34).
+- writes keep rules (`frus-plugins.pro`, named by `[android] proguard_rules`, which the engine
+  copies beside its build script, where every `.pro` goes to R8): `dev.frus.plugin.**`, each
+  plugin's handler, and every class of the packages of the plugins' sources
+  (`plugins::hot::android_keep_rules`). They are reached through JNI and the manifest's
+  meta-data, which R8 does not follow. Today's engine shrinks only a release build that has a
+  signing configuration (`assembleRelease`), which the `Dioxus.toml` frus writes does not have,
+  so `--hot --release` builds `assembleDebug` and nothing is shrunk; the rules are there for the
+  day it does.
 
 The classes are in the package, so the activity's class loader finds them, and the system can
 make a service or receiver a plugin declares, exactly as in a package `frus build apk` makes.
@@ -57,14 +68,18 @@ plugin; `--hot` asked for is an error saying why (`plugins::hot::android_compile
 ### Windows and Linux: the files kept beside the program
 
 The engine builds the program into `dx/<program>/<debug|release>/<windows|linux>/app/`, which
-it empties as its build starts (before cargo runs), then links the program there and starts it.
+it empties once, when its process starts its first build (before cargo runs; `prepare_build_dir`
+runs once per process), then links the program there and starts it. A patch never empties it.
 `frus run` keeps the plugins' files in that folder (`plugins::hot::ProgramFiles`): every tenth of
-a second its loop puts back a file that is missing, so the files are there again within 100 ms of
-the engine emptying the folder, and the program is linked and started seconds later. A file
-already there is left alone: the running program may have it loaded, and Windows would refuse
-the copy. If the program starts and one is still missing, that is said, naming the file and the
-copy's error. A patch does not empty the folder (only a full build does), so `R`, which starts
-the engine again, places the files again, as they are then.
+a second its loop puts back a file that is missing or is not the plugin's, so the files are
+there again within 100 ms of the engine emptying the folder, and the program is linked and
+started seconds later. A copy is given its source's time, and a file counts as the plugin's when
+its size and time are the source's: a copy cut short, or an old library that outlived the last
+run (Windows lets go of a killed program's files a moment after `taskkill` returns, and the
+engine ignores a folder it could not empty), is replaced. One that cannot be replaced (the
+running program holds it) is left; if the program starts with a file missing or old, that is
+said, naming the file and the copy's error. `R` starts the engine again, which empties the
+folder again, and the files are placed as they are then.
 
 ### macOS: Swift linked through the engine's `cargo rustc`
 
@@ -74,23 +89,28 @@ compiles the plugins' Swift and Objective-C into a library as without hot reload
 library folders, the frameworks) to the engine as `--rustc-args='-Clink-arg=…' …`, each
 argument single-quoted since the engine splits the string as a POSIX shell does
 (`plugins::hot::rustc_args`). The engine keeps the program's own link arguments for its fat link;
-a patch is linked against the running program, which has the Swift already, and its link
-keeps only `-framework`, `-L` and `-l` arguments (the engine's own rule), so the library is not
-linked twice.
+a patch is linked against the running program, which has the Swift already. The engine's rule
+for a patch's link keeps `-framework`, `-l…` and a separate `-L <folder>`, but not the joined
+`-L/folder` frus passes nor the `-force_load`: the library is not linked twice, and the Swift
+library folders a patch does not need are left out, which does no harm.
 
 ### A plugin's native code changes during the run
 
 A patch carries the application's Rust, never Java, Swift or a library. `frus run` watches the
 plugins' native files (`plugins::hot::NativeWatch`: Java and Kotlin on Android, the `files` on
-Windows and Linux, the Swift and Objective-C on a Mac) and, the first time one of a plugin's
-changes, says so once:
+Windows and Linux, the Swift and Objective-C on a Mac). Once a second it lists the declared
+folders again, so a source added or removed counts as well as one changed, and the first time
+one of a plugin's changes it says so once:
 
 > BatteryAndroid.java of battery_plugin changed: a patch carries the application's Rust, not a
 > plugin's native code, so the running application still has the old one. `R` starts it again
 > with the new one.
 
-`R` starts the engine again, which takes the new sources and files (Android's Gradle project is
-written again, the files placed again), and the watch starts over.
+`R` reads the plugins again (their tables included: a plugin added, a permission or a file
+declared), writes the engine's manifest, keep rules and Java folder again, lists the files
+again, and starts the engine, and the watch starts over. On Android a mistake found then ends
+the run, and the device log it follows with it. Plugins are read once at the start of a run
+(`cargo metadata`), and again only at `R`.
 
 ### The web
 
@@ -121,16 +141,18 @@ Unchanged since J863: the hot web run serves the plugins' scripts like the plain
 `frus-cli`:
 
 - `plugins::hot`: the link arguments quoted for the engine (spaces, a quote inside); the files
-  placed once the engine makes the folder, left alone when there, placed again after the folder
-  is emptied, and said missing when the folder is not there; a changed native file said once per
-  plugin, a removed one too; the Gradle project's sources (the runtime, Java and Kotlin of two
-  plugins at their package paths, other files skipped, a source left by an earlier run removed,
-  no runtime without plugin sources, a clash between two plugins and a missing folder are
-  errors); the plugins with compiled Android code named; the desktop's native files grouped by
-  plugin for each platform.
+  placed once the engine makes the folder, left alone when they are the plugin's, placed again
+  after the folder is emptied, a copy cut short or older than its source replaced, one that
+  cannot be replaced said with why; a changed, added or removed native file said once per
+  plugin; the keep rules (runtime, handler, packages, each once); the Gradle project's sources
+  (the runtime, Java and Kotlin of two plugins at their package paths, other files skipped, a
+  source left by an earlier run removed, no runtime without plugin sources, a clash between two
+  plugins and a missing folder are errors); the plugins with compiled Android code named; the
+  desktop's native files grouped by plugin for each platform.
 - `hot::the_engine_s_android_project_declares_the_configuration_changes`: the engine's manifest
   now carries a plugin's new permission, its receiver and its handler's meta-data, and a
-  permission it shares with the engine's own once.
+  permission it shares with the engine's own once; its `Dioxus.toml` has the application's SDK
+  levels and names the keep rules, which are written beside it.
 
 ## Device evidence
 
@@ -161,6 +183,15 @@ edited during the run. Plain `frus run` each time, with no `--hot` or `--no-hot`
   battery=100 % (Full)`, and `pidof` still gave 13807. The answer comes from the Java side
   (the sticky `ACTION_BATTERY_CHANGED`). A screenshot after the patch shows the counter at 41,
   still counting. Touching `BatteryPluginAndroid.java` printed the notice.
+- **Android, after the review fixes** (same phone). The engine's `Dioxus.toml` had `[android]
+  min_sdk = 24`, `target_sdk = 34`, `compile_sdk = 34` (the application's) and `proguard_rules
+  = ["frus-plugins.pro"]`, copied to `app/frus-plugins.pro` beside the build script. The plugin
+  answered (`PLUGIN-CHECK v1 pid=20717 … battery=100 % (Full)`). With
+  `permissions = ["android.permission.BLUETOOTH"]` added to the plugin's table, `R` gave
+  "Restarted in 40.4 s.", `PLUGIN-CHECK v1 pid=21728 …`, and `dumpsys package` listed
+  `android.permission.BLUETOOTH: granted=true`. A new `Extra.java` in the plugin's folder was
+  reported ("Extra.java of battery_plugin changed …"). Then a save: "Patched src\counter.rs in
+  9.4 s.", `PLUGIN-CHECK v3 after R pid=21728 count=20 battery=100 % (Full)`, the same process.
 - **The web**: not run again in this milestone (its code did not change).
 - **macOS**: the command line is unit-tested only (see What is left).
 
