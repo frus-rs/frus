@@ -269,7 +269,7 @@ windows-core = "0.62"
 # The web view on Windows (feature `webview2`, milestone 802): the WebView2 COM interfaces, over
 # the same `windows` crate as above.
 webview2-com = { version = "0.39", optional = true }
-windows-future = "0.3"
+windows-future = "0.100"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
