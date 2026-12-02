@@ -59,7 +59,7 @@ their log, hot reload, builds and the doctor.
 ```text
  frus   1 Run   2 Build   3 Doctor                                       my_app
 ┌ Devices ─────────────────────┐┌ Log ─────────────────────────────────────────┐
-│[ ] This computer windows ▶   ││   Compiling my_app v0.1.0                    │
+│[ ] This computer windows ▶   ││   Compiling my_app v1.0.0                    │
 │[ ] Browser web               ││Built in 4.2 s                                │
 │[ ] Phone android (not authori││The application is up: save a file and the cha│
 │Emulators                     ││nge is patched in; R restarts it              │

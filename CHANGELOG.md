@@ -8,20 +8,15 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 867 so far, each documenting the objective, the alternatives
+> record — one per step, 869 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
-- **Hot reload with plugins that have a native side** (J867, #216). `frus run` patches an
-  application whose plugins bring native code, instead of restarting it or asking for
-  `--no-hot`. On Android the plugins' Java and Kotlin, with frus's plugin runtime, are compiled
-  by the hot-reload build's Gradle project, and its manifest carries their permissions, entries
-  and handlers; on Windows and Linux their `files` are placed beside the program the engine
-  builds; on a Mac their Swift is linked into it. A change to a plugin's native code is said
-  (a patch carries Rust only), and `R` starts the application again with it. A plugin shipping
-  compiled Android code (`jars`, `dex`) still restarts to reload on Android.
-
+- **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
+  (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
+  start at `1.0.0`, and the application's README gives its release commands and file names
+  for that version (`git tag v1.0.0`).
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
@@ -104,6 +99,14 @@ any release may break.
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
+- **Hot reload with plugins that have a native side** (J867, #216). `frus run` patches an
+  application whose plugins bring native code, instead of restarting it or asking for
+  `--no-hot`. On Android the plugins' Java and Kotlin, with frus's plugin runtime, are compiled
+  by the hot-reload build's Gradle project, and its manifest carries their permissions, entries
+  and handlers; on Windows and Linux their `files` are placed beside the program the engine
+  builds; on a Mac their Swift is linked into it. A change to a plugin's native code is said
+  (a patch carries Rust only), and `R` starts the application again with it. A plugin shipping
+  compiled Android code (`jars`, `dex`) still restarts to reload on Android.
 - **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
   scrolled the page behind it, and so did a finger dragged across the scrim: every point query
   the shell routes the pointer through, other than the press target, searched its own registry
