@@ -63,10 +63,10 @@ impl Model {
             add(&event.shape);
         }
         for def in &self.types {
-            match def {
-                TypeDef::Struct(s) => s.fields.iter().for_each(|f| add(&f.shape)),
-                TypeDef::Enum(e) => add(&Shape::Named(e.name.clone())),
+            if let TypeDef::Enum(e) = def {
+                add(&Shape::Named(e.name.clone()));
             }
+            def.inner_shapes().into_iter().for_each(&mut add);
         }
         all.sort();
         all
@@ -181,13 +181,12 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
                 ));
             }
         };
-        if let TypeDef::Struct(s) = &def {
-            for field in &s.fields {
-                model::collect_named(&field.shape, &mut names);
-            }
+        for shape in def.inner_shapes() {
+            model::collect_named(shape, &mut names);
         }
         types.push(def);
     }
+    resolved(&types).map_err(|e| format!("{}: {e}", source.path))?;
     if let Some(clash) = types.iter().find(|t| declaration.ident == t.name()) {
         return Err(format!(
             "the type `{}` has the declaration's name",
@@ -201,6 +200,68 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
     };
     distinct_names(&model).map_err(|e| format!("{}: {e}", source.path))?;
     Ok(Some(model))
+}
+
+/// What can be checked only once every type is known (milestone 881): a field marked
+/// `flatten`, and the value of a variant of an enum tagged with `tag` alone, are written as maps
+/// merged into another, so a type of the plugin's there must be a struct; and the map that
+/// takes the entries no field does must be the outer struct's own.
+fn resolved(types: &[TypeDef]) -> Result<(), String> {
+    let kind = |name: &str| types.iter().find(|t| t.name() == name);
+    let struct_named = |name: &str, what: &str| -> Result<&types::StructDef, String> {
+        match kind(name) {
+            Some(TypeDef::Struct(s)) => Ok(s),
+            _ => Err(format!(
+                "{what}: `{name}` is an enum, whose entries cannot be merged into a map; \
+                 flatten a struct"
+            )),
+        }
+    };
+    for def in types {
+        match def {
+            TypeDef::Struct(s) => {
+                for f in s.fields.iter().filter(|f| f.flatten) {
+                    if let Shape::Named(name) = &f.shape {
+                        let inner = struct_named(name, &format!("`{}::{}`", s.name, f.ident))?;
+                        if inner
+                            .fields
+                            .iter()
+                            .any(|g| g.flatten && matches!(g.shape, Shape::Map(_)))
+                        {
+                            return Err(format!(
+                                "`{}::{}`: `{name}` flattens a map, which takes the entries no \
+                                 field does: only the outer struct can have one",
+                                s.name, f.ident
+                            ));
+                        }
+                    }
+                }
+            }
+            TypeDef::Enum(e) => {
+                for v in &e.variants {
+                    let what = format!("`{}::{}`", e.name, v.ident);
+                    if let (
+                        types::Tagging::Internal { .. },
+                        types::VariantData::Newtype(Shape::Named(name)),
+                    ) = (&e.tagging, &v.data)
+                    {
+                        struct_named(name, &what)?;
+                    }
+                    if let types::VariantData::Struct(fields) = &v.data {
+                        for f in fields.iter().filter(|f| f.flatten) {
+                            if let Shape::Named(name) = &f.shape {
+                                struct_named(
+                                    name,
+                                    &format!("`{}::{}::{}`", e.name, v.ident, f.ident),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses two Rust names another language spells alike (`level_2` and `level2` are both
@@ -250,28 +311,47 @@ fn distinct_names(model: &Model) -> Result<(), String> {
         "the declaration's events on the wire",
         d.events.iter().map(|e| (e.name.clone(), e.name.as_str())),
     )?;
+    let fields_once = |owner: &str, fields: &[types::Field]| -> Result<(), String> {
+        let what = format!("the fields of `{owner}`");
+        once(
+            &what,
+            fields
+                .iter()
+                .map(|f| (java::ident(&f.ident), f.ident.as_str())),
+        )?;
+        once(
+            &what,
+            fields
+                .iter()
+                .map(|f| (swift::ident(&f.ident), f.ident.as_str())),
+        )?;
+        // A flattened field has no name of its own on the wire.
+        once(
+            &format!("{what} (on the wire)"),
+            fields
+                .iter()
+                .filter(|f| !f.flatten)
+                .map(|f| (f.wire.clone(), f.ident.as_str())),
+        )
+    };
     for def in &model.types {
         match def {
-            TypeDef::Struct(s) => {
-                let what = format!("the fields of `{}`", s.name);
-                once(
-                    &what,
-                    s.fields
-                        .iter()
-                        .map(|f| (java::ident(&f.ident), f.ident.as_str())),
-                )?;
-                once(
-                    &what,
-                    s.fields
-                        .iter()
-                        .map(|f| (swift::ident(&f.ident), f.ident.as_str())),
-                )?;
-                once(
-                    &format!("{what} (on the wire)"),
-                    s.fields.iter().map(|f| (f.wire.clone(), f.ident.as_str())),
-                )?;
-            }
+            TypeDef::Struct(s) => fields_once(&s.name, &s.fields)?,
             TypeDef::Enum(e) => {
+                for v in &e.variants {
+                    if let types::VariantData::Struct(fields) = &v.data {
+                        fields_once(&format!("{}::{}", e.name, v.ident), fields)?;
+                    }
+                    // Java nests a class per variant in a class named after the enum, and a
+                    // class cannot be named like the one it is in.
+                    if !e.is_plain() && v.ident == e.name {
+                        return Err(format!(
+                            "`{0}::{0}`: a variant named like its enum is a class nested in a \
+                             class of the same name in Java, which it refuses; rename one",
+                            e.name
+                        ));
+                    }
+                }
                 let what = format!("the variants of `{}`", e.name);
                 once(
                     &what,
@@ -359,7 +439,7 @@ pub(crate) fn header(model: &Model) -> Vec<String> {
             model.name(),
             model.file
         ),
-        "Do not edit it: change the declaration and run `frus plugins stubs` again.".into(),
+        "Do not edit it: change the declaration; `frus build`, `frus run` or `frus plugins stubs` writes it again.".into(),
     ]
 }
 
@@ -536,26 +616,77 @@ pub(crate) fn missing_in_scripts(plugin: &Plugin, model: &Model) -> Vec<String> 
     missing
 }
 
-/// What a build says about the plugins whose declaration their sides do not follow: stubs
-/// that are not what the declaration gives, a script without a declared name. Warnings: the
-/// compilers judge the Java and the Swift; a published plugin cannot be written to.
-pub(crate) fn warnings(plugins: &[Plugin]) -> Vec<String> {
-    let mut out = Vec::new();
+/// Writes the stubs of `stubs` that are missing or not what the declaration gives, and returns
+/// them.
+pub(crate) fn write_stale<'a>(plugin: &Plugin, stubs: &'a [Stub]) -> Result<Vec<&'a Stub>, String> {
+    let stale = stale(plugin, stubs);
+    for stub in &stale {
+        let path = plugin.root.join(&stub.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", stub.path))?;
+        }
+        std::fs::write(&path, &stub.text).map_err(|e| format!("{}: {e}", stub.path))?;
+    }
+    Ok(stale)
+}
+
+/// `path (side), path (side)`: the stubs written, for a message.
+pub(crate) fn listed(stubs: &[&Stub]) -> String {
+    stubs
+        .iter()
+        .map(|s| format!("{} ({})", s.path, s.side))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a build did, and has to say, about the plugins' declarations (milestone 882).
+#[derive(Default)]
+pub(crate) struct Followed {
+    /// The stubs written again, a line per plugin.
+    pub written: Vec<String>,
+    /// What does not follow its declaration and was not written: a downloaded plugin's stale
+    /// stubs, a web script without a declared name, a declaration that cannot be read.
+    pub warnings: Vec<String>,
+}
+
+/// Brings the plugins' native sides to their declarations before a build. The stubs of a
+/// plugin whose sources are the developer's (`Plugin::local`) are written again where they are
+/// not what the declaration gives (milestone 882): a changed declaration needs no `frus plugins
+/// stubs`. A downloaded plugin cannot be written to: its stale stubs are warned about
+/// (milestone 864), as is a web script without a declared name. The compilers judge the Java
+/// and the Swift that extend the stubs.
+pub(crate) fn follow(plugins: &[Plugin]) -> Followed {
+    let mut out = Followed::default();
     for plugin in plugins {
         let model = match read(&plugin.root) {
             Ok(Some(model)) => model,
             Ok(None) => continue,
             Err(error) => {
-                out.push(format!("{}: {error}", super::who(plugin)));
+                out.warnings
+                    .push(format!("{}: {error}", super::who(plugin)));
                 continue;
             }
         };
         match stubs(plugin, &model) {
+            Ok(stubs) if plugin.local => match write_stale(plugin, &stubs) {
+                Ok(written) if !written.is_empty() => out.written.push(format!(
+                    "{}: wrote {} from its declaration `{}`.",
+                    super::who(plugin),
+                    listed(&written),
+                    model.name()
+                )),
+                Ok(_) => {}
+                Err(error) => out.warnings.push(format!(
+                    "{}: could not write the stubs of its declaration `{}`: {error}",
+                    super::who(plugin),
+                    model.name()
+                )),
+            },
             Ok(stubs) => {
                 let stale = stale(plugin, &stubs);
                 if !stale.is_empty() {
                     let paths: Vec<&str> = stale.iter().map(|s| s.path.as_str()).collect();
-                    out.push(format!(
+                    out.warnings.push(format!(
                         "{}: {} {} not what the declaration `{}` gives: run `frus plugins \
                          stubs` in {}",
                         super::who(plugin),
@@ -566,12 +697,12 @@ pub(crate) fn warnings(plugins: &[Plugin]) -> Vec<String> {
                     ));
                 }
             }
-            Err(error) => out.push(error),
+            Err(error) => out.warnings.push(error),
         }
         if plugin.web.handler.is_some() {
             let missing = missing_in_scripts(plugin, &model);
             if !missing.is_empty() {
-                out.push(format!(
+                out.warnings.push(format!(
                     "{}: its web script does not mention {}, which the declaration `{}` has",
                     super::who(plugin),
                     missing.join(", "),

@@ -52,6 +52,17 @@ any release may break.
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names
   for that version (`git tag v1.0.0`).
+- **A plugin's types may be enums that carry data, and flatten fields** (J881, #216). The
+  declaration refused an enum whose variants carry data, `#[serde(tag)]` and
+  `#[serde(flatten)]`. Each now maps to every side as `serde` writes it: by default
+  `{"Circle": 2.5}`, with `tag` `{"kind": "moved", "x": 1.5}`, with `tag` and `content`
+  `{"t": "Two", "c": [1, 2]}`. Java gets an abstract class with a final class per variant
+  (`Shape.Circle`, its value in `value`, a tuple's in `value0`...), Swift an enum with
+  associated values (`case rect(w: Int, h: Int)`), TypeScript a union of the exact forms. A
+  flattened struct lends its entries to the outer map; a flattened map takes the entries no
+  field does. `rename_all_fields` is followed. `untagged`, which no other side could tell
+  apart, stays refused with the fix named. Plain enums and structs give the same stubs as
+  before.
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
@@ -68,6 +79,14 @@ any release may break.
   naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
   name. The plugin template is rewritten onto it, and the new guide
   [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
+- **A plugin's stubs follow its declaration by themselves** (J882, #216). After a change to a
+  `#[frus::plugin]` declaration, `frus plugins stubs` had to be run by hand; `frus build` and
+  `frus run` only warned. They now write the stubs again themselves, for every plugin whose
+  sources are the developer's (the application, a workspace member, a `path` dependency), and
+  say which files they wrote. During `frus run` with hot reload a declaration saved is followed
+  within a second, and when the stub of the side the application runs on was written (Java on
+  Android, Swift on a Mac), the line says that `R` takes it in. A plugin downloaded from a
+  registry or git is only warned about, as before. The stubs' header says so.
 - **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
   closed the socket at once; on Windows a socket closed that way can be reset before the
   client has read the answer, so a page or an API answer could arrive empty (CI's Windows job

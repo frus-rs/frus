@@ -100,6 +100,118 @@ impl NativeWatch {
     }
 }
 
+impl NativeWatch {
+    /// Counts `plugin` as said: what changed in it was told another way (its stubs written
+    /// again from its declaration, milestone 882).
+    pub(crate) fn said(&mut self, plugin: &str) {
+        self.said.insert(plugin.to_string());
+    }
+}
+
+/// The Rust sources of the plugins whose sources are the developer's, watched while a
+/// hot-reload run lasts (milestone 882): when one changes, the plugin's declaration is read
+/// again and the stubs it gives written where they differ, so the native sides follow it
+/// without `frus plugins stubs`. A declaration that does not read (an edit under way) is left
+/// to the compiler, and read again at the next change.
+pub(crate) struct DeclarationWatch {
+    plugins: Vec<(Plugin, HashMap<PathBuf, Option<Stamp>>)>,
+}
+
+/// Stubs written again during a run, from a plugin's declaration.
+pub(crate) struct Rewritten {
+    pub plugin: String,
+    pub declaration: String,
+    /// Each stub's path and side (`Android`, `iOS and macOS`, `the web`).
+    pub stubs: Vec<(String, &'static str)>,
+}
+
+impl Rewritten {
+    /// What the developer is told; `running` is the side the application runs on, whose native
+    /// code no patch carries: when its stub was written, `R` takes it in.
+    pub(crate) fn message(&self, running: &str) -> String {
+        let files: Vec<String> = self
+            .stubs
+            .iter()
+            .map(|(path, side)| format!("{} ({side})", file_name(Path::new(path))))
+            .collect();
+        let head = format!(
+            "The declaration `{}` of {} changed: frus wrote {} again.",
+            self.declaration,
+            self.plugin,
+            files.join(", ")
+        );
+        if self.stubs.iter().any(|(_, side)| *side == running) {
+            format!(
+                "{head} A patch carries the application's Rust, not a plugin's native code, so \
+                 the running application still has the old one. `R` starts it again with the \
+                 new one."
+            )
+        } else {
+            head
+        }
+    }
+}
+
+fn rust_sources(root: &Path) -> HashMap<PathBuf, Option<Stamp>> {
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    files.into_iter().map(|f| (f.clone(), stamp(&f))).collect()
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+impl DeclarationWatch {
+    /// Watches the plugins of `plugins` whose sources are the developer's.
+    pub(crate) fn new(plugins: &[Plugin]) -> Self {
+        DeclarationWatch {
+            plugins: plugins
+                .iter()
+                .filter(|p| p.local)
+                .map(|p| (p.clone(), rust_sources(&p.root)))
+                .collect(),
+        }
+    }
+
+    /// The stubs written again since the last call, for each plugin whose sources changed and
+    /// whose declaration now gives other stubs.
+    pub(crate) fn check(&mut self) -> Vec<Rewritten> {
+        let mut out = Vec::new();
+        for (plugin, seen) in &mut self.plugins {
+            let now = rust_sources(&plugin.root);
+            if now == *seen {
+                continue;
+            }
+            *seen = now;
+            let Ok(Some(model)) = super::declare::read(&plugin.root) else {
+                continue;
+            };
+            let Ok(stubs) = super::declare::stubs(plugin, &model) else {
+                continue;
+            };
+            let Ok(written) = super::declare::write_stale(plugin, &stubs) else {
+                continue;
+            };
+            if !written.is_empty() {
+                out.push(Rewritten {
+                    plugin: plugin.name.clone(),
+                    declaration: model.name(),
+                    stubs: written.iter().map(|s| (s.path.clone(), s.side)).collect(),
+                });
+            }
+        }
+        out
+    }
+}
+
 /// What the developer is told when a plugin's native file changed during a hot-reload run.
 pub(crate) fn changed_message(plugin: &str, file: &Path) -> String {
     let name = file
@@ -989,6 +1101,97 @@ mod tests {
         write(&root.join("buildSrc/build.gradle"), "// the developer's");
         android_compiled(&plugins[2..], &root).unwrap();
         assert!(root.join("buildSrc/build.gradle").is_file());
+    }
+
+    /// Milestone 882: a declaration changed during a run has its stubs written again at once,
+    /// and the developer is told whether `R` is needed for the side that runs.
+    #[test]
+    fn a_changed_declaration_writes_its_stubs_again() {
+        let dir = Dir::new("declaration");
+        let lib = dir.0.join("src/lib.rs");
+        let declaration = |extra: &str| {
+            format!(
+                "#[frus::plugin]\npub trait PingApi {{\n    async fn ping() -> String;\n{extra}}}\n"
+            )
+        };
+        write(&lib, &declaration(""));
+        write(&dir.0.join("android/java/.keep"), "");
+        let plugin = Plugin {
+            name: "ping".into(),
+            version: "0.1.0".into(),
+            root: dir.0.clone(),
+            local: true,
+            android: Android {
+                java: vec!["android/java".into()],
+                handler: Some("dev.example.ping.PingAndroid".into()),
+                ..Android::default()
+            },
+            ..Plugin::default()
+        };
+        let stub = dir.0.join("android/java/dev/example/ping/PingApi.java");
+        // A downloaded plugin is not watched: its sources are not the developer's.
+        let downloaded = Plugin {
+            local: false,
+            name: "other".into(),
+            ..plugin.clone()
+        };
+        let mut watch = DeclarationWatch::new(&[plugin.clone(), downloaded]);
+        assert_eq!(watch.plugins.len(), 1);
+        assert!(watch.check().is_empty(), "nothing changed");
+        assert!(!stub.exists());
+        // The declaration gains a call: the Java stub is written.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&lib, &declaration("    async fn pong(times: u32);\n"));
+        let rewritten = watch.check();
+        assert_eq!(rewritten.len(), 1);
+        assert_eq!(rewritten[0].declaration, "PingApi");
+        assert_eq!(
+            rewritten[0].stubs,
+            [(
+                "android/java/dev/example/ping/PingApi.java".to_string(),
+                "Android"
+            )]
+        );
+        let text = std::fs::read_to_string(&stub).unwrap();
+        assert!(
+            text.contains("public abstract void pong(long times"),
+            "{text}"
+        );
+        let on_android = rewritten[0].message("Android");
+        assert!(
+            on_android.starts_with(
+                "The declaration `PingApi` of ping changed: frus wrote PingApi.java (Android) again."
+            ) && on_android.contains("`R` starts it again"),
+            "{on_android}"
+        );
+        // On a desktop whose plugin sides are Rust, a patch carries the change: no `R`.
+        assert!(!rewritten[0].message("none").contains("`R`"));
+        // Saved again unchanged, or with an edit that does not touch the declaration: nothing.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &lib,
+            &format!(
+                "{}// a comment\n",
+                declaration("    async fn pong(times: u32);\n")
+            ),
+        );
+        assert!(watch.check().is_empty());
+        // An edit under way that does not parse: left to the compiler.
+        write(&lib, "#[frus::plugin] pub trait PingApi { async fn");
+        assert!(watch.check().is_empty());
+        // A new file in `src/` counts as a change too.
+        write(&lib, &declaration(""));
+        write(&dir.0.join("src/more.rs"), "pub fn more() {}");
+        let rewritten = watch.check();
+        assert_eq!(rewritten.len(), 1);
+        assert!(!std::fs::read_to_string(&stub).unwrap().contains("pong"));
+        // The native watch takes the stub's change as said.
+        let mut native = NativeWatch::new(vec![("ping".into(), vec![stub.clone()])]);
+        write(&stub, "edited");
+        native.said("ping");
+        assert!(native
+            .changed(vec![("ping".into(), vec![stub.clone()])])
+            .is_empty());
     }
 
     #[test]

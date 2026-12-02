@@ -129,6 +129,187 @@ fn ty(shape: &Shape, boxed: bool) -> String {
     }
 }
 
+/// The Java type of `shape` written inside the class of an enum whose variants carry data:
+/// every name qualified, since a variant's class (`Event.String`, `Event.Battery`) would hide
+/// `java.lang`'s or the plugin's own type of that name there.
+fn ty_in(shape: &Shape, boxed: bool, owner: &str) -> String {
+    match shape {
+        Shape::Unit => "java.lang.Void".into(),
+        Shape::Bool if boxed => "java.lang.Boolean".into(),
+        Shape::Int | Shape::Long if boxed => "java.lang.Long".into(),
+        Shape::Float if boxed => "java.lang.Double".into(),
+        Shape::Text => "java.lang.String".into(),
+        Shape::Optional(inner) => ty_in(inner, true, owner),
+        Shape::List(inner) => format!("java.util.List<{}>", ty_in(inner, true, owner)),
+        Shape::Map(inner) => format!(
+            "java.util.Map<java.lang.String, {}>",
+            ty_in(inner, true, owner)
+        ),
+        Shape::Named(name) => format!("{owner}.{name}"),
+        other => ty(other, boxed),
+    }
+}
+
+/// A field of a generated class: its Java type and name, its docs, and what its `toString`
+/// calls it.
+struct Member {
+    ty: String,
+    name: String,
+    docs: Vec<String>,
+    bytes: bool,
+    label: String,
+}
+
+/// The fields, constructors and `toString` of a generated class named `class`, its `toString`
+/// starting with `title`; `inner` is written between the constructors and `toString` (a
+/// variant's `wire()`). `wrap` makes `toString` read `Title(a, b)` (a tuple) rather than
+/// `Title {a=.., b=..}`.
+fn members(
+    out: &mut String,
+    indent: &str,
+    class: &str,
+    title: &str,
+    fields: &[Member],
+    inner: &str,
+    wrap: bool,
+) {
+    for field in fields {
+        javadoc(out, &field.docs, indent);
+        let _ = writeln!(out, "{indent}public {} {};", field.ty, field.name);
+    }
+    let _ = writeln!(out, "\n{indent}public {class}() {{}}");
+    if !fields.is_empty() {
+        let params: Vec<String> = fields
+            .iter()
+            .map(|f| format!("{} {}", f.ty, f.name))
+            .collect();
+        let _ = writeln!(out, "\n{indent}public {class}({}) {{", params.join(", "));
+        for f in fields {
+            let _ = writeln!(out, "{indent}    this.{0} = {0};", f.name);
+        }
+        let _ = writeln!(out, "{indent}}}");
+    }
+    out.push_str(inner);
+    let parts: Vec<String> = fields
+        .iter()
+        .map(|f| {
+            let value = if f.bytes {
+                format!("({0} == null ? \"null\" : {0}.length + \" bytes\")", f.name)
+            } else {
+                f.name.clone()
+            };
+            if wrap {
+                value
+            } else {
+                format!("{} + {value}", quoted(&format!("{}=", f.label)))
+            }
+        })
+        .collect();
+    let body = match (parts.is_empty(), wrap) {
+        (true, true) => quoted(title),
+        (true, false) => quoted(&format!("{title} {{}}")),
+        (false, true) => format!(
+            "{} + {} + \")\"",
+            quoted(&format!("{title}(")),
+            parts.join(" + \", \" + ")
+        ),
+        (false, false) => format!(
+            "{} + {} + \"}}\"",
+            quoted(&format!("{title} {{")),
+            parts.join(" + \", \" + ")
+        ),
+    };
+    // Inside an enum's class a variant may be named `String`: the type is spelt in full there.
+    let string = if title.contains('.') {
+        "java.lang.String"
+    } else {
+        "String"
+    };
+    let _ = writeln!(
+        out,
+        "\n{indent}@Override\n{indent}public {string} toString() {{\n{indent}    return {body};\n{indent}}}"
+    );
+}
+
+/// The members of a struct's (or a struct variant's) fields; `owner` qualifies the types
+/// inside an enum's class.
+fn field_members(fields: &[super::types::Field], owner: Option<&str>) -> Vec<Member> {
+    fields
+        .iter()
+        .map(|f| Member {
+            ty: match owner {
+                Some(owner) => ty_in(&f.shape, false, owner),
+                None => ty(&f.shape, false),
+            },
+            name: ident(&f.ident),
+            docs: f.docs.clone(),
+            bytes: f.shape == Shape::Bytes,
+            label: f.ident.clone(),
+        })
+        .collect()
+}
+
+/// The class of an enum whose variants carry data (milestone 881): an abstract class named
+/// after it, with a final class nested in it per variant, holding the variant's values (`value`
+/// for one, `value0`, `value1`... for several) or its fields.
+fn data_enum(out: &mut String, owner: &str, e: &super::types::EnumDef) {
+    use super::types::VariantData;
+    javadoc(out, &e.docs, "    ");
+    let _ = writeln!(out, "    public abstract static class {} {{", e.name);
+    let _ = writeln!(out, "        private {}() {{}}\n", e.name);
+    let _ = writeln!(out, "        /** The variant's name on the wire. */");
+    let _ = writeln!(out, "        public abstract java.lang.String wire();\n");
+    for v in &e.variants {
+        let values: Vec<Member> = match &v.data {
+            VariantData::Unit => Vec::new(),
+            VariantData::Newtype(shape) => vec![Member {
+                ty: ty_in(shape, false, owner),
+                name: "value".into(),
+                docs: Vec::new(),
+                bytes: *shape == Shape::Bytes,
+                label: "value".into(),
+            }],
+            VariantData::Tuple(shapes) => shapes
+                .iter()
+                .enumerate()
+                .map(|(i, shape)| Member {
+                    ty: ty_in(shape, false, owner),
+                    name: format!("value{i}"),
+                    docs: Vec::new(),
+                    bytes: *shape == Shape::Bytes,
+                    label: format!("value{i}"),
+                })
+                .collect(),
+            VariantData::Struct(fields) => field_members(fields, Some(owner)),
+        };
+        javadoc(out, &v.docs, "        ");
+        let _ = writeln!(
+            out,
+            "        public static final class {} extends {} {{",
+            v.ident, e.name
+        );
+        let wire = format!(
+            "\n            @Override\n            public java.lang.String wire() {{\n                return {};\n            }}\n",
+            quoted(&v.wire)
+        );
+        let wrap = !matches!(v.data, VariantData::Struct(_));
+        members(
+            out,
+            "            ",
+            &v.ident,
+            &format!("{}.{}", e.name, v.ident),
+            &values,
+            &wire,
+            wrap,
+        );
+        let _ = writeln!(out, "        }}\n");
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    let _ = writeln!(out, "    }}\n");
+}
+
 /// A name for `shape` in its converters' names: `ListOptBattery`.
 fn mangle(shape: &Shape) -> String {
     match shape {
@@ -383,57 +564,18 @@ pub(crate) fn generate(model: &Model, package: &str) -> String {
             TypeDef::Struct(s) => {
                 javadoc(&mut out, &s.docs, "    ");
                 let _ = writeln!(out, "    public static final class {} {{", s.name);
-                for field in &s.fields {
-                    javadoc(&mut out, &field.docs, "        ");
-                    let _ = writeln!(
-                        out,
-                        "        public {} {};",
-                        ty(&field.shape, false),
-                        ident(&field.ident)
-                    );
-                }
-                let _ = writeln!(out, "\n        public {}() {{}}", s.name);
-                if !s.fields.is_empty() {
-                    let params: Vec<String> = s
-                        .fields
-                        .iter()
-                        .map(|f| format!("{} {}", ty(&f.shape, false), ident(&f.ident)))
-                        .collect();
-                    let _ = writeln!(out, "\n        public {}({}) {{", s.name, params.join(", "));
-                    for f in &s.fields {
-                        let _ = writeln!(out, "            this.{0} = {0};", ident(&f.ident));
-                    }
-                    let _ = writeln!(out, "        }}");
-                }
-                let parts: Vec<String> = s
-                    .fields
-                    .iter()
-                    .map(|f| {
-                        let value = match f.shape {
-                            Shape::Bytes => format!(
-                                "({0} == null ? \"null\" : {0}.length + \" bytes\")",
-                                ident(&f.ident)
-                            ),
-                            _ => ident(&f.ident),
-                        };
-                        format!("{} + {value}", quoted(&format!("{}=", f.ident)))
-                    })
-                    .collect();
-                let body = if parts.is_empty() {
-                    quoted(&format!("{} {{}}", s.name))
-                } else {
-                    format!(
-                        "{} + {} + \"}}\"",
-                        quoted(&format!("{} {{", s.name)),
-                        parts.join(" + \", \" + ")
-                    )
-                };
-                let _ = writeln!(
-                    out,
-                    "\n        @Override\n        public String toString() {{\n            return {body};\n        }}"
+                members(
+                    &mut out,
+                    "        ",
+                    &s.name,
+                    &s.name,
+                    &field_members(&s.fields, None),
+                    "",
+                    false,
                 );
                 let _ = writeln!(out, "    }}\n");
             }
+            TypeDef::Enum(e) if !e.is_plain() => data_enum(&mut out, &name, e),
             TypeDef::Enum(e) => {
                 javadoc(&mut out, &e.docs, "    ");
                 let _ = writeln!(out, "    public enum {} {{", e.name);
@@ -557,35 +699,16 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
                     out,
                     "    static Object encode{m}({name} value) {{\n        if (value == null) return null;\n        java.util.LinkedHashMap<String, Object> out = new java.util.LinkedHashMap<String, Object>();"
                 );
-                for f in &s.fields {
-                    let _ = writeln!(
-                        out,
-                        "        out.put({}, {});",
-                        quoted(&f.wire),
-                        encode(&f.shape, &format!("value.{}", ident(&f.ident)))
-                    );
-                }
+                put_fields(out, &s.fields, "value", "out", "        ");
                 let _ = writeln!(out, "        return out;\n    }}\n");
                 let _ = writeln!(
                     out,
                     "    static {name} decode{m}(Object value, String at) {{\n        java.util.Map<?, ?> map = dev.frus.plugin.PluginValues.map(value, at);\n        {name} out = new {name}();"
                 );
-                for f in &s.fields {
-                    let read = decode(
-                        &f.shape,
-                        &format!("map.get({})", quoted(&f.wire)),
-                        &format!("at + {}", quoted(&format!(".{}", f.wire))),
-                    );
-                    let value = match absent(model, &f.shape) {
-                        Some(default) if f.may_be_absent => {
-                            format!("map.containsKey({}) ? {read} : {default}", quoted(&f.wire))
-                        }
-                        _ => read,
-                    };
-                    let _ = writeln!(out, "        out.{} = {value};", ident(&f.ident));
-                }
+                take_fields(out, model, &s.fields, "map", "out", "at", &[], "        ");
                 let _ = writeln!(out, "        return out;\n    }}\n");
             }
+            Some(TypeDef::Enum(e)) if !e.is_plain() => data_converters(out, model, e),
             Some(TypeDef::Enum(_)) => {
                 let _ = writeln!(
                     out,
@@ -600,4 +723,317 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
         },
         _ => {}
     }
+}
+
+/// The names on the wire that `fields` take from a map, those of flattened structs included:
+/// what a flattened map leaves to them.
+pub(crate) fn wires(model: &Model, fields: &[super::types::Field]) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in fields {
+        match (&f.shape, f.flatten) {
+            (Shape::Named(name), true) => {
+                if let Some(TypeDef::Struct(s)) = model.type_def(name) {
+                    out.extend(wires(model, &s.fields));
+                }
+            }
+            (_, true) => {}
+            _ => out.push(f.wire.clone()),
+        }
+    }
+    out
+}
+
+/// Writes `fields` of the object `src` into the map `map`: each under its name on the wire, a
+/// flattened struct's entries and a flattened map's into the map itself.
+fn put_fields(
+    out: &mut String,
+    fields: &[super::types::Field],
+    src: &str,
+    map: &str,
+    indent: &str,
+) {
+    for f in fields {
+        let value = format!("{src}.{}", ident(&f.ident));
+        match (&f.shape, f.flatten) {
+            (Shape::Map(inner), true) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ({value} != null) {{\n{indent}    for (java.util.Map.Entry<String, {}> frus$entry : {value}.entrySet()) {{\n{indent}        {map}.put(frus$entry.getKey(), {});\n{indent}    }}\n{indent}}}",
+                    ty(inner, true),
+                    encode(inner, "frus$entry.getValue()")
+                );
+            }
+            (shape, true) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ({value} != null) {{\n{indent}    for (java.util.Map.Entry<?, ?> frus$entry : dev.frus.plugin.PluginValues.map({}, \"\").entrySet()) {{\n{indent}        {map}.put((String) frus$entry.getKey(), frus$entry.getValue());\n{indent}    }}\n{indent}}}",
+                    encode(shape, &value)
+                );
+            }
+            (shape, false) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}{map}.put({}, {});",
+                    quoted(&f.wire),
+                    encode(shape, &value)
+                );
+            }
+        }
+    }
+}
+
+/// Reads `fields` from the map `map` into the object `target`; `at` is a Java expression naming
+/// where, `taken` the other keys of the map (a tag) that a flattened map must leave.
+#[allow(clippy::too_many_arguments)]
+fn take_fields(
+    out: &mut String,
+    model: &Model,
+    fields: &[super::types::Field],
+    map: &str,
+    target: &str,
+    at: &str,
+    taken: &[String],
+    indent: &str,
+) {
+    for f in fields {
+        let name = ident(&f.ident);
+        match (&f.shape, f.flatten) {
+            (Shape::Map(inner), true) => {
+                let mut known: Vec<String> = taken.to_vec();
+                known.extend(wires(model, fields));
+                let known: Vec<String> = known.iter().map(|w| quoted(w)).collect();
+                let _ = writeln!(
+                    out,
+                    "{indent}{{\n{indent}    java.util.LinkedHashMap<String, {it}> frus$rest = new java.util.LinkedHashMap<String, {it}>();\n{indent}    java.util.List<String> frus$known = java.util.Arrays.asList({});\n{indent}    for (java.util.Map.Entry<?, ?> frus$entry : {map}.entrySet()) {{\n{indent}        String frus$key = dev.frus.plugin.PluginValues.text(frus$entry.getKey(), {at} + \" (a key)\");\n{indent}        if (!frus$known.contains(frus$key)) {{\n{indent}            frus$rest.put(frus$key, {});\n{indent}        }}\n{indent}    }}\n{indent}    {target}.{name} = frus$rest;\n{indent}}}",
+                    known.join(", "),
+                    decode(inner, "frus$entry.getValue()", &format!("{at} + \".\" + frus$key")),
+                    it = ty(inner, true),
+                );
+            }
+            (shape, true) => {
+                // A struct's decoder ignores the entries that are not its own.
+                let _ = writeln!(out, "{indent}{target}.{name} = {};", decode(shape, map, at));
+            }
+            (shape, false) => {
+                let read = decode(
+                    shape,
+                    &format!("{map}.get({})", quoted(&f.wire)),
+                    &format!("{at} + {}", quoted(&format!(".{}", f.wire))),
+                );
+                let value = match absent(model, shape) {
+                    Some(default) if f.may_be_absent => format!(
+                        "{map}.containsKey({}) ? {read} : {default}",
+                        quoted(&f.wire)
+                    ),
+                    _ => read,
+                };
+                let _ = writeln!(out, "{indent}{target}.{name} = {value};");
+            }
+        }
+    }
+}
+
+/// `encodeX` and `decodeX` of an enum whose variants carry data (milestone 881), on the wire
+/// as `serde` tags it (see `types::Tagging`).
+fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
+    use super::types::{Tagging, VariantData};
+    let name = &e.name;
+    const V: &str = "dev.frus.plugin.PluginValues";
+    const MAP: &str = "java.util.LinkedHashMap<String, Object>";
+
+    // Encoding: a branch per variant.
+    let _ = writeln!(
+        out,
+        "    static Object encode{name}({name} value) {{\n        if (value == null) return null;"
+    );
+    for v in &e.variants {
+        let class = format!("{name}.{}", v.ident);
+        let _ = writeln!(out, "        if (value instanceof {class}) {{");
+        if v.data != VariantData::Unit {
+            let _ = writeln!(out, "            {class} frus$v = ({class}) value;");
+        }
+        let wire = quoted(&v.wire);
+        // The variant's data as one value, for the forms that hold it under a key.
+        let data = |out: &mut String| -> String {
+            match &v.data {
+                VariantData::Unit => "null".to_string(),
+                VariantData::Newtype(shape) => encode(shape, "frus$v.value"),
+                VariantData::Tuple(shapes) => {
+                    let _ = writeln!(
+                        out,
+                        "            java.util.ArrayList<Object> frus$data = new java.util.ArrayList<Object>({});",
+                        shapes.len()
+                    );
+                    for (i, shape) in shapes.iter().enumerate() {
+                        let _ = writeln!(
+                            out,
+                            "            frus$data.add({});",
+                            encode(shape, &format!("frus$v.value{i}"))
+                        );
+                    }
+                    "frus$data".to_string()
+                }
+                VariantData::Struct(fields) => {
+                    let _ = writeln!(out, "            {MAP} frus$data = new {MAP}();");
+                    put_fields(out, fields, "frus$v", "frus$data", "            ");
+                    "frus$data".to_string()
+                }
+            }
+        };
+        match &e.tagging {
+            Tagging::External if v.data == VariantData::Unit => {
+                let _ = writeln!(out, "            return {wire};");
+            }
+            Tagging::External => {
+                let held = data(out);
+                let _ = writeln!(
+                    out,
+                    "            {MAP} frus$out = new {MAP}();\n            frus$out.put({wire}, {held});\n            return frus$out;"
+                );
+            }
+            Tagging::Adjacent { tag, content } => {
+                let held = (v.data != VariantData::Unit).then(|| data(out));
+                let _ = writeln!(
+                    out,
+                    "            {MAP} frus$out = new {MAP}();\n            frus$out.put({}, {wire});",
+                    quoted(tag)
+                );
+                if let Some(held) = held {
+                    let _ = writeln!(
+                        out,
+                        "            frus$out.put({}, {held});",
+                        quoted(content)
+                    );
+                }
+                let _ = writeln!(out, "            return frus$out;");
+            }
+            Tagging::Internal { tag } => {
+                let _ = writeln!(
+                    out,
+                    "            {MAP} frus$out = new {MAP}();\n            frus$out.put({}, {wire});",
+                    quoted(tag)
+                );
+                match &v.data {
+                    VariantData::Struct(fields) => {
+                        put_fields(out, fields, "frus$v", "frus$out", "            ");
+                    }
+                    VariantData::Newtype(shape) => {
+                        let _ = writeln!(
+                            out,
+                            "            for (java.util.Map.Entry<?, ?> frus$entry : {V}.map({}, \"\").entrySet()) {{\n                frus$out.put((String) frus$entry.getKey(), frus$entry.getValue());\n            }}",
+                            encode(shape, "frus$v.value")
+                        );
+                    }
+                    _ => {}
+                }
+                let _ = writeln!(out, "            return frus$out;");
+            }
+        }
+        let _ = writeln!(out, "        }}");
+    }
+    let _ = writeln!(
+        out,
+        "        throw new IllegalArgumentException(\"a {name} of no variant the declaration has: \" + value.getClass().getName());\n    }}\n"
+    );
+
+    // Decoding: which variant, then its data.
+    let _ = writeln!(
+        out,
+        "    static {name} decode{name}(Object value, String at) {{\n        String frus$wire;\n        Object frus$data;"
+    );
+    let mut taken: Vec<String> = Vec::new();
+    match &e.tagging {
+        Tagging::External => {
+            let _ = writeln!(
+                out,
+                "        if (value instanceof String) {{\n            frus$wire = (String) value;\n            frus$data = null;\n        }} else {{\n            java.util.Map<?, ?> frus$map = {V}.map(value, at);\n            if (frus$map.size() != 1) {{\n                throw new IllegalArgumentException(at + \": a {name} is a variant's name, or a map of one entry\");\n            }}\n            java.util.Map.Entry<?, ?> frus$entry = frus$map.entrySet().iterator().next();\n            frus$wire = {V}.text(frus$entry.getKey(), at + \" (the variant)\");\n            frus$data = frus$entry.getValue();\n        }}"
+            );
+        }
+        Tagging::Internal { tag } => {
+            taken.push(tag.clone());
+            let _ = writeln!(
+                out,
+                "        java.util.Map<?, ?> frus$map = {V}.map(value, at);\n        frus$wire = {V}.text(frus$map.get({}), at + {});\n        frus$data = frus$map;",
+                quoted(tag),
+                quoted(&format!(".{tag}"))
+            );
+        }
+        Tagging::Adjacent { tag, content } => {
+            let _ = writeln!(
+                out,
+                "        java.util.Map<?, ?> frus$map = {V}.map(value, at);\n        frus$wire = {V}.text(frus$map.get({}), at + {});\n        frus$data = frus$map.get({});",
+                quoted(tag),
+                quoted(&format!(".{tag}")),
+                quoted(content)
+            );
+        }
+    }
+    let _ = writeln!(out, "        switch (frus$wire) {{");
+    for v in &e.variants {
+        let class = format!("{name}.{}", v.ident);
+        let here = format!("at + {}", quoted(&format!(".{}", v.wire)));
+        let _ = writeln!(out, "            case {}: {{", quoted(&v.wire));
+        match &v.data {
+            VariantData::Unit => {
+                let _ = writeln!(out, "                return new {class}();");
+            }
+            VariantData::Newtype(shape) => {
+                // Tagged with `tag` alone, the value is the map itself, the tag in it.
+                let (from, at) = match &e.tagging {
+                    Tagging::Internal { .. } => ("frus$data", "at".to_string()),
+                    _ => ("frus$data", here.clone()),
+                };
+                let _ = writeln!(
+                    out,
+                    "                return new {class}({});",
+                    decode(shape, from, &at)
+                );
+            }
+            VariantData::Tuple(shapes) => {
+                let _ = writeln!(
+                    out,
+                    "                java.util.List<?> frus$list = {V}.list(frus$data, {here});\n                if (frus$list.size() != {n}) {{\n                    throw new IllegalArgumentException({here} + \": {n} values, not \" + frus$list.size());\n                }}",
+                    n = shapes.len()
+                );
+                let values: Vec<String> = shapes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, shape)| {
+                        decode(
+                            shape,
+                            &format!("frus$list.get({i})"),
+                            &format!("{here} + \"[{i}]\""),
+                        )
+                    })
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "                return new {class}({});",
+                    values.join(", ")
+                );
+            }
+            VariantData::Struct(fields) => {
+                let _ = writeln!(
+                    out,
+                    "                java.util.Map<?, ?> frus$fields = {V}.map(frus$data, {here});\n                {class} frus$out = new {class}();"
+                );
+                take_fields(
+                    out,
+                    model,
+                    fields,
+                    "frus$fields",
+                    "frus$out",
+                    &format!("({here})"),
+                    &taken,
+                    "                ",
+                );
+                let _ = writeln!(out, "                return frus$out;");
+            }
+        }
+        let _ = writeln!(out, "            }}");
+    }
+    let _ = writeln!(
+        out,
+        "            default:\n                throw new IllegalArgumentException(at + \": no {name} \\\"\" + frus$wire + \"\\\"\");\n        }}\n    }}\n"
+    );
 }

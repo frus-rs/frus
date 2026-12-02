@@ -157,9 +157,30 @@ fn a_mistake_is_named_with_its_place() {
             "#[frus::plugin] pub trait A { async fn f(); }\n#[frus::plugin] pub trait B { async fn g(); }",
             "two plugin declarations, `A`",
         ),
+        // Milestone 881: variants carry data, but some forms have no reading on the other sides.
         (
-            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { X { a: u8 } }",
-            "`E::X` carries data",
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\n#[serde(untagged)] pub enum E { X { a: u8 } }",
+            "could not tell its variants apart",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] e: E }\npub enum E { X(u8) }",
+            "`S::e`: `E` is an enum",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\n#[serde(tag = \"t\")] pub enum E { X(K) }\npub enum K { A }",
+            "`E::X`: `K` is an enum",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] i: I }\npub struct I { #[serde(flatten)] m: std::collections::HashMap<String, u8> }",
+            "only the outer struct can have one",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { E(u8) }",
+            "`E::E`: a variant named like its enum",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> E; }\npub enum E { X { foo_bar: u8, _foo_bar: u8 } }",
+            "the fields of `E::X`: `foo_bar` and `_foo_bar` are both `fooBar`",
         ),
         (
             "#[frus::plugin] pub trait A { async fn listen_e(); #[event] fn e() -> u8; }",
@@ -274,12 +295,41 @@ fn every_side_gets_its_stub_where_its_table_says() {
     )
     .unwrap();
     assert_eq!(missing_in_scripts(&plugin, &model), ["the method `many`"]);
-    let warnings = warnings(&[plugin.clone()]);
+    // A downloaded plugin cannot be written to: its stale stub is warned about.
+    let followed = follow(&[plugin.clone()]);
+    let warnings = followed.warnings;
+    assert!(followed.written.is_empty());
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].contains("apple/MeterApi.swift is not what the declaration `MeterApi` gives")
     );
     assert!(warnings[1].contains("does not mention the method `many`"));
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join(&stubs[1].path)).unwrap(),
+        "// edited"
+    );
+    // One whose sources are the developer's (milestone 882): written again, and said.
+    plugin.local = true;
+    let followed = follow(&[plugin.clone()]);
+    assert_eq!(
+        followed.written,
+        ["meter 0.1.0: wrote apple/MeterApi.swift (iOS and macOS) from its declaration `MeterApi`."]
+    );
+    assert_eq!(followed.warnings.len(), 1, "{:?}", followed.warnings);
+    assert!(stale(&plugin, &stubs).is_empty());
+    // Nothing left to write: nothing said.
+    assert!(follow(&[plugin.clone()]).written.is_empty());
+    // A stub that cannot be written is a warning naming it.
+    std::fs::remove_file(dir.0.join(&stubs[1].path)).unwrap();
+    std::fs::create_dir_all(dir.0.join(&stubs[1].path)).unwrap();
+    let followed = follow(&[plugin.clone()]);
+    assert!(
+        followed.warnings[0].contains("could not write the stubs of its declaration `MeterApi`"),
+        "{:?}",
+        followed.warnings
+    );
+    std::fs::remove_dir_all(dir.0.join(&stubs[1].path)).unwrap();
+    plugin.local = false;
 
     // A side without the folder its stub goes in is told where.
     plugin.android.java.clear();
@@ -830,6 +880,331 @@ final class OddApple: NSObject {
         .arg(dir.0.join("Registry.swift"))
         .arg(dir.0.join("OddApi.swift"))
         .arg(dir.0.join("OddApple.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        stub.text
+    );
+}
+
+/// Milestone 881: enums whose variants carry data, in the three forms `serde` tags them, and
+/// a struct with flattened fields.
+const SHAPES: &str = r#"
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// A drawing's piece.
+#[derive(Serialize, Deserialize)]
+pub enum Shape {
+    /// Nothing but where it is.
+    Point,
+    Circle(f64),
+    Pair(i32, String),
+    Rect { w: u16, #[serde(default)] label: Option<String> },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    Start,
+    Moved { x: f64 },
+    Wrapped(Meta),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", content = "c")]
+pub enum Msg {
+    Ping,
+    Text(String),
+    Two(u8, u8),
+    Named { n: u8 },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Meta {
+    pub author: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Page {
+    pub title: String,
+    #[serde(flatten)]
+    pub meta: Meta,
+    #[serde(flatten)]
+    pub rest: HashMap<String, i64>,
+}
+
+#[frus::plugin]
+pub trait Shapes {
+    async fn echo_shape(shape: Shape) -> Shape;
+    async fn echo_event(event: Event) -> Event;
+    async fn echo_msg(msg: Msg) -> Msg;
+    async fn echo_page(page: Page) -> Page;
+}
+"#;
+
+fn shapes_plugin(root: &Path) -> Plugin {
+    Plugin {
+        name: "shapes".into(),
+        version: "0.1.0".into(),
+        root: root.to_path_buf(),
+        android: Android {
+            java: vec!["android/java".into()],
+            handler: Some("com.acme.shapes.ShapesAndroid".into()),
+            ..Android::default()
+        },
+        apple: Apple {
+            swift: vec!["apple".into()],
+            handler: Some("ShapesApple".into()),
+            ..Apple::default()
+        },
+        web: Web {
+            scripts: vec!["web/shapes.js".into()],
+            handler: Some("ShapesWeb".into()),
+        },
+        ..Plugin::default()
+    }
+}
+
+#[test]
+fn variants_carrying_data_and_flattened_fields_reach_every_side() {
+    let dir = Crate::new("shapes", &[("src/lib.rs", SHAPES)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let names: Vec<&str> = model.types.iter().map(TypeDef::name).collect();
+    assert_eq!(names, ["Shape", "Event", "Msg", "Page", "Meta"]);
+    let stubs = stubs(&shapes_plugin(&dir.0), &model).unwrap();
+
+    let java = &stubs[0].text;
+    for wanted in [
+        "public abstract static class Shape {",
+        "public static final class Circle extends Shape {",
+        "public double value;",
+        "public long value0;",
+        "public java.lang.String value1;",
+        "public static final class Rect extends Shape {",
+        "public java.lang.String label;",
+        "public static final class Wrapped extends Event {",
+        "public Shapes.Meta value;",
+        "return \"Point\";",
+        "frus$out.put(\"kind\", \"moved\");",
+        "frus$out.put(\"t\", \"Two\");",
+        "frus$out.put(\"c\", frus$data);",
+        // The flattened struct's entries merged, the map taking the others.
+        "java.util.List<String> frus$known = java.util.Arrays.asList(\"title\", \"author\");",
+    ] {
+        assert!(java.contains(wanted), "{wanted}\n---\n{java}");
+    }
+
+    let swift = &stubs[1].text;
+    for wanted in [
+        "indirect enum Shape {",
+        "case point\n",
+        "case circle(Double)",
+        "case pair(Int, String)",
+        "case rect(w: Int, label: String?)",
+        "case wrapped(Meta)",
+        "return [\"Circle\": v0] as [String: Any]",
+        "return [\"t\": \"Two\", \"c\": [v0, v1] as [Any]] as [String: Any]",
+        "data[\"kind\"] = \"wrapped\"",
+        "var map: [String: Any] = [",
+        "for (key, item) in value.rest {",
+        "let frusRestRestKnown: [String] = [\"title\", \"author\"]",
+    ] {
+        assert!(swift.contains(wanted), "{wanted}\n---\n{swift}");
+    }
+
+    let ts = &stubs[2].text;
+    for wanted in [
+        "  type Shape =\n",
+        "    | \"Point\"\n",
+        "    | { Circle: number }\n",
+        "    | { Pair: [number, string] }\n",
+        "    | { Rect: { w: number; label?: string | null } };\n",
+        "    | { kind: \"moved\"; x: number }\n",
+        "    | ({ kind: \"wrapped\" } & Meta);\n",
+        "    | { t: \"Ping\" }\n",
+        "    | { t: \"Two\"; c: [number, number] }\n",
+        "  interface Page extends Meta {\n",
+        "    [key: string]: unknown;\n",
+    ] {
+        assert!(ts.contains(wanted), "{wanted}\n---\n{ts}");
+    }
+}
+
+/// The Java stub of [`SHAPES`] compiled and run: each value arrives as `serde` writes it
+/// (the forms `frus-shell`'s codec tests pin), is decoded into its class, and is answered
+/// back exactly as it came.
+#[test]
+fn the_java_stub_reads_and_writes_what_serde_writes() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java-shapes", &[("src/lib.rs", SHAPES)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let stub = stubs(&shapes_plugin(&dir.0), &model).unwrap().remove(0);
+    let src = dir.0.join("java");
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    java_world(&src);
+    write("com/acme/shapes/Shapes.java", &stub.text);
+    write(
+        "com/acme/shapes/ShapesAndroid.java",
+        r#"package com.acme.shapes;
+import dev.frus.plugin.Answer;
+public final class ShapesAndroid extends Shapes {
+    @Override public void echoShape(Shape shape, Answer<Shape> answer) {
+        System.out.println("got " + shape);
+        answer.success(shape);
+    }
+    @Override public void echoEvent(Event event, Answer<Event> answer) {
+        System.out.println("got " + event);
+        answer.success(event);
+    }
+    @Override public void echoMsg(Msg msg, Answer<Msg> answer) {
+        System.out.println("got " + msg);
+        answer.success(msg);
+    }
+    @Override public void echoPage(Page page, Answer<Page> answer) {
+        System.out.println("got " + page.title + " by " + page.meta.author + " " + page.rest);
+        answer.success(page);
+    }
+}
+"#,
+    );
+    write(
+        "dev/frus/plugin/Drive.java",
+        r#"package dev.frus.plugin;
+import java.util.*;
+public final class Drive {
+    static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+    static int n = 0;
+    static void call(com.acme.shapes.ShapesAndroid p, String method, String arg, Object value) {
+        n++;
+        p.onCall(new PluginCall(method, map(arg, value)), new PluginResult(n));
+    }
+    public static void main(String[] a) {
+        com.acme.shapes.ShapesAndroid p = new com.acme.shapes.ShapesAndroid();
+        call(p, "echo_shape", "shape", "Point");
+        call(p, "echo_shape", "shape", map("Circle", 2.5));
+        call(p, "echo_shape", "shape", map("Pair", Arrays.asList(-1L, "x")));
+        call(p, "echo_shape", "shape", map("Rect", map("w", 3L, "label", null)));
+        call(p, "echo_event", "event", map("kind", "start"));
+        call(p, "echo_event", "event", map("kind", "moved", "x", 1.5));
+        call(p, "echo_event", "event", map("kind", "wrapped", "author", "ann"));
+        call(p, "echo_msg", "msg", map("t", "Ping"));
+        call(p, "echo_msg", "msg", map("t", "Text", "c", "hi"));
+        call(p, "echo_msg", "msg", map("t", "Two", "c", Arrays.asList(1L, 2L)));
+        call(p, "echo_msg", "msg", map("t", "Named", "c", map("n", 7L)));
+        call(p, "echo_page", "page", map("title", "T", "author", "ann", "views", 3L));
+        // What no variant reads.
+        call(p, "echo_msg", "msg", map("t", "Nope"));
+        call(p, "echo_shape", "shape", map("Circle", 1.0, "Point", null));
+        call(p, "echo_shape", "shape", map("Pair", Arrays.asList(1L)));
+        // A field the Rust side may leave out (`#[serde(default)]`).
+        call(p, "echo_shape", "shape", map("Rect", map("w", 4L)));
+    }
+}
+"#,
+    );
+    let classes = dir.0.join("classes");
+    let compiled = javac(&src, &classes);
+    assert!(
+        compiled.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&compiled.stderr),
+        stub.text
+    );
+    let ran = Command::new("java")
+        .arg("-cp")
+        .arg(&classes)
+        .arg("dev.frus.plugin.Drive")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(
+        ran.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    for line in [
+        "got Shape.Point\nreply 1 true Point",
+        "got Shape.Circle(2.5)\nreply 2 true {Circle=2.5}",
+        "got Shape.Pair(-1, x)\nreply 3 true {Pair=[-1, x]}",
+        "got Shape.Rect {w=3, label=null}\nreply 4 true {Rect={w=3, label=null}}",
+        "reply 5 true {kind=start}",
+        "got Event.Moved {x=1.5}\nreply 6 true {kind=moved, x=1.5}",
+        "reply 7 true {kind=wrapped, author=ann}",
+        "reply 8 true {t=Ping}",
+        "reply 9 true {t=Text, c=hi}",
+        "reply 10 true {t=Two, c=[1, 2]}",
+        "reply 11 true {t=Named, c={n=7}}",
+        "got T by ann {views=3}\nreply 12 true {title=T, author=ann, views=3}",
+        "reply 13 false {code=codec, message=the argument `msg` of `echo_msg`: no Msg \"Nope\"",
+        "reply 14 false {code=codec, message=the argument `shape` of `echo_shape`: a Shape is a variant's name, or a map of one entry",
+        "reply 15 false {code=codec, message=the argument `shape` of `echo_shape`.Pair: 2 values, not 1",
+        "got Shape.Rect {w=4, label=null}\nreply 16 true {Rect={w=4, label=null}}",
+    ] {
+        assert!(out.contains(line), "{line}\n---\n{out}");
+    }
+}
+
+/// On a Mac, the Swift stub of [`SHAPES`] type-checks with a handler (CI's macOS job).
+#[test]
+fn on_a_mac_the_swift_stub_of_data_enums_type_checks() {
+    if Command::new("xcrun").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = Crate::new("swift-shapes", &[("src/lib.rs", SHAPES)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let stub = stubs(&shapes_plugin(&dir.0), &model).unwrap().remove(1);
+    std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("shapes".into(), "ShapesApple".into(), true)]),
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("Shapes.swift"), &stub.text).unwrap();
+    std::fs::write(
+        dir.0.join("ShapesApple.swift"),
+        r#"import Foundation
+final class ShapesApple: NSObject {
+    func echoShape(shape: Shape, answer: FrusAnswer<Shape>) {
+        switch shape {
+        case .rect(let w, _):
+            answer.success(.rect(w: w, label: "seen"))
+        default:
+            answer.success(shape)
+        }
+    }
+    func echoEvent(event: Event, answer: FrusAnswer<Event>) {
+        answer.success(.wrapped(Meta(author: "ann")))
+    }
+    func echoMsg(msg: Msg, answer: FrusAnswer<Msg>) {
+        answer.success(.two(1, 2))
+    }
+    func echoPage(page: Page, answer: FrusAnswer<Page>) {
+        answer.success(Page(title: page.title, meta: page.meta, rest: ["views": 3]))
+    }
+}
+"#,
+    )
+    .unwrap();
+    let checked = Command::new("xcrun")
+        .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
+        .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
+        .arg(dir.0.join("Shapes.swift"))
+        .arg(dir.0.join("ShapesApple.swift"))
         .output()
         .unwrap();
     assert!(

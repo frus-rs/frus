@@ -81,6 +81,10 @@ pub(crate) struct Plugin {
     pub root: PathBuf,
     /// Whether this is the application itself, whose declarations win.
     pub is_app: bool,
+    /// Whether its sources are the developer's (milestone 882): the application, a workspace
+    /// member or a `path` dependency, not a crate a registry or git gave. Its stubs are written
+    /// again when its declaration changes; a downloaded one's are only warned about.
+    pub local: bool,
     pub android: Android,
     /// `apple`: shared by iOS and macOS.
     pub apple: Apple,
@@ -355,15 +359,21 @@ pub(crate) fn load(project: &Project, target: &str) -> Result<Vec<Plugin>, Strin
     let metadata = crate::json::parse(&text)
         .map_err(|e| format!("cargo metadata wrote what is not JSON: {e}"))?;
     let plugins = walk(&metadata, &project.root.join("Cargo.toml"), Some(&built))?;
-    warn_declarations(&plugins);
+    follow_declarations(&plugins);
     Ok(plugins)
 }
 
-/// Says, once per build, which plugins' native sides do not follow their `#[frus::plugin]`
-/// declaration (milestone 864): stubs that are not what it gives, a web script missing a name.
-fn warn_declarations(plugins: &[Plugin]) {
+/// Keeps the plugins' native sides following their `#[frus::plugin]` declaration before a
+/// build (milestones 864 and 882): the stubs of a plugin whose sources are the developer's are
+/// written again where the declaration changed, and said; a downloaded plugin's stale stubs,
+/// and a web script missing a declared name, are warned about once per run.
+fn follow_declarations(plugins: &[Plugin]) {
     static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    for warning in declare::warnings(plugins) {
+    let followed = declare::follow(plugins);
+    for line in followed.written {
+        crate::report::say(&line);
+    }
+    for warning in followed.warnings {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if !said.contains(&warning) {
             crate::report::warn(&format!("warning: {warning}"));
@@ -533,13 +543,10 @@ pub(crate) fn walk(
         };
         let manifest = PathBuf::from(text("manifest_path"));
         let root = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-        plugins.push(parse(
-            &text("name"),
-            &text("version"),
-            &root,
-            id == app,
-            table,
-        )?);
+        let mut plugin = parse(&text("name"), &text("version"), &root, id == app, table)?;
+        // cargo gives no `source` for a package on this machine's disk.
+        plugin.local = matches!(package.get("source"), None | Some(Value::Null));
+        plugins.push(plugin);
     }
     plugins.sort_by(|a, b| (a.is_app, &a.name).cmp(&(b.is_app, &b.name)));
     Ok(plugins)

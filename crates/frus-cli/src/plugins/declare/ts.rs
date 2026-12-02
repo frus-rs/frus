@@ -92,8 +92,39 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
         match def {
             TypeDef::Struct(s) => {
                 jsdoc(&mut out, &s.docs, "  ");
-                let _ = writeln!(out, "  interface {} {{", s.name);
-                for f in &s.fields {
+                // A flattened struct's keys are this one's (milestone 881); a flattened map
+                // holds any other key.
+                let parents: Vec<String> = s
+                    .fields
+                    .iter()
+                    .filter(|f| f.flatten)
+                    .filter_map(|f| match &f.shape {
+                        Shape::Named(name) => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if parents.is_empty() {
+                    let _ = writeln!(out, "  interface {} {{", s.name);
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  interface {} extends {} {{",
+                        s.name,
+                        parents.join(", ")
+                    );
+                }
+                for f in s.fields.iter().filter(|f| f.flatten) {
+                    if let Shape::Map(inner) = &f.shape {
+                        jsdoc(&mut out, &f.docs, "    ");
+                        let _ = writeln!(
+                            out,
+                            "    /** Any other key: `{}`, each a `{}`. */\n    [key: string]: unknown;",
+                            f.ident,
+                            ty(inner)
+                        );
+                    }
+                }
+                for f in s.fields.iter().filter(|f| !f.flatten) {
                     jsdoc(&mut out, &f.docs, "    ");
                     let _ = writeln!(
                         out,
@@ -104,6 +135,20 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
                     );
                 }
                 let _ = writeln!(out, "  }}\n");
+            }
+            TypeDef::Enum(e) if !e.is_plain() => {
+                jsdoc(&mut out, &e.docs, "  ");
+                let _ = writeln!(out, "  type {} =", e.name);
+                if e.variants.is_empty() {
+                    let _ = writeln!(out, "    never;\n");
+                    continue;
+                }
+                for (i, v) in e.variants.iter().enumerate() {
+                    jsdoc(&mut out, &v.docs, "    ");
+                    let end = if i + 1 == e.variants.len() { ";" } else { "" };
+                    let _ = writeln!(out, "    | {}{end}", variant_type(&e.tagging, v));
+                }
+                out.push('\n');
             }
             TypeDef::Enum(e) => {
                 jsdoc(&mut out, &e.docs, "  ");
@@ -187,4 +232,65 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
     );
     let _ = writeln!(out, "declare var {handler}: {name}.Handler;");
     out
+}
+
+/// The object type of `fields` as the wire has them (`{ a: number; b?: string }`), `first`
+/// entries before them (a tag), a flattened struct's keys and a flattened map's joined to it.
+fn object_type(first: &[String], fields: &[super::types::Field]) -> String {
+    let mut entries: Vec<String> = first.to_vec();
+    let mut joined = Vec::new();
+    for f in fields {
+        match (&f.shape, f.flatten) {
+            (Shape::Named(name), true) => joined.push(name.clone()),
+            (_, true) => joined.push("{ [key: string]: unknown }".to_string()),
+            (shape, false) => entries.push(format!(
+                "{}{}: {}",
+                key(&f.wire),
+                if f.may_be_absent { "?" } else { "" },
+                ty(shape)
+            )),
+        }
+    }
+    let object = if entries.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{ {} }}", entries.join("; "))
+    };
+    if joined.is_empty() {
+        object
+    } else {
+        format!("({object} & {})", joined.join(" & "))
+    }
+}
+
+/// One variant of an enum whose variants carry data (milestone 881), as the wire has it.
+fn variant_type(tagging: &super::types::Tagging, v: &super::types::Variant) -> String {
+    use super::types::{Tagging, VariantData};
+    let wire = quoted(&v.wire);
+    let data = || match &v.data {
+        VariantData::Unit => "null".to_string(),
+        VariantData::Newtype(shape) => ty(shape),
+        VariantData::Tuple(shapes) => {
+            format!("[{}]", shapes.iter().map(ty).collect::<Vec<_>>().join(", "))
+        }
+        VariantData::Struct(fields) => object_type(&[], fields),
+    };
+    match tagging {
+        Tagging::External if v.data == VariantData::Unit => wire,
+        Tagging::External => format!("{{ {}: {} }}", key(&v.wire), data()),
+        Tagging::Adjacent { tag, .. } if v.data == VariantData::Unit => {
+            format!("{{ {}: {wire} }}", key(tag))
+        }
+        Tagging::Adjacent { tag, content } => {
+            format!("{{ {}: {wire}; {}: {} }}", key(tag), key(content), data())
+        }
+        Tagging::Internal { tag } => {
+            let first = [format!("{}: {wire}", key(tag))];
+            match &v.data {
+                VariantData::Struct(fields) => object_type(&first, fields),
+                VariantData::Newtype(shape) => format!("({{ {} }} & {})", first[0], ty(shape)),
+                _ => format!("{{ {} }}", first[0]),
+            }
+        }
+    }
 }

@@ -258,6 +258,49 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
                 }
                 let _ = writeln!(out, "    }}\n");
             }
+            // Milestone 881: a case per variant, its values associated (labelled for a
+            // struct variant's fields).
+            TypeDef::Enum(e) if !e.is_plain() => {
+                use super::types::VariantData;
+                docs(&mut out, &e.docs, "    ");
+                let recursive = e.variants.iter().any(|v| v.data != VariantData::Unit);
+                let _ = writeln!(
+                    out,
+                    "    {}enum {} {{",
+                    if recursive { "indirect " } else { "" },
+                    e.name
+                );
+                for v in &e.variants {
+                    docs(&mut out, &v.docs, "        ");
+                    let values = match &v.data {
+                        VariantData::Unit => String::new(),
+                        VariantData::Newtype(shape) => format!("({})", ty(shape, "")),
+                        VariantData::Tuple(shapes) => format!(
+                            "({})",
+                            shapes
+                                .iter()
+                                .map(|s| ty(s, ""))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        VariantData::Struct(fields) if fields.is_empty() => String::new(),
+                        VariantData::Struct(fields) => format!(
+                            "({})",
+                            fields
+                                .iter()
+                                .map(|f| format!("{}: {}", ident(&f.ident), ty(&f.shape, "")))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "        case {}{values}",
+                        ident(&lower_camel_variant(&v.ident))
+                    );
+                }
+                let _ = writeln!(out, "    }}\n");
+            }
             TypeDef::Enum(e) => {
                 docs(&mut out, &e.docs, "    ");
                 let _ = writeln!(out, "    enum {}: String {{", e.name);
@@ -469,56 +512,32 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
         }
         Shape::Named(name) => match model.type_def(name) {
             Some(TypeDef::Struct(s)) => {
-                let entries: Vec<String> = s
+                let values: Vec<String> = s
                     .fields
                     .iter()
-                    .map(|f| {
-                        format!(
-                            "            {}: {},",
-                            quoted(&f.wire),
-                            encode(&f.shape, &format!("value.{}", ident(&f.ident)))
-                        )
-                    })
+                    .map(|f| format!("value.{}", ident(&f.ident)))
                     .collect();
-                let body = if entries.is_empty() {
-                    "        let map: [String: Any] = [:]\n        return map".to_string()
-                } else {
-                    format!(
-                        "        let map: [String: Any] = [\n{}\n        ]\n        return map",
-                        entries.join("\n")
-                    )
-                };
+                let body = build_dict(&s.fields, &values, "map", &[], "        ");
                 let _ = writeln!(
                     out,
-                    "    static func frusEncode{m}(_ value: {name}) -> Any {{\n{body}\n    }}\n"
+                    "    static func frusEncode{m}(_ value: {name}) -> Any {{\n{body}        return map\n    }}\n"
                 );
-                let fields: Vec<String> = s
-                    .fields
-                    .iter()
-                    .map(|f| {
-                        let read = decode(
-                            &f.shape,
-                            &format!("map[{}]", quoted(&f.wire)),
-                            &format!("at + {}", quoted(&format!(".{}", f.wire))),
-                        );
-                        let value = match absent(model, &f.shape) {
-                            Some(default) if f.may_be_absent => {
-                                format!("map[{}] == nil ? {default} : {read}", quoted(&f.wire))
-                            }
-                            _ => read,
-                        };
-                        format!("            {}: {value}", ident(&f.ident).trim_matches('`'))
-                    })
-                    .collect();
+                let mut prelude = String::new();
+                let fields: Vec<String> =
+                    decode_args(model, &s.fields, "map", "at", &[], "        ", &mut prelude)
+                        .into_iter()
+                        .map(|arg| format!("            {arg}"))
+                        .collect();
                 let _ = writeln!(
                     out,
-                    "    static func frusDecode{m}(_ value: Any?, _ at: String) throws -> {name} {{\n        let map = try FrusPluginValues.map(value, at)\n{}        return try {name}({}{}{})\n    }}\n",
+                    "    static func frusDecode{m}(_ value: Any?, _ at: String) throws -> {name} {{\n        let map = try FrusPluginValues.map(value, at)\n{}{prelude}        return try {name}({}{}{})\n    }}\n",
                     if fields.is_empty() { "        _ = map\n" } else { "" },
                     if fields.is_empty() { "" } else { "\n" },
                     fields.join(",\n"),
                     if fields.is_empty() { "" } else { "\n        " },
                 );
             }
+            Some(TypeDef::Enum(e)) if !e.is_plain() => data_converters(out, model, e),
             Some(TypeDef::Enum(_)) => {
                 let _ = writeln!(
                     out,
@@ -533,4 +552,326 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
         },
         _ => {}
     }
+}
+
+/// The lines declaring the dictionary `dict` that `fields` are written into, `values` being the
+/// Swift expression of each field: a literal (`extra` entries first, a tag), then the entries of
+/// the flattened fields merged in, which make it a `var`.
+fn build_dict(
+    fields: &[super::types::Field],
+    values: &[String],
+    dict: &str,
+    extra: &[(String, String)],
+    indent: &str,
+) -> String {
+    let mut out = String::new();
+    let mut entries: Vec<String> = extra
+        .iter()
+        .map(|(key, value)| format!("{indent}    {}: {value},", quoted(key)))
+        .collect();
+    let mut merged = Vec::new();
+    for (f, value) in fields.iter().zip(values) {
+        if f.flatten {
+            merged.push((f, value));
+        } else {
+            entries.push(format!(
+                "{indent}    {}: {},",
+                quoted(&f.wire),
+                encode(&f.shape, value)
+            ));
+        }
+    }
+    let binding = if merged.is_empty() { "let" } else { "var" };
+    if entries.is_empty() {
+        let _ = writeln!(out, "{indent}{binding} {dict}: [String: Any] = [:]");
+    } else {
+        let _ = writeln!(
+            out,
+            "{indent}{binding} {dict}: [String: Any] = [\n{}\n{indent}]",
+            entries.join("\n")
+        );
+    }
+    for (f, value) in merged {
+        match &f.shape {
+            Shape::Map(inner) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}for (key, item) in {value} {{\n{indent}    {dict}[key] = {}\n{indent}}}",
+                    encode(inner, "item")
+                );
+            }
+            shape => {
+                let _ = writeln!(
+                    out,
+                    "{indent}for (key, item) in ({} as? [String: Any]) ?? [:] {{\n{indent}    {dict}[key] = item\n{indent}}}",
+                    encode(shape, value)
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The arguments (`label: value`) that build `fields` from the dictionary `map`, `at` a Swift
+/// expression naming where, `taken` the other keys (a tag) a flattened map leaves. A flattened
+/// map is gathered first, into `prelude`.
+fn decode_args(
+    model: &Model,
+    fields: &[super::types::Field],
+    map: &str,
+    at: &str,
+    taken: &[String],
+    indent: &str,
+    prelude: &mut String,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    for f in fields {
+        let label = ident(&f.ident).trim_matches('`').to_string();
+        let value = match (&f.shape, f.flatten) {
+            (Shape::Map(inner), true) => {
+                let mut known: Vec<String> = taken.to_vec();
+                known.extend(super::java::wires(model, fields));
+                let known: Vec<String> = known.iter().map(|w| quoted(w)).collect();
+                let rest = format!("frusRest{}", upper_camel(&f.ident));
+                let _ = writeln!(
+                    prelude,
+                    "{indent}let {rest}Known: [String] = [{}]\n{indent}var {rest}: {} = [:]\n{indent}for (key, item) in {map} where !{rest}Known.contains(key) {{\n{indent}    {rest}[key] = try {}\n{indent}}}",
+                    known.join(", "),
+                    ty(&f.shape, ""),
+                    decode(inner, "item", &format!("\"\\({at}).\\(key)\""))
+                );
+                rest
+            }
+            // A struct's decoder ignores the entries that are not its own.
+            (shape, true) => decode(shape, map, at),
+            (shape, false) => {
+                let read = decode(
+                    shape,
+                    &format!("{map}[{}]", quoted(&f.wire)),
+                    &format!("{at} + {}", quoted(&format!(".{}", f.wire))),
+                );
+                match absent(model, shape) {
+                    Some(default) if f.may_be_absent => {
+                        format!("{map}[{}] == nil ? {default} : {read}", quoted(&f.wire))
+                    }
+                    _ => read,
+                }
+            }
+        };
+        args.push(format!("{label}: {value}"));
+    }
+    args
+}
+
+/// `frusEncodeX` and `frusDecodeX` of an enum whose variants carry data (milestone 881), on
+/// the wire as `serde` tags it (see `types::Tagging`).
+fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
+    use super::types::{Tagging, VariantData};
+    let name = &e.name;
+    let case = |v: &super::types::Variant| ident(&lower_camel_variant(&v.ident));
+    let count = |v: &super::types::Variant| match &v.data {
+        VariantData::Unit => 0,
+        VariantData::Newtype(_) => 1,
+        VariantData::Tuple(shapes) => shapes.len(),
+        VariantData::Struct(fields) => fields.len(),
+    };
+
+    // Encoding: a case per variant.
+    let _ = writeln!(
+        out,
+        "    static func frusEncode{name}(_ value: {name}) -> Any {{\n        switch value {{"
+    );
+    for v in &e.variants {
+        let n = count(v);
+        let bound: Vec<String> = (0..n).map(|i| format!("v{i}")).collect();
+        let pattern = if n == 0 {
+            format!(".{}", case(v))
+        } else {
+            format!(
+                ".{}({})",
+                case(v),
+                bound
+                    .iter()
+                    .map(|b| format!("let {b}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let _ = writeln!(out, "        case {pattern}:");
+        let wire = quoted(&v.wire);
+        // The variant's data as one value, for the forms that hold it under a key.
+        let data = |out: &mut String| -> String {
+            match &v.data {
+                VariantData::Unit => "NSNull()".to_string(),
+                VariantData::Newtype(shape) => encode(shape, "v0"),
+                VariantData::Tuple(shapes) => {
+                    let items: Vec<String> = shapes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| encode(s, &format!("v{i}")))
+                        .collect();
+                    format!("[{}] as [Any]", items.join(", "))
+                }
+                VariantData::Struct(fields) => {
+                    out.push_str(&build_dict(fields, &bound, "data", &[], "            "));
+                    "data".to_string()
+                }
+            }
+        };
+        match &e.tagging {
+            Tagging::External if v.data == VariantData::Unit => {
+                let _ = writeln!(out, "            return {wire}");
+            }
+            Tagging::External => {
+                let held = data(out);
+                let _ = writeln!(out, "            return [{wire}: {held}] as [String: Any]");
+            }
+            Tagging::Adjacent { tag, content } => {
+                if v.data == VariantData::Unit {
+                    let _ = writeln!(
+                        out,
+                        "            return [{}: {wire}] as [String: Any]",
+                        quoted(tag)
+                    );
+                } else {
+                    let held = data(out);
+                    let _ = writeln!(
+                        out,
+                        "            return [{}: {wire}, {}: {held}] as [String: Any]",
+                        quoted(tag),
+                        quoted(content)
+                    );
+                }
+            }
+            Tagging::Internal { tag } => match &v.data {
+                VariantData::Struct(fields) => {
+                    out.push_str(&build_dict(
+                        fields,
+                        &bound,
+                        "data",
+                        &[(tag.clone(), wire.clone())],
+                        "            ",
+                    ));
+                    let _ = writeln!(out, "            return data");
+                }
+                VariantData::Newtype(shape) => {
+                    let _ = writeln!(
+                        out,
+                        "            var data = ({} as? [String: Any]) ?? [:]\n            data[{}] = {wire}\n            return data",
+                        encode(shape, "v0"),
+                        quoted(tag)
+                    );
+                }
+                _ => {
+                    let _ = writeln!(
+                        out,
+                        "            return [{}: {wire}] as [String: Any]",
+                        quoted(tag)
+                    );
+                }
+            },
+        }
+    }
+    let _ = writeln!(out, "        }}\n    }}\n");
+
+    // Decoding: which variant, then its data.
+    let _ = writeln!(
+        out,
+        "    static func frusDecode{name}(_ value: Any?, _ at: String) throws -> {name} {{\n        let wire: String\n        let data: Any?"
+    );
+    let mut taken: Vec<String> = Vec::new();
+    match &e.tagging {
+        Tagging::External => {
+            let _ = writeln!(
+                out,
+                "        if let text = value as? String {{\n            wire = text\n            data = nil\n        }} else {{\n            let map = try FrusPluginValues.map(value, at)\n            guard map.count == 1, let entry = map.first else {{\n                throw FrusPluginMismatch(description: \"\\(at): a {name} is a variant's name, or a map of one entry\")\n            }}\n            wire = entry.key\n            data = entry.value\n        }}"
+            );
+        }
+        Tagging::Internal { tag } => {
+            taken.push(tag.clone());
+            let _ = writeln!(
+                out,
+                "        let map = try FrusPluginValues.map(value, at)\n        wire = try FrusPluginValues.string(map[{}], at + {})\n        data = map",
+                quoted(tag),
+                quoted(&format!(".{tag}"))
+            );
+        }
+        Tagging::Adjacent { tag, content } => {
+            let _ = writeln!(
+                out,
+                "        let map = try FrusPluginValues.map(value, at)\n        wire = try FrusPluginValues.string(map[{}], at + {})\n        data = map[{}]",
+                quoted(tag),
+                quoted(&format!(".{tag}")),
+                quoted(content)
+            );
+        }
+    }
+    let _ = writeln!(out, "        switch wire {{");
+    for v in &e.variants {
+        let here = format!("at + {}", quoted(&format!(".{}", v.wire)));
+        let built = format!("{name}.{}", case(v));
+        let _ = writeln!(out, "        case {}:", quoted(&v.wire));
+        match &v.data {
+            VariantData::Unit => {
+                let _ = writeln!(out, "            return {built}");
+            }
+            VariantData::Newtype(shape) => {
+                let at = match &e.tagging {
+                    Tagging::Internal { .. } => "at".to_string(),
+                    _ => here.clone(),
+                };
+                let _ = writeln!(
+                    out,
+                    "            return try {built}({})",
+                    decode(shape, "data", &at)
+                );
+            }
+            VariantData::Tuple(shapes) => {
+                let _ = writeln!(
+                    out,
+                    "            let list = try FrusPluginValues.list(data, {here})\n            guard list.count == {n} else {{\n                throw FrusPluginMismatch(description: \"\\({here}): {n} values, not \\(list.count)\")\n            }}",
+                    n = shapes.len()
+                );
+                let values: Vec<String> = shapes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| decode(s, &format!("list[{i}]"), &format!("{here} + \"[{i}]\"")))
+                    .collect();
+                let _ = writeln!(out, "            return try {built}({})", values.join(", "));
+            }
+            VariantData::Struct(fields) => {
+                let _ = writeln!(
+                    out,
+                    "            let fields = try FrusPluginValues.map(data, {here})"
+                );
+                let mut prelude = String::new();
+                let args = decode_args(
+                    model,
+                    fields,
+                    "fields",
+                    &format!("({here})"),
+                    &taken,
+                    "            ",
+                    &mut prelude,
+                );
+                out.push_str(&prelude);
+                if args.is_empty() {
+                    let _ = writeln!(out, "            _ = fields\n            return {built}");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "            return try {built}(\n{}\n            )",
+                        args.iter()
+                            .map(|a| format!("                {a}"))
+                            .collect::<Vec<_>>()
+                            .join(",\n")
+                    );
+                }
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "        default:\n            _ = data\n            throw FrusPluginMismatch(description: \"\\(at): no {name} \\\"\\(wire)\\\"\")\n        }}\n    }}\n"
+    );
 }

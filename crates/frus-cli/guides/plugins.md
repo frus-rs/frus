@@ -127,13 +127,23 @@ The types are `serde` types, and each has one shape on every side:
 | `HashMap<String, T>`, `BTreeMap<String, T>` | `Map<String, T>` | `[String: T]` | `Record<string, T>` |
 | a struct with named fields | a nested class | a nested struct | an interface |
 | an enum of plain variants | a nested enum | a `String` enum | a union of strings |
+| an enum whose variants carry data | an abstract class, a nested class per variant | an enum with associated values | a union of the variants' forms |
+| a field with `#[serde(flatten)]` | a field of the struct's type (or a map) | the same | `extends` the struct (or any key) |
 | `()` | `Void` | `Void` | `null` |
 
-`#[serde(rename)]` and `rename_all` are followed: a field's name on the wire is what the
-other sides read. What has no shape on the other side is an error naming it, at compile time
-(a tuple, `i128`, a reference, a `Result`, a generic type) or when the stubs are written (an
-enum whose variants carry data, a tuple struct, `#[serde(flatten)]` or `tag`). The plugin's
-own types must be declared in its `src/`. A field the Rust side may leave out
+`#[serde(rename)]`, `rename_all` and `rename_all_fields` are followed: a field's name on the
+wire is what the other sides read. An enum's variants may carry data (`Circle(f64)`,
+`Pair(i32, String)`, `Rect { w: u16, h: u16 }`), tagged as `serde` tags them: by default
+`{"Circle": 2.5}` (a plain variant is its name, `"Point"`); with `#[serde(tag = "kind")]`
+`{"kind": "Rect", "w": 3, "h": 4}`; with `tag` and `content` `{"t": "Circle", "c": 2.5}`. In
+Java each variant is a class nested in the enum's (`Shape.Circle`, its value in `value`, a
+tuple's in `value0`, `value1`...), in Swift a case with associated values (`.rect(w:h:)`).
+A `#[serde(flatten)]` field lends its struct's entries to the outer map, or (a map of text keys)
+takes the entries no other field does. What has no shape on the other side is an error naming
+it, at compile time (a tuple, `i128`, a reference, a `Result`, a generic type) or when the
+stubs are written (a tuple struct, `untagged`, which no other side could tell apart, a tuple
+variant under `tag` alone, a flattened enum). The plugin's own types must be declared in its
+`src/`. A field the Rust side may leave out
 (`#[serde(default)]`, `skip_serializing_if`, `skip_serializing`) reads as its type's default on
 the other sides (null, zero, empty), and is optional in TypeScript.
 
@@ -163,13 +173,20 @@ and `BatteryWeb`; the template names them after the crate, `BatteryPluginApi` an
 
 The handler (the class or object the table's `handler` names) extends or conforms to it, so a
 method the declaration has and the side lacks **does not compile**, and neither does one the
-declaration lost. Run it again after each change to the declaration; the files say so at the
-top, and are committed and published with the plugin.
+declaration lost. The files say at the top that they are generated, and are committed and
+published with the plugin.
 
-`frus plugins stubs --check` writes nothing and fails when a file is not what the declaration
-gives (for a CI job). `frus build` and `frus run` warn about it, for every plugin of the
-application, and also when a plugin's web script does not mention a declared method or event:
-a script is not compiled.
+You rarely run it by hand: `frus build` and `frus run` write the stubs again themselves when
+the declaration changed, for every plugin whose sources are yours (the application, a member of
+its workspace, a `path` dependency), and say which files they wrote. During `frus run` with hot
+reload a declaration saved is followed at once: the stubs are written again within a second,
+and when the side the application runs on (Java on Android, Swift on a Mac) is among them,
+`R` starts the application with the new one, since a patch carries Rust only.
+
+A plugin downloaded from a registry or git cannot be written to: `frus build` and `frus run`
+warn when its stubs are not what its declaration gives, and also when a plugin's web script
+does not mention a declared method or event (a script is not compiled). `frus plugins stubs
+--check` writes nothing and fails when a file is not what the declaration gives (for a CI job).
 
 ## The tables in `Cargo.toml`
 

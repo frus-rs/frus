@@ -61,8 +61,8 @@ pub enum BatteryState {
 /// The error code of a device that has no battery.
 pub const NO_BATTERY: &str = "no_battery";
 
-/// The device's battery: what every side of the plugin answers. After a change here, run
-/// `frus plugins stubs` to write the Java, Swift and TypeScript sides' base again.
+/// The device's battery: what every side of the plugin answers. After a change here, `frus run`
+/// and `frus build` write the Java, Swift and TypeScript sides' base again.
 #[frus::plugin(windows = windows::handler, linux = linux::handler)]
 pub trait {{ClassName}}Api {
     /// The battery, now.
