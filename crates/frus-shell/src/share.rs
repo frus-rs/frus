@@ -311,7 +311,10 @@ mod platform {
                                 .join()?;
                         items.push(Some(file.cast::<IStorageItem>()?));
                     }
-                    let items: IIterable<IStorageItem> = items.into();
+                    // A storage item is not known to be safe on every thread, and the list
+                    // is read from the share window's: each is kept through an agile
+                    // reference, which Windows marshals to the thread that reads it.
+                    let items = IIterable::<IStorageItem>::from_marshaled(items)?;
                     data.SetStorageItems(&items, true)?;
                 }
                 Ok(())

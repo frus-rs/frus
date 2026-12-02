@@ -260,11 +260,12 @@ pub(crate) mod native {
                     push(TrayEvent::Click);
                 }
             }));
-            MenuEvent::set_event_handler(Some(|event: MenuEvent| {
+            // The menu library takes its handler shared (an `Arc`), the tray's by value.
+            MenuEvent::set_event_handler(Some(Arc::new(|event: MenuEvent| {
                 if let Ok(at) = event.id.0.parse::<usize>() {
                     push(TrayEvent::Item(at));
                 }
-            }));
+            })));
         });
     }
 
