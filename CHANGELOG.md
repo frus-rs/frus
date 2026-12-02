@@ -8,16 +8,15 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 871 so far, each documenting the objective, the alternatives
+> record — one per step, 869 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
-- **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
-  closed the socket at once; on Windows a socket closed that way can be reset before the
-  client has read the answer, so a page or an API answer could arrive empty (CI's Windows job
-  failed `the_server_wants_the_token` on `ConnectionReset`). It now ends its side with a FIN
-  and reads until the client closes too, for at most a second.
+- **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
+  (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
+  start at `1.0.0`, and the application's README gives its release commands and file names
+  for that version (`git tag v1.0.0`).
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
@@ -34,6 +33,11 @@ any release may break.
   naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
   name. The plugin template is rewritten onto it, and the new guide
   [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
+- **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
+  closed the socket at once; on Windows a socket closed that way can be reset before the
+  client has read the answer, so a page or an API answer could arrive empty (CI's Windows job
+  failed `the_server_wants_the_token` on `ConnectionReset`). It now ends its side with a FIN
+  and reads until the client closes too, for at most a second.
 - **Plugins: named, typed calls between Rust and a plugin's native side, on every platform**
   (J863, #216). `frus::plugin::Plugin::new("battery-plugin").invoke("battery", &args).await`
   answers a `serde` type or a `PluginError` with a code, a message and details;
