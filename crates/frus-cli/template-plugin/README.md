@@ -44,9 +44,9 @@ table names:
 | the web | `web/{{crate_name}}.js`, the object `{{ClassName}}Web` | `web/{{ClassName}}Api.d.ts` |
 | Windows, Linux | `src/windows.rs`, `src/linux.rs`, Rust | implements the trait `{{ClassName}}Api` |
 
-A new method is a new function in the trait, then `frus plugins stubs`: the Java and Swift
-compilers then say which side lacks it, and `frus build` warns when a stub is out of date or
-the web script does not name it. A failure is an error with a code (`answer.error("no_battery",
+A new method is a new function in the trait: `frus run` and `frus build` write the stubs again
+(`frus plugins stubs` does it by hand), then the Java and Swift compilers say which side lacks
+it, and `frus build` warns when the web script does not name it. A failure is an error with a code (`answer.error("no_battery",
 …)`, `throw {code, message}`), which Rust receives as `PluginError`. A method that needs a
 permission declares it in the table (`[package.metadata.frus.plugin.android] permissions =
 [...]`).

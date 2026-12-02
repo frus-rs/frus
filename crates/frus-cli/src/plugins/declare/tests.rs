@@ -274,12 +274,41 @@ fn every_side_gets_its_stub_where_its_table_says() {
     )
     .unwrap();
     assert_eq!(missing_in_scripts(&plugin, &model), ["the method `many`"]);
-    let warnings = warnings(&[plugin.clone()]);
+    // A downloaded plugin cannot be written to: its stale stub is warned about.
+    let followed = follow(&[plugin.clone()]);
+    let warnings = followed.warnings;
+    assert!(followed.written.is_empty());
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].contains("apple/MeterApi.swift is not what the declaration `MeterApi` gives")
     );
     assert!(warnings[1].contains("does not mention the method `many`"));
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join(&stubs[1].path)).unwrap(),
+        "// edited"
+    );
+    // One whose sources are the developer's (milestone 882): written again, and said.
+    plugin.local = true;
+    let followed = follow(&[plugin.clone()]);
+    assert_eq!(
+        followed.written,
+        ["meter 0.1.0: wrote apple/MeterApi.swift (iOS and macOS) from its declaration `MeterApi`."]
+    );
+    assert_eq!(followed.warnings.len(), 1, "{:?}", followed.warnings);
+    assert!(stale(&plugin, &stubs).is_empty());
+    // Nothing left to write: nothing said.
+    assert!(follow(&[plugin.clone()]).written.is_empty());
+    // A stub that cannot be written is a warning naming it.
+    std::fs::remove_file(dir.0.join(&stubs[1].path)).unwrap();
+    std::fs::create_dir_all(dir.0.join(&stubs[1].path)).unwrap();
+    let followed = follow(&[plugin.clone()]);
+    assert!(
+        followed.warnings[0].contains("could not write the stubs of its declaration `MeterApi`"),
+        "{:?}",
+        followed.warnings
+    );
+    std::fs::remove_dir_all(dir.0.join(&stubs[1].path)).unwrap();
+    plugin.local = false;
 
     // A side without the folder its stub goes in is told where.
     plugin.android.java.clear();

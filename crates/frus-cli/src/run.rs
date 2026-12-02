@@ -761,6 +761,8 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
     let mut plugins = crate::plugins::this_desktop(project)?;
     let mut native =
         crate::plugins::hot::NativeWatch::new(crate::plugins::hot::desktop_native(&plugins)?);
+    // The plugins' declarations, whose stubs follow them (milestone 882).
+    let mut declarations = crate::plugins::hot::DeclarationWatch::new(&plugins);
     let mut native_checked = Instant::now();
     let mut files = crate::plugins::hot::ProgramFiles::new(
         crate::plugins::hot::desktop_files(&plugins)?,
@@ -878,9 +880,13 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
                 files.names().join(", ")
             ));
         }
-        say_native_changes(&mut native, &mut native_checked, || {
-            crate::plugins::hot::desktop_native(&plugins)
-        });
+        say_native_changes(
+            &mut native,
+            &mut declarations,
+            DESKTOP_NATIVE_SIDE,
+            &mut native_checked,
+            || crate::plugins::hot::desktop_native(&plugins),
+        );
         say_located(&mut checks);
         if let Some(at) = launched_at.filter(|_| !retouched) {
             if at.elapsed().unwrap_or_default() > Duration::from_secs(8) {
@@ -924,6 +930,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
                 native = crate::plugins::hot::NativeWatch::new(
                     crate::plugins::hot::desktop_native(&plugins)?,
                 );
+                declarations = crate::plugins::hot::DeclarationWatch::new(&plugins);
                 files = crate::plugins::hot::ProgramFiles::new(
                     crate::plugins::hot::desktop_files(&plugins)?,
                     program_dir.clone(),
@@ -1250,12 +1257,25 @@ fn android_plugins(project: &Project) -> Result<Vec<crate::plugins::Plugin>, Str
     crate::plugins::load_all(project, &targets)
 }
 
+/// The side of a plugin whose native code a desktop hot-reload run builds in (its stub's
+/// `side`): the Swift on a Mac; on Windows and Linux the plugins' sides are Rust, which a patch
+/// carries.
+const DESKTOP_NATIVE_SIDE: &str = if cfg!(target_os = "macos") {
+    "iOS and macOS"
+} else {
+    "none"
+};
+
 /// Says, once per plugin, that its native code changed while the application runs with hot
 /// reload: no patch carries it (milestone 867).
 /// The plugins' folders are listed again (`listing`) each time, once a second: a source added
-/// since the run began counts.
+/// since the run began counts. A plugin's declaration that changed has its stubs written again
+/// first (milestone 882), and said: when the stub of the side running (`running`) was written,
+/// as a change `R` takes in, which the stub's own change is not said again as.
 fn say_native_changes(
     watch: &mut crate::plugins::hot::NativeWatch,
+    declarations: &mut crate::plugins::hot::DeclarationWatch,
+    running: &str,
     checked: &mut Instant,
     listing: impl FnOnce() -> Result<Vec<(String, Vec<std::path::PathBuf>)>, String>,
 ) {
@@ -1263,6 +1283,15 @@ fn say_native_changes(
         return;
     }
     *checked = Instant::now();
+    for rewritten in declarations.check() {
+        let message = rewritten.message(running);
+        if rewritten.stubs.iter().any(|(_, side)| *side == running) {
+            report::warn(&message);
+            watch.said(&rewritten.plugin);
+        } else {
+            report::say(&message);
+        }
+    }
     // A folder that cannot be read now is read again in a second.
     let Ok(now) = listing() else {
         return;
@@ -1417,6 +1446,7 @@ fn run_android_hot(
         crate::hot::engine_android_root(&target, &project.lib, options.mode == Mode::Release);
     let mut native =
         crate::plugins::hot::NativeWatch::new(crate::plugins::hot::android_native(&plugins)?);
+    let mut declarations = crate::plugins::hot::DeclarationWatch::new(&plugins);
     let mut native_checked = Instant::now();
     let start = |plugins: &[crate::plugins::Plugin]| -> Result<Child, String> {
         crate::hot::clear_dependency_archives(&target);
@@ -1530,9 +1560,13 @@ fn run_android_hot(
             }
         }
         say_located(&mut checks);
-        say_native_changes(&mut native, &mut native_checked, || {
-            crate::plugins::hot::android_native(&plugins)
-        });
+        say_native_changes(
+            &mut native,
+            &mut declarations,
+            "Android",
+            &mut native_checked,
+            || crate::plugins::hot::android_native(&plugins),
+        );
         if let Some(at) = launched_at.filter(|_| !retouched) {
             if at.elapsed().unwrap_or_default() > Duration::from_secs(8) {
                 retouched = true;
@@ -1617,6 +1651,7 @@ fn run_android_hot(
                 });
                 match started {
                     Ok((now, watch, started)) => {
+                        declarations = crate::plugins::hot::DeclarationWatch::new(&now);
                         plugins = now;
                         native = watch;
                         dx = started;

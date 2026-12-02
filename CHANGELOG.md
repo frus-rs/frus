@@ -33,6 +33,14 @@ any release may break.
   naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
   name. The plugin template is rewritten onto it, and the new guide
   [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
+- **A plugin's stubs follow its declaration by themselves** (J882, #216). After a change to a
+  `#[frus::plugin]` declaration, `frus plugins stubs` had to be run by hand; `frus build` and
+  `frus run` only warned. They now write the stubs again themselves, for every plugin whose
+  sources are the developer's (the application, a workspace member, a `path` dependency), and
+  say which files they wrote. During `frus run` with hot reload a declaration saved is followed
+  within a second, and when the stub of the side the application runs on was written (Java on
+  Android, Swift on a Mac), the line says that `R` takes it in. A plugin downloaded from a
+  registry or git is only warned about, as before. The stubs' header says so.
 - **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
   closed the socket at once; on Windows a socket closed that way can be reset before the
   client has read the answer, so a page or an API answer could arrive empty (CI's Windows job

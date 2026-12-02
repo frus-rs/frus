@@ -359,7 +359,7 @@ pub(crate) fn header(model: &Model) -> Vec<String> {
             model.name(),
             model.file
         ),
-        "Do not edit it: change the declaration and run `frus plugins stubs` again.".into(),
+        "Do not edit it: change the declaration; `frus build`, `frus run` or `frus plugins stubs` writes it again.".into(),
     ]
 }
 
@@ -536,26 +536,77 @@ pub(crate) fn missing_in_scripts(plugin: &Plugin, model: &Model) -> Vec<String> 
     missing
 }
 
-/// What a build says about the plugins whose declaration their sides do not follow: stubs
-/// that are not what the declaration gives, a script without a declared name. Warnings: the
-/// compilers judge the Java and the Swift; a published plugin cannot be written to.
-pub(crate) fn warnings(plugins: &[Plugin]) -> Vec<String> {
-    let mut out = Vec::new();
+/// Writes the stubs of `stubs` that are missing or not what the declaration gives, and returns
+/// them.
+pub(crate) fn write_stale<'a>(plugin: &Plugin, stubs: &'a [Stub]) -> Result<Vec<&'a Stub>, String> {
+    let stale = stale(plugin, stubs);
+    for stub in &stale {
+        let path = plugin.root.join(&stub.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", stub.path))?;
+        }
+        std::fs::write(&path, &stub.text).map_err(|e| format!("{}: {e}", stub.path))?;
+    }
+    Ok(stale)
+}
+
+/// `path (side), path (side)`: the stubs written, for a message.
+pub(crate) fn listed(stubs: &[&Stub]) -> String {
+    stubs
+        .iter()
+        .map(|s| format!("{} ({})", s.path, s.side))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a build did, and has to say, about the plugins' declarations (milestone 882).
+#[derive(Default)]
+pub(crate) struct Followed {
+    /// The stubs written again, a line per plugin.
+    pub written: Vec<String>,
+    /// What does not follow its declaration and was not written: a downloaded plugin's stale
+    /// stubs, a web script without a declared name, a declaration that cannot be read.
+    pub warnings: Vec<String>,
+}
+
+/// Brings the plugins' native sides to their declarations before a build. The stubs of a
+/// plugin whose sources are the developer's (`Plugin::local`) are written again where they are
+/// not what the declaration gives (milestone 882): a changed declaration needs no `frus plugins
+/// stubs`. A downloaded plugin cannot be written to: its stale stubs are warned about
+/// (milestone 864), as is a web script without a declared name. The compilers judge the Java
+/// and the Swift that extend the stubs.
+pub(crate) fn follow(plugins: &[Plugin]) -> Followed {
+    let mut out = Followed::default();
     for plugin in plugins {
         let model = match read(&plugin.root) {
             Ok(Some(model)) => model,
             Ok(None) => continue,
             Err(error) => {
-                out.push(format!("{}: {error}", super::who(plugin)));
+                out.warnings
+                    .push(format!("{}: {error}", super::who(plugin)));
                 continue;
             }
         };
         match stubs(plugin, &model) {
+            Ok(stubs) if plugin.local => match write_stale(plugin, &stubs) {
+                Ok(written) if !written.is_empty() => out.written.push(format!(
+                    "{}: wrote {} from its declaration `{}`.",
+                    super::who(plugin),
+                    listed(&written),
+                    model.name()
+                )),
+                Ok(_) => {}
+                Err(error) => out.warnings.push(format!(
+                    "{}: could not write the stubs of its declaration `{}`: {error}",
+                    super::who(plugin),
+                    model.name()
+                )),
+            },
             Ok(stubs) => {
                 let stale = stale(plugin, &stubs);
                 if !stale.is_empty() {
                     let paths: Vec<&str> = stale.iter().map(|s| s.path.as_str()).collect();
-                    out.push(format!(
+                    out.warnings.push(format!(
                         "{}: {} {} not what the declaration `{}` gives: run `frus plugins \
                          stubs` in {}",
                         super::who(plugin),
@@ -566,12 +617,12 @@ pub(crate) fn warnings(plugins: &[Plugin]) -> Vec<String> {
                     ));
                 }
             }
-            Err(error) => out.push(error),
+            Err(error) => out.warnings.push(error),
         }
         if plugin.web.handler.is_some() {
             let missing = missing_in_scripts(plugin, &model);
             if !missing.is_empty() {
-                out.push(format!(
+                out.warnings.push(format!(
                     "{}: its web script does not mention {}, which the declaration `{}` has",
                     super::who(plugin),
                     missing.join(", "),

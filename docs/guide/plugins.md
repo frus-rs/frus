@@ -163,13 +163,20 @@ and `BatteryWeb`; the template names them after the crate, `BatteryPluginApi` an
 
 The handler (the class or object the table's `handler` names) extends or conforms to it, so a
 method the declaration has and the side lacks **does not compile**, and neither does one the
-declaration lost. Run it again after each change to the declaration; the files say so at the
-top, and are committed and published with the plugin.
+declaration lost. The files say at the top that they are generated, and are committed and
+published with the plugin.
 
-`frus plugins stubs --check` writes nothing and fails when a file is not what the declaration
-gives (for a CI job). `frus build` and `frus run` warn about it, for every plugin of the
-application, and also when a plugin's web script does not mention a declared method or event:
-a script is not compiled.
+You rarely run it by hand: `frus build` and `frus run` write the stubs again themselves when
+the declaration changed, for every plugin whose sources are yours (the application, a member of
+its workspace, a `path` dependency), and say which files they wrote. During `frus run` with hot
+reload a declaration saved is followed at once: the stubs are written again within a second,
+and when the side the application runs on (Java on Android, Swift on a Mac) is among them,
+`R` starts the application with the new one, since a patch carries Rust only.
+
+A plugin downloaded from a registry or git cannot be written to: `frus build` and `frus run`
+warn when its stubs are not what its declaration gives, and also when a plugin's web script
+does not mention a declared method or event (a script is not compiled). `frus plugins stubs
+--check` writes nothing and fails when a file is not what the declaration gives (for a CI job).
 
 ## The tables in `Cargo.toml`
 
