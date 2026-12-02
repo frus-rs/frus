@@ -39,7 +39,11 @@ Two macros in `frus-macros`, re-exported from `frus` (and `frus-widgets`):
   through **unchanged — a silent plaintext leak**; and it rewrote literals in pattern position,
   which does not compile (`match s { "a" => … }`). The syntax-tree visitor fixes both for free: a
   pattern literal is a `Pat`, not an `Expr`, and a lifetime, a bound and a generic parameter are
-  not items. A probe for each shape is in the strings check, built as a stripped release binary.
+  not items. The visitor must, however, be told not to descend into an **attribute**: `syn` walks
+  `#[doc = "…"]` (what a `///` comment becomes) and any `#[key = "…"]` through `visit_expr_mut`, so
+  without a `visit_attribute_mut` override a documented item compiled to `#[doc = { … }]` — not a
+  literal — and failed (a second-round review catch). A probe for each shape, documented and
+  deprecated items among them, is in the strings check, built as a stripped release binary.
 
 The **per-build key** is fresh entropy per literal by default, so two builds never share their
 obfuscation and the same string in two places encrypts differently; it is split into four 16-bit

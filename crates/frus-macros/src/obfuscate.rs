@@ -257,6 +257,21 @@ impl VisitMut for Obfuscator {
     // A type holds only compile-time expressions (an array length, a const generic) and never a
     // runtime string, so there is nothing to obfuscate inside one.
     fn visit_type_mut(&mut self, _: &mut syn::Type) {}
+
+    // An attribute's value is not an expression. `///` is `#[doc = "…"]`, and `#[key = "…"]`
+    // (`#[deprecated = "…"]`, a `cfg_attr`'d `doc`, your own) is a `Meta::NameValue` whose value
+    // syn would otherwise hand to `visit_expr_mut` — rewriting it into `#[doc = { … }]`, which is
+    // not a literal and does not compile. Never descend into an attribute.
+    fn visit_attribute_mut(&mut self, _: &mut syn::Attribute) {}
+
+    // A const generic *argument* (`Foo::<{ "x" }>`, nightly `adt_const_params`) is a compile-time
+    // position; leave it. Other generic arguments (types, lifetimes) descend as usual, where
+    // `visit_type_mut` then skips them.
+    fn visit_generic_argument_mut(&mut self, argument: &mut syn::GenericArgument) {
+        if !matches!(argument, syn::GenericArgument::Const(_)) {
+            visit_mut::visit_generic_argument_mut(self, argument);
+        }
+    }
 }
 
 #[cfg(test)]

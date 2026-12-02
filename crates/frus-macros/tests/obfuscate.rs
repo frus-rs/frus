@@ -164,3 +164,28 @@ fn literals_in_patterns_compile_and_the_arms_obfuscate() {
     assert_eq!(classify("beta"), "https://matched-beta.example");
     assert_eq!(classify("zeta"), "https://matched-none.example");
 }
+
+// A `///` doc comment is `#[doc = "…"]`, and `#[deprecated = "…"]` is a `#[key = "…"]`
+// attribute: the attribute value is a literal, not an expression, so the attribute must be left
+// untouched or it is rewritten into `#[doc = { … }]`, which does not compile. The body literals
+// are still obfuscated.
+#[frus_macros::obfuscate_strings]
+mod documented {
+    /// A documented accessor — the doc comment expands to `#[doc = "..."]`.
+    pub fn described() -> &'static str {
+        "https://documented-fn.example"
+    }
+
+    #[deprecated = "use described"]
+    pub fn legacy() -> &'static str {
+        "https://deprecated-fn.example"
+    }
+}
+
+#[test]
+fn documented_and_attributed_items_compile_and_obfuscate() {
+    assert_eq!(documented::described(), "https://documented-fn.example");
+    #[allow(deprecated)]
+    let legacy = documented::legacy();
+    assert_eq!(legacy, "https://deprecated-fn.example");
+}

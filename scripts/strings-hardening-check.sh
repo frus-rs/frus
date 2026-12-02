@@ -104,6 +104,8 @@ make_attr_probe() {
   cat > "$WORK/$name/src/main.rs" <<EOF
 #[frus_macros::obfuscate_strings]
 mod endpoints {
+    /// A documented accessor — the \`///\` is \`#[doc = "..."]\`, which must not be rewritten.
+    #[deprecated = "an attribute value is a literal, not an expression"]
     pub fn base() -> &'static str {
         "$SENTINEL"
     }
