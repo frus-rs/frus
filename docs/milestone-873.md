@@ -262,3 +262,10 @@ would have been given (Dio's error step races the cancellation and hands it on).
   `.json::<T>()`, with and without interceptors: a `BadResponse` with the status; an error hook
   after a cancellation; handlers made outside a request; the queue tests made deterministic
   (each request's place in the queue is observed instead of waited for with sleeps).
+- On the phone (Huawei STK-L21, release APK, test server on the PC through `adb reverse`),
+  after the review fixes: an interceptor's header reaching the server, the `LogInterceptor`'s
+  lines in logcat (through `log_print`; the default printer is silent in a release build), the
+  token refresh (three requests refused together, one refresh, three retries), a request
+  cancelled mid-flight (the server saw the client close it 333 ms after it started), an
+  already-cancelled token, and a request cancelled while queued. The headless Edge check was
+  run again on the fixed code, with the same results.
