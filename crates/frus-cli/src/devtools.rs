@@ -547,7 +547,21 @@ fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> std
         body.len()
     )?;
     stream.write_all(body)?;
-    stream.flush()
+    stream.flush()?;
+    close_gracefully(stream);
+    Ok(())
+}
+
+/// Ends the answer with a FIN, then reads until the client closes too. A socket closed with
+/// bytes still to read, or while the client's last packets are in flight, is reset on
+/// Windows, and a reset can throw away the answer the client has not read yet.
+fn close_gracefully(stream: &mut TcpStream) {
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let mut sink = [0u8; 1024];
+    while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
 }
 
 /// An answer of the hub's own: `{"result":…}` or `{"error":"…"}`.

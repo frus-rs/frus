@@ -8,11 +8,16 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 866 so far, each documenting the objective, the alternatives
+> record — one per step, 871 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
+  closed the socket at once; on Windows a socket closed that way can be reset before the
+  client has read the answer, so a page or an API answer could arrive empty (CI's Windows job
+  failed `the_server_wants_the_token` on `ConnectionReset`). It now ends its side with a FIN
+  and reads until the client closes too, for at most a second.
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
