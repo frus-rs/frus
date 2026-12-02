@@ -127,13 +127,23 @@ The types are `serde` types, and each has one shape on every side:
 | `HashMap<String, T>`, `BTreeMap<String, T>` | `Map<String, T>` | `[String: T]` | `Record<string, T>` |
 | a struct with named fields | a nested class | a nested struct | an interface |
 | an enum of plain variants | a nested enum | a `String` enum | a union of strings |
+| an enum whose variants carry data | an abstract class, a nested class per variant | an enum with associated values | a union of the variants' forms |
+| a field with `#[serde(flatten)]` | a field of the struct's type (or a map) | the same | `extends` the struct (or any key) |
 | `()` | `Void` | `Void` | `null` |
 
-`#[serde(rename)]` and `rename_all` are followed: a field's name on the wire is what the
-other sides read. What has no shape on the other side is an error naming it, at compile time
-(a tuple, `i128`, a reference, a `Result`, a generic type) or when the stubs are written (an
-enum whose variants carry data, a tuple struct, `#[serde(flatten)]` or `tag`). The plugin's
-own types must be declared in its `src/`. A field the Rust side may leave out
+`#[serde(rename)]`, `rename_all` and `rename_all_fields` are followed: a field's name on the
+wire is what the other sides read. An enum's variants may carry data (`Circle(f64)`,
+`Pair(i32, String)`, `Rect { w: u16, h: u16 }`), tagged as `serde` tags them: by default
+`{"Circle": 2.5}` (a plain variant is its name, `"Point"`); with `#[serde(tag = "kind")]`
+`{"kind": "Rect", "w": 3, "h": 4}`; with `tag` and `content` `{"t": "Circle", "c": 2.5}`. In
+Java each variant is a class nested in the enum's (`Shape.Circle`, its value in `value`, a
+tuple's in `value0`, `value1`...), in Swift a case with associated values (`.rect(w:h:)`).
+A `#[serde(flatten)]` field lends its struct's entries to the outer map, or (a map of text keys)
+takes the entries no other field does. What has no shape on the other side is an error naming
+it, at compile time (a tuple, `i128`, a reference, a `Result`, a generic type) or when the
+stubs are written (a tuple struct, `untagged`, which no other side could tell apart, a tuple
+variant under `tag` alone, a flattened enum). The plugin's own types must be declared in its
+`src/`. A field the Rust side may leave out
 (`#[serde(default)]`, `skip_serializing_if`, `skip_serializing`) reads as its type's default on
 the other sides (null, zero, empty), and is optional in TypeScript.
 

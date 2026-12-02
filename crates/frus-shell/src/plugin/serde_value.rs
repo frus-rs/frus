@@ -658,6 +658,125 @@ mod tests {
         round_trip(Value::map([("raw", Value::Bytes(vec![1, 2]))]));
     }
 
+    /// Milestone 881: what `serde` writes for each tagging of an enum carrying data, and for
+    /// flattened fields — the forms the generated Java, Swift and TypeScript read and write
+    /// (`frus-cli`'s `the_java_stub_reads_and_writes_what_serde_writes` sends these same maps).
+    #[test]
+    fn tagged_enums_and_flattened_fields_have_the_forms_the_other_sides_read() {
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        struct Meta {
+            author: String,
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Event {
+            Start,
+            Moved { x: f64 },
+            Wrapped(Meta),
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", content = "c")]
+        enum Msg {
+            Ping,
+            Text(String),
+            Two(u8, u8),
+            Named { n: u8 },
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        struct Page {
+            title: String,
+            #[serde(flatten)]
+            meta: Meta,
+            #[serde(flatten)]
+            rest: BTreeMap<String, i64>,
+        }
+        let s = |text: &str| Value::from(text);
+        let forms: Vec<(Value, Value)> = vec![
+            (to_value(&Shape::Point).unwrap(), s("Point")),
+            (
+                to_value(&Shape::Circle(2.5)).unwrap(),
+                Value::map([("Circle", Value::Float(2.5))]),
+            ),
+            (
+                to_value(&Shape::Pair(-1, 7)).unwrap(),
+                Value::map([("Pair", Value::List(vec![Value::Int(-1), Value::Int(7)]))]),
+            ),
+            (
+                to_value(&Shape::Rect { w: 3, h: 4 }).unwrap(),
+                Value::map([(
+                    "Rect",
+                    Value::map([("w", Value::Int(3)), ("h", Value::Int(4))]),
+                )]),
+            ),
+            (
+                to_value(&Event::Start).unwrap(),
+                Value::map([("kind", s("start"))]),
+            ),
+            (
+                to_value(&Event::Moved { x: 1.5 }).unwrap(),
+                Value::map([("kind", s("moved")), ("x", Value::Float(1.5))]),
+            ),
+            (
+                to_value(&Event::Wrapped(Meta {
+                    author: "ann".into(),
+                }))
+                .unwrap(),
+                Value::map([("kind", s("wrapped")), ("author", s("ann"))]),
+            ),
+            (
+                to_value(&Msg::Ping).unwrap(),
+                Value::map([("t", s("Ping"))]),
+            ),
+            (
+                to_value(&Msg::Text("hi".into())).unwrap(),
+                Value::map([("t", s("Text")), ("c", s("hi"))]),
+            ),
+            (
+                to_value(&Msg::Two(1, 2)).unwrap(),
+                Value::map([
+                    ("t", s("Two")),
+                    ("c", Value::List(vec![Value::Int(1), Value::Int(2)])),
+                ]),
+            ),
+            (
+                to_value(&Msg::Named { n: 7 }).unwrap(),
+                Value::map([("t", s("Named")), ("c", Value::map([("n", Value::Int(7))]))]),
+            ),
+            (
+                to_value(&Page {
+                    title: "T".into(),
+                    meta: Meta {
+                        author: "ann".into(),
+                    },
+                    rest: BTreeMap::from([("views".to_string(), 3)]),
+                })
+                .unwrap(),
+                Value::map([
+                    ("title", s("T")),
+                    ("author", s("ann")),
+                    ("views", Value::Int(3)),
+                ]),
+            ),
+        ];
+        for (written, form) in forms {
+            assert_eq!(written, form);
+        }
+        // And read back from what a native side sends, through the wire.
+        round_trip(Event::Moved { x: 1.5 });
+        round_trip(Event::Wrapped(Meta {
+            author: "ann".into(),
+        }));
+        round_trip(Msg::Two(1, 2));
+        round_trip(Msg::Ping);
+        round_trip(Page {
+            title: "T".into(),
+            meta: Meta {
+                author: "ann".into(),
+            },
+            rest: BTreeMap::from([("views".to_string(), 3)]),
+        });
+    }
+
     #[test]
     fn a_struct_is_a_map_keyed_by_field_names() {
         let value = to_value(&Battery {

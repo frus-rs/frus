@@ -63,10 +63,10 @@ impl Model {
             add(&event.shape);
         }
         for def in &self.types {
-            match def {
-                TypeDef::Struct(s) => s.fields.iter().for_each(|f| add(&f.shape)),
-                TypeDef::Enum(e) => add(&Shape::Named(e.name.clone())),
+            if let TypeDef::Enum(e) = def {
+                add(&Shape::Named(e.name.clone()));
             }
+            def.inner_shapes().into_iter().for_each(&mut add);
         }
         all.sort();
         all
@@ -181,13 +181,12 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
                 ));
             }
         };
-        if let TypeDef::Struct(s) = &def {
-            for field in &s.fields {
-                model::collect_named(&field.shape, &mut names);
-            }
+        for shape in def.inner_shapes() {
+            model::collect_named(shape, &mut names);
         }
         types.push(def);
     }
+    resolved(&types).map_err(|e| format!("{}: {e}", source.path))?;
     if let Some(clash) = types.iter().find(|t| declaration.ident == t.name()) {
         return Err(format!(
             "the type `{}` has the declaration's name",
@@ -201,6 +200,68 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
     };
     distinct_names(&model).map_err(|e| format!("{}: {e}", source.path))?;
     Ok(Some(model))
+}
+
+/// What can be checked only once every type is known (milestone 881): a field marked
+/// `flatten`, and the value of a variant of an enum tagged with `tag` alone, are written as maps
+/// merged into another, so a type of the plugin's there must be a struct; and the map that
+/// takes the entries no field does must be the outer struct's own.
+fn resolved(types: &[TypeDef]) -> Result<(), String> {
+    let kind = |name: &str| types.iter().find(|t| t.name() == name);
+    let struct_named = |name: &str, what: &str| -> Result<&types::StructDef, String> {
+        match kind(name) {
+            Some(TypeDef::Struct(s)) => Ok(s),
+            _ => Err(format!(
+                "{what}: `{name}` is an enum, whose entries cannot be merged into a map; \
+                 flatten a struct"
+            )),
+        }
+    };
+    for def in types {
+        match def {
+            TypeDef::Struct(s) => {
+                for f in s.fields.iter().filter(|f| f.flatten) {
+                    if let Shape::Named(name) = &f.shape {
+                        let inner = struct_named(name, &format!("`{}::{}`", s.name, f.ident))?;
+                        if inner
+                            .fields
+                            .iter()
+                            .any(|g| g.flatten && matches!(g.shape, Shape::Map(_)))
+                        {
+                            return Err(format!(
+                                "`{}::{}`: `{name}` flattens a map, which takes the entries no \
+                                 field does: only the outer struct can have one",
+                                s.name, f.ident
+                            ));
+                        }
+                    }
+                }
+            }
+            TypeDef::Enum(e) => {
+                for v in &e.variants {
+                    let what = format!("`{}::{}`", e.name, v.ident);
+                    if let (
+                        types::Tagging::Internal { .. },
+                        types::VariantData::Newtype(Shape::Named(name)),
+                    ) = (&e.tagging, &v.data)
+                    {
+                        struct_named(name, &what)?;
+                    }
+                    if let types::VariantData::Struct(fields) = &v.data {
+                        for f in fields.iter().filter(|f| f.flatten) {
+                            if let Shape::Named(name) = &f.shape {
+                                struct_named(
+                                    name,
+                                    &format!("`{}::{}::{}`", e.name, v.ident, f.ident),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses two Rust names another language spells alike (`level_2` and `level2` are both
@@ -250,28 +311,47 @@ fn distinct_names(model: &Model) -> Result<(), String> {
         "the declaration's events on the wire",
         d.events.iter().map(|e| (e.name.clone(), e.name.as_str())),
     )?;
+    let fields_once = |owner: &str, fields: &[types::Field]| -> Result<(), String> {
+        let what = format!("the fields of `{owner}`");
+        once(
+            &what,
+            fields
+                .iter()
+                .map(|f| (java::ident(&f.ident), f.ident.as_str())),
+        )?;
+        once(
+            &what,
+            fields
+                .iter()
+                .map(|f| (swift::ident(&f.ident), f.ident.as_str())),
+        )?;
+        // A flattened field has no name of its own on the wire.
+        once(
+            &format!("{what} (on the wire)"),
+            fields
+                .iter()
+                .filter(|f| !f.flatten)
+                .map(|f| (f.wire.clone(), f.ident.as_str())),
+        )
+    };
     for def in &model.types {
         match def {
-            TypeDef::Struct(s) => {
-                let what = format!("the fields of `{}`", s.name);
-                once(
-                    &what,
-                    s.fields
-                        .iter()
-                        .map(|f| (java::ident(&f.ident), f.ident.as_str())),
-                )?;
-                once(
-                    &what,
-                    s.fields
-                        .iter()
-                        .map(|f| (swift::ident(&f.ident), f.ident.as_str())),
-                )?;
-                once(
-                    &format!("{what} (on the wire)"),
-                    s.fields.iter().map(|f| (f.wire.clone(), f.ident.as_str())),
-                )?;
-            }
+            TypeDef::Struct(s) => fields_once(&s.name, &s.fields)?,
             TypeDef::Enum(e) => {
+                for v in &e.variants {
+                    if let types::VariantData::Struct(fields) = &v.data {
+                        fields_once(&format!("{}::{}", e.name, v.ident), fields)?;
+                    }
+                    // Java nests a class per variant in a class named after the enum, and a
+                    // class cannot be named like the one it is in.
+                    if !e.is_plain() && v.ident == e.name {
+                        return Err(format!(
+                            "`{0}::{0}`: a variant named like its enum is a class nested in a \
+                             class of the same name in Java, which it refuses; rename one",
+                            e.name
+                        ));
+                    }
+                }
                 let what = format!("the variants of `{}`", e.name);
                 once(
                     &what,
