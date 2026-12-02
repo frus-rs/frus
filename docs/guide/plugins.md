@@ -442,15 +442,19 @@ frus create battery_app
 cd battery_app
 cargo add --path ../battery_plugin
 frus run -d web            # or -d windows, -d linux, -d macos
-frus run -d <phone> --no-hot
+frus run -d <phone>
 ```
 
-The build compiles the plugin's Java into the package (it says "Compiling the plugins' Android
-code"), adds its script to the page, places its files; the log shows the answers. A plugin's
-native side is not hot reloaded yet: on Android the hot-reload build does not take the plugins'
-code and manifest, hence `--no-hot`; on a desktop, a plugin with files or Swift makes `frus
-run` restart the application to reload instead of patching it. A side in Rust is patched like
-the rest of the application.
+The build compiles the plugin's Java into the package, adds its script to the page, places its
+files; the log shows the answers. Under hot reload (the default for a debug run) the plugin's
+native side is built in when the run starts: its Java and Kotlin, and its manifest entries, go
+into the hot-reload build's Android package; its files are placed beside the program; its
+Swift is linked into it on a Mac. Saving the application's Rust, or a Rust side of the plugin,
+patches the running application, which keeps answering. A patch carries Rust only: when the
+Java, the Swift or a file changes, `frus run` says so, and `R` starts the application again
+with the new one; `R` also reads the plugins' tables in `Cargo.toml` again (a permission, a
+file, a plugin added). A plugin that ships compiled Android code (`jars`, `dex`) cannot enter
+the hot-reload build: an Android run with it restarts to reload instead.
 
 ## Versioning
 

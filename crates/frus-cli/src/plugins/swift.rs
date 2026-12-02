@@ -418,13 +418,21 @@ fn fingerprint(sources: &Sources, rust_target: &str, tools: &Toolchain) -> Strin
 /// The link arguments for `project`'s desktop program on this Mac, its plugins' Swift
 /// compiled; none when no plugin has a macOS side.
 pub(crate) fn for_desktop(project: &crate::project::Project) -> Result<Vec<String>, String> {
+    let plugins = super::load(project, Platform::Macos.default_target())?;
+    for_desktop_with(project, &plugins)
+}
+
+/// [`for_desktop`] with the plugins already read (`frus run`'s hot reload reads them once).
+pub(crate) fn for_desktop_with(
+    project: &crate::project::Project,
+    plugins: &[Plugin],
+) -> Result<Vec<String>, String> {
     let target = Platform::Macos.default_target();
-    let plugins = super::load(project, target)?;
     let work = project
         .target_dir()?
         .join("frus-swift")
         .join(&project.package);
-    build(&plugins, Platform::Macos, target, &work)
+    build(plugins, Platform::Macos, target, &work)
 }
 
 #[cfg(test)]

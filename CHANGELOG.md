@@ -99,6 +99,14 @@ any release may break.
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
+- **Hot reload with plugins that have a native side** (J867, #216). `frus run` patches an
+  application whose plugins bring native code, instead of restarting it or asking for
+  `--no-hot`. On Android the plugins' Java and Kotlin, with frus's plugin runtime, are compiled
+  by the hot-reload build's Gradle project, and its manifest carries their permissions, entries
+  and handlers; on Windows and Linux their `files` are placed beside the program the engine
+  builds; on a Mac their Swift is linked into it. A change to a plugin's native code is said
+  (a patch carries Rust only), and `R` starts the application again with it. A plugin shipping
+  compiled Android code (`jars`, `dex`) still restarts to reload on Android.
 - **An open dialog keeps the page behind it still** (J861). The wheel over a dialog's scrim
   scrolled the page behind it, and so did a finger dragged across the scrim: every point query
   the shell routes the pointer through, other than the press target, searched its own registry

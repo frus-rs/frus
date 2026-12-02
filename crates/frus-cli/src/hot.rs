@@ -156,6 +156,10 @@ const ANDROID_ICONS: &str = "frus-android-res";
 /// The manifest of the engine's Android project, written by frus (see [`android_manifest`]).
 const ANDROID_MANIFEST: &str = "AndroidManifest.xml";
 
+/// The keep rules frus writes for the engine's Android project, which copies them beside its
+/// build script (`[android] proguard_rules`).
+const ANDROID_KEEP_RULES: &str = "frus-plugins.pro";
+
 /// What the shadow package does not link: the manifest and lock it has its own versions of, the
 /// files of the engine's Android project it writes (see `android_project_files`), the build
 /// output, and the version-control and editor folders.
@@ -167,6 +171,7 @@ fn is_kept_out(name: &str) -> bool {
             | "Dioxus.toml"
             | "MainActivity.kt"
             | ANDROID_MANIFEST
+            | ANDROID_KEEP_RULES
             | "target"
             | ANDROID_ICONS
     ) || name.starts_with('.')
@@ -178,6 +183,40 @@ pub(crate) fn session_root(project: &Project) -> Result<PathBuf, String> {
     Ok(crate::sessions::session_dir(
         project.target_dir()?.join("frus-hot"),
     ))
+}
+
+/// The folder the engine builds a platform's output in, below the run's `target`:
+/// `dx/<program>/<debug|release>/<platform>` (`platform` is `windows`, `linux`, `macos`,
+/// `android`, `web`).
+pub(crate) fn engine_output(
+    target: &Path,
+    program: &str,
+    release: bool,
+    platform: &str,
+) -> PathBuf {
+    target
+        .join("dx")
+        .join(program)
+        .join(if release { "release" } else { "debug" })
+        .join(platform)
+}
+
+/// Where the engine puts the desktop program on Windows and Linux, which it empties at the start
+/// of each of its builds: the plugins' `files` go there (milestone 867).
+pub(crate) fn engine_program_dir(target: &Path, program: &str, release: bool) -> PathBuf {
+    let platform = if cfg!(windows) { "windows" } else { "linux" };
+    engine_output(target, program, release, platform).join("app")
+}
+
+/// The Java source folder of the engine's Gradle project, which the engine creates but never
+/// writes nor empties: the plugins' Java and Kotlin go there (milestone 867).
+pub(crate) fn engine_android_java(target: &Path, program: &str, release: bool) -> PathBuf {
+    engine_output(target, program, release, "android")
+        .join("app")
+        .join("app")
+        .join("src")
+        .join("main")
+        .join("java")
 }
 
 /// Makes the shadow package for `project` and gives its directory.
@@ -374,16 +413,41 @@ fn backslashed(path: &Path) -> String {
     path.display().to_string().replace('/', "\\")
 }
 
+/// What the plugins bring to the engine's Android project (milestone 867).
+#[derive(Default)]
+pub(crate) struct AndroidPlugins {
+    /// Their manifest declarations, merged.
+    pub merged: crate::plugins::android::Merged,
+    /// The keep rules for a release build that shrinks the code
+    /// (`plugins::hot::android_keep_rules`).
+    pub keep_rules: String,
+}
+
+/// The SDK levels the engine's Android project is built with: the application's.
+#[derive(Clone, Copy)]
+pub(crate) struct AndroidSdk {
+    /// The oldest Android it runs on (`min_sdk_version`).
+    pub min: u32,
+    /// The Android it targets and is compiled against (`target_sdk_version`).
+    pub target: u32,
+}
+
 /// The engine's Android project starts the program through its own activity: the files that
 /// make it a plain native activity, as frus's Android shell expects (milestone 680), give the
 /// package the application's identifier, and declare the configuration changes the activity
 /// follows in place, as the application's own manifest does (milestone 763: `config_changes`).
+/// The manifest carries what the plugins declare (`plugins`, merged: their permissions, their
+/// entries and their handlers' meta-data, milestone 867), as the package built without the
+/// engine does; the project is built against the application's SDK levels (`sdk`), as that
+/// package is, and keeps what the plugins' code needs if a release build shrinks it.
 pub(crate) fn android_project_files(
     shadow: &Path,
     package: &str,
     resources: &Path,
     config_changes: &str,
     deeplink: Option<&crate::platforms::Deeplink>,
+    plugins: &AndroidPlugins,
+    sdk: AndroidSdk,
 ) -> Result<(), String> {
     // The application's launcher icons (`res/mipmap-*`), and nothing else of its resources: the
     // engine's project has its own theme and strings, which the application's would replace.
@@ -420,13 +484,18 @@ pub(crate) fn android_project_files(
             "# Written by `frus run --hot` for the hot-reload engine's Android build.\n\
              [application]\nandroid_main_activity = \"MainActivity.kt\"\n\
              android_manifest = \"{ANDROID_MANIFEST}\"\n{android_res}\n\
-             [bundle]\nidentifier = \"{package}\"\n"
+             [bundle]\nidentifier = \"{package}\"\n\n\
+             [android]\nmin_sdk = {}\ntarget_sdk = {}\ncompile_sdk = {}\n\
+             proguard_rules = [\"{ANDROID_KEEP_RULES}\"]\n",
+            sdk.min, sdk.target, sdk.target
         ),
     )?;
-    write_if_changed(
-        &shadow.join(ANDROID_MANIFEST),
+    write_if_changed(&shadow.join(ANDROID_KEEP_RULES), &plugins.keep_rules)?;
+    let manifest = crate::plugins::android::apply(
         &android_manifest(config_changes, deeplink),
+        &plugins.merged,
     )?;
+    write_if_changed(&shadow.join(ANDROID_MANIFEST), &manifest)?;
     write_if_changed(&shadow.join("MainActivity.kt"), MAIN_ACTIVITY)
 }
 
@@ -1027,12 +1096,40 @@ resources = "res"
         let link = crate::platforms::Deeplink::Https {
             host: "tides.example".into(),
         };
+        // A plugin's entries (milestone 867): a permission the engine's manifest has already,
+        // one it has not, an element of the application, and the handler's meta-data.
+        let plugin = crate::plugins::Plugin {
+            name: "battery_plugin".into(),
+            version: "0.1.0".into(),
+            android: crate::plugins::Android {
+                permissions: vec![
+                    "android.permission.INTERNET".into(),
+                    "android.permission.BLUETOOTH_CONNECT".into(),
+                ],
+                application: vec![
+                    r#"<receiver android:name="com.acme.Wake" android:exported="false"/>"#.into(),
+                ],
+                java: vec!["android/java".into()],
+                handler: Some("com.acme.BatteryAndroid".into()),
+                ..crate::plugins::Android::default()
+            },
+            ..crate::plugins::Plugin::default()
+        };
+        let merged = crate::plugins::android::merge(&[plugin], "com.acme.tides").unwrap();
         android_project_files(
             &shadow,
             "com.acme.tides",
             &shadow.join("res"),
             &changes,
             Some(&link),
+            &AndroidPlugins {
+                merged,
+                keep_rules: "-keep class dev.frus.plugin.** { *; }\n".into(),
+            },
+            AndroidSdk {
+                min: 26,
+                target: 35,
+            },
         )
         .unwrap();
         let dioxus = std::fs::read_to_string(shadow.join("Dioxus.toml")).unwrap();
@@ -1040,6 +1137,20 @@ resources = "res"
             dioxus.contains("android_manifest = \"AndroidManifest.xml\"\n"),
             "{dioxus}"
         );
+        // The application's SDK levels, not the engine's 24 and 34, and the plugins' keep
+        // rules (milestone 867).
+        assert!(
+            dioxus.contains(
+                "[android]\nmin_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\
+                 proguard_rules = [\"frus-plugins.pro\"]\n"
+            ),
+            "{dioxus}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(shadow.join(ANDROID_KEEP_RULES)).unwrap(),
+            "-keep class dev.frus.plugin.** { *; }\n"
+        );
+        assert!(is_kept_out(ANDROID_KEEP_RULES));
         assert!(
             dioxus.contains("identifier = \"com.acme.tides\""),
             "{dioxus}"
@@ -1050,6 +1161,11 @@ resources = "res"
             "{manifest}"
         );
         assert!(manifest.contains("uiMode|mcc"), "{manifest}");
+        assert_eq!(
+            manifest.matches("android.permission.INTERNET").count(),
+            1,
+            "taken once: {manifest}"
+        );
         // What the engine's own manifest gives the activity, kept.
         for kept in [
             "android:name=\"dev.dioxus.main.MainActivity\"",
@@ -1062,6 +1178,10 @@ resources = "res"
             // The application's links (milestone 791), checked by Android against the host.
             "<intent-filter android:autoVerify=\"true\">",
             "android:host=\"tides.example\"",
+            // The plugin's.
+            "android.permission.BLUETOOTH_CONNECT",
+            "<receiver android:exported=\"false\" android:name=\"com.acme.Wake\"/>",
+            "android:name=\"dev.frus.plugin.battery_plugin\" android:value=\"com.acme.BatteryAndroid\"",
         ] {
             assert!(manifest.contains(kept), "{kept}: {manifest}");
         }

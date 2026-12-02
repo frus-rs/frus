@@ -799,7 +799,7 @@ fn fingerprint(inputs: &[PathBuf], tools: &Tools, kotlin: Option<&Path>) -> Stri
 }
 
 /// The files below `dir` with one of `extensions`, sorted.
-fn files_below(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn files_below(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
