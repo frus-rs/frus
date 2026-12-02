@@ -8,11 +8,15 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 866 so far, each documenting the objective, the alternatives
+> record — one per step, 869 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
+  (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
+  start at `1.0.0`, and the application's README gives its release commands and file names
+  for that version (`git tag v1.0.0`).
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an

@@ -149,20 +149,20 @@ written.
 the version in `Cargo.toml`:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 and publishes a GitHub release with:
 
 | file | what it is |
 |---|---|
-| `{{project-name}}-0.1.0-x86_64-pc-windows-msvc.zip` | the Windows program |
-| `{{project-name}}-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | the Linux program (x64) |
-| `{{project-name}}-0.1.0-aarch64-apple-darwin.tar.gz` | the macOS program, Apple silicon |
-| `{{project-name}}-0.1.0-x86_64-apple-darwin.tar.gz` | the macOS program, Intel |
-| `{{project-name}}-0.1.0.apk` | the Android application, signed with your key |
-| `{{project-name}}-0.1.0-web.zip` | the web site |
+| `{{project-name}}-1.0.0-x86_64-pc-windows-msvc.zip` | the Windows program |
+| `{{project-name}}-1.0.0-x86_64-unknown-linux-gnu.tar.gz` | the Linux program (x64) |
+| `{{project-name}}-1.0.0-aarch64-apple-darwin.tar.gz` | the macOS program, Apple silicon |
+| `{{project-name}}-1.0.0-x86_64-apple-darwin.tar.gz` | the macOS program, Intel |
+| `{{project-name}}-1.0.0.apk` | the Android application, signed with your key |
+| `{{project-name}}-1.0.0-web.zip` | the web site |
 
 For the APK, give the repository two secrets (Settings → Secrets and variables → Actions):
 `ANDROID_KEYSTORE`, your keystore as base64 (`base64 -w0 release.keystore`), and
