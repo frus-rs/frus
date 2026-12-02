@@ -518,7 +518,9 @@ None.
 The connector costs an encoding and a hop to the native side's thread. For a call made
 thousands of times a second, the direct ways in stay: `frus::platform::android` (`with_env`,
 `app_class`, `JavaProxy`), `frus::platform::apple` (`objc2`, the main thread),
-`frus::platform::windows` (the `windows` crate, the window's `HWND`, WinRT operations as
-futures), `frus::platform::linux` (the display and the window) and `frus::platform::web`
-(`web_sys`). A plugin can mix both: the declaration for its calls, a direct path for one hot
-loop.
+`frus::platform::windows` (the `windows` crate at 0.101, with `windows_core` and
+`windows_future` beside it, the window's `HWND`, WinRT operations as futures),
+`frus::platform::linux` (the display and the window) and `frus::platform::web` (`web_sys`). A
+plugin can mix both: the declaration for its calls, a direct path for one hot loop. A plugin
+that names the `windows` crates in its own manifest takes the same version as frus, or uses
+the ones re-exported here: a WinRT type of one version is not the other's.

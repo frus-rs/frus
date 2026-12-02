@@ -43,8 +43,11 @@ use webview2_com::{
     NavigationStartingEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler,
 };
-use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+// `windows_webview2` is the `windows` version `webview2-com` is built on: its interfaces take
+// and give that version's types, which the newer `windows` the rest of the shell uses cannot
+// stand in for.
+use windows_webview2::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows_webview2::Win32::Foundation::{HWND, RECT};
 
 use crate::view_host;
 use crate::web_view_protocol::{self as protocol, Call, Gate, Global, NavigationGate, Params};
@@ -339,13 +342,13 @@ fn bounds(controller: &ICoreWebView2Controller, w: i32, h: i32) {
 }
 
 /// Reads a string WebView2 hands out.
-fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> Option<String> {
+fn text(read: impl FnOnce(*mut PWSTR) -> windows_webview2::core::Result<()>) -> Option<String> {
     let mut value = PWSTR::null();
     read(&mut value).ok()?;
     Some(webview2_com::take_pwstr(value))
 }
 
-fn flag(read: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
+fn flag(read: impl FnOnce(*mut BOOL) -> windows_webview2::core::Result<()>) -> bool {
     let mut value = BOOL(0);
     read(&mut value).is_ok() && value.as_bool()
 }
@@ -651,7 +654,9 @@ fn listen(
                     return Ok(());
                 };
                 if let Some(ready) = &state.ready {
-                    let body = windows::Win32::UI::Shell::SHCreateMemStream(Some(html.as_bytes()));
+                    let body = windows_webview2::Win32::UI::Shell::SHCreateMemStream(Some(
+                        html.as_bytes(),
+                    ));
                     if let Ok(response) = ready.environment.CreateWebResourceResponse(
                         body.as_ref(),
                         200,
@@ -741,7 +746,7 @@ fn web_call(view: &Rc<Cell<i32>>, shared: &Rc<RefCell<State>>, state: &mut State
     let noop = || ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
     // SAFETY: a live web view; the strings outlive each call; the handlers are
     // reference-counted.
-    let result: windows::core::Result<()> = unsafe {
+    let result: windows_webview2::core::Result<()> = unsafe {
         match call {
             Call::LoadRequest {
                 url,
@@ -758,7 +763,7 @@ fn web_call(view: &Rc<Cell<i32>>, shared: &Rc<RefCell<State>>, state: &mut State
                         .map(|(name, value)| format!("{name}: {value}\r\n"))
                         .collect();
                     let body = post
-                        .then(|| windows::Win32::UI::Shell::SHCreateMemStream(Some(&body)))
+                        .then(|| windows_webview2::Win32::UI::Shell::SHCreateMemStream(Some(&body)))
                         .flatten();
                     environment
                         .cast::<ICoreWebView2Environment2>()
@@ -949,7 +954,7 @@ fn web_call(view: &Rc<Cell<i32>>, shared: &Rc<RefCell<State>>, state: &mut State
 unsafe fn clear(
     webview: &ICoreWebView2,
     kinds: COREWEBVIEW2_BROWSING_DATA_KINDS,
-) -> windows::core::Result<()> {
+) -> windows_webview2::core::Result<()> {
     webview
         .cast::<ICoreWebView2_13>()?
         .Profile()?

@@ -8,11 +8,20 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 866 so far, each documenting the objective, the alternatives
+> record — one per step, 870 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
+- **Breaking for plugin authors: the `windows` crates at 0.101, the tray at 0.27** (J870).
+  `windows`, `windows-core`, `windows-future` and `windows-collections` move together from
+  0.62/0.3 to 0.101, and `tray-icon` from 0.26 to 0.27 (`muda` 0.22). `frus::platform::windows`
+  re-exports the first three, so a plugin that uses their types takes the re-exports or
+  depends on 0.101 itself; 0.62 types no longer fit `winrt` or `hwnd`. `windows-sys` stays at
+  0.61, the version the rest of the tree and `tray-icon` use. The WebView2 bridge keeps
+  `windows` 0.62, the version `webview2-com` is built on, under another name. The share
+  window's file list now goes through `IIterable::from_marshaled`, as 0.101 requires for
+  interfaces not known to be thread-safe.
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
