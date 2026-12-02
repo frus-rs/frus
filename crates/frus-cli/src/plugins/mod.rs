@@ -41,6 +41,7 @@ pub(crate) mod android;
 pub(crate) mod apple;
 pub(crate) mod declare;
 pub(crate) mod desktop;
+pub(crate) mod hot;
 pub(crate) mod swift;
 pub(crate) mod web;
 pub(crate) mod xml;
@@ -228,28 +229,16 @@ pub(crate) fn apple(project: &Project, platform: Platform) -> Result<apple::Merg
     apple::merge(&plugins, platform, &app_usage_keys(project)?)
 }
 
-/// The plugins of `project` with a native side on this desktop that only frus's own build
-/// takes in: files to place beside the program (Windows, Linux), Swift or Objective-C to
-/// compile and link (macOS). The hot-reload engine builds the program without them.
-pub(crate) fn desktop_native_sides(project: &Project) -> Result<Vec<String>, String> {
-    let mut names: Vec<String> = Vec::new();
-    if cfg!(target_os = "macos") {
-        let plugins = load(project, Platform::Macos.default_target())?;
-        for plugin in &plugins {
-            let own = swift::sources(std::slice::from_ref(plugin), Platform::Macos)?;
-            if !own.is_empty() {
-                names.push(plugin.name.clone());
-            }
-        }
+/// The plugins of `project`, as built for this desktop (Windows, macOS or Linux).
+pub(crate) fn this_desktop(project: &Project) -> Result<Vec<Plugin>, String> {
+    let platform = if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::Macos
     } else {
-        for file in desktop::files(project)? {
-            let name = file.from.split(' ').next().unwrap_or_default().to_string();
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    Ok(names)
+        Platform::Linux
+    };
+    load(project, platform.default_target())
 }
 
 /// The `Info.plist` keys the application's `[package.metadata.frus.permissions]` writes: its

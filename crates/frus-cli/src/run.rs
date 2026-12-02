@@ -315,25 +315,23 @@ fn run_session(options: &RunOptions) -> Result<ExitCode, String> {
             hot = false;
         }
     }
-    // The hot-reload engine builds the desktop program itself: it neither places the plugins'
-    // files beside it nor links their Swift (milestone 863). Such a run restarts instead.
-    let desktop = matches!(device.kind, Kind::Host)
-        || (matches!(device.kind, Kind::Simulated { .. }) && !options.web);
-    if hot && desktop {
-        let sides = crate::plugins::desktop_native_sides(&project)?;
-        if !sides.is_empty() {
-            let names = sides.join(", ");
+    // The engine's Gradle project takes the plugins' Java and Kotlin, not the code they ship
+    // compiled (milestone 867): with such a plugin, an Android run restarts to reload.
+    if hot && android {
+        let compiled = crate::plugins::hot::android_compiled(&android_plugins(&project)?);
+        if !compiled.is_empty() {
+            let names = compiled.join(", ");
             if options.hot == Some(true) {
                 return Err(format!(
-                    "--hot builds the program with the hot-reload engine, which leaves out the \
-                     native desktop side of {names} (files beside the program, Swift to link): \
-                     run without --hot"
+                    "--hot on Android builds the package with the hot-reload engine's Gradle \
+                     project, which takes the plugins' Java and Kotlin but not the compiled code \
+                     (jars, dex) {names} ships: run without --hot"
                 ));
             }
             report::say(&format!(
-                "{names} brings a native desktop side (files beside the program, Swift to link) \
-                 that the hot-reload engine's build leaves out: this run restarts to reload \
-                 instead (`r`, every state kept)."
+                "{names} ships compiled Android code (jars, dex), which the hot-reload engine's \
+                 Gradle project cannot take in: this run restarts to reload instead (`r`, every \
+                 state kept)."
             ));
             hot = false;
         }
@@ -770,8 +768,28 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
         .map_err(|e| format!("could not find a free port for the hot-reload engine: {e}"))?;
     let (lines_in, lines) = std::sync::mpsc::channel::<crate::hot::DxLine>();
     let mut checks = error_check(project, &shadow, &target, "desktop", options, saves);
+    // The plugins' native sides (milestone 867): their files kept in the folder the engine
+    // builds the program into (Windows, Linux), their Swift linked into it (macOS).
+    let release = options.mode == Mode::Release;
+    let plugins = crate::plugins::this_desktop(project)?;
+    let watched = || crate::plugins::hot::desktop_native(&plugins);
+    let mut native = crate::plugins::hot::NativeWatch::new(watched()?);
+    let mut native_checked = Instant::now();
+    let mut files = crate::plugins::hot::ProgramFiles::new(
+        if cfg!(target_os = "macos") {
+            Vec::new()
+        } else {
+            crate::plugins::desktop::files(project)?
+        },
+        crate::hot::engine_program_dir(&target, &project.lib, release),
+    );
     let start = |link: &DevLink| -> Result<Child, String> {
         crate::hot::clear_dependency_archives(&target);
+        let swift = if cfg!(target_os = "macos") {
+            crate::plugins::swift::for_desktop(project)?
+        } else {
+            Vec::new()
+        };
         let mut command = crate::hot::engine_command(&engine);
         command
             .args([
@@ -798,11 +816,20 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
         if let Some(profile) = &options.simulate {
             command.env(SIMULATE_ENV, profile);
         }
+        // The plugins' Swift, linked into the program: the engine builds it with `cargo rustc`,
+        // which takes link arguments (a patch is linked against the program, which has it).
+        if !swift.is_empty() {
+            command.arg(format!(
+                "--rustc-args={}",
+                crate::plugins::hot::rustc_args(&swift)
+            ));
+        }
         spawn_engine(&mut command, &lines_in)
     };
 
     report::say("Building for hot reload (the first build takes longer)…");
     let mut dx = start(&link)?;
+    let mut files_said = false;
     // When the application came up, and whether the edits made just after have been handed on
     // again (see `Mirror::retouch_since`).
     let mut launched_at: Option<std::time::SystemTime> = None;
@@ -815,6 +842,15 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
             match line {
                 DxLine::App(text, error) => report::app_log(&text, error),
                 DxLine::Launched => {
+                    files.keep();
+                    let missing = files.missing();
+                    if !missing.is_empty() {
+                        report::warn(&format!(
+                            "the program started without the plugins' {}: a plugin loading \
+                             it answers `unavailable`",
+                            missing.join(", ")
+                        ));
+                    }
                     launched_at.get_or_insert_with(std::time::SystemTime::now);
                     on_launch(&mut keys, project, &mut restarting);
                 }
@@ -849,6 +885,16 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
                 DxLine::Exited(_) | DxLine::Noise => {}
             }
         }
+        // The engine empties the program's folder as it starts a build: the plugins' files go
+        // back as soon as it has.
+        if files.keep() > 0 && !files_said {
+            files_said = true;
+            report::say(&format!(
+                "Beside the program, from the plugins: {}.",
+                files.names().join(", ")
+            ));
+        }
+        say_native_changes(&mut native, &mut native_checked);
         say_located(&mut checks);
         if let Some(at) = launched_at.filter(|_| !retouched) {
             if at.elapsed().unwrap_or_default() > Duration::from_secs(8) {
@@ -886,6 +932,8 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
                 checks.cancel();
                 crate::hot::stop(&mut dx);
                 link.disconnect();
+                // The plugins' native code as it is now, which this start takes in.
+                native = crate::plugins::hot::NativeWatch::new(watched()?);
                 dx = start(&link)?;
             }
             Some(Action::Detach) => {
@@ -1197,6 +1245,28 @@ fn hot_features(project: &Project) -> String {
     features.join(",")
 }
 
+/// The plugins of `project` as built for Android, for every processor it is built for.
+fn android_plugins(project: &Project) -> Result<Vec<crate::plugins::Plugin>, String> {
+    let targets: Vec<&str> = if project.android_targets.is_empty() {
+        vec![crate::plugins::Platform::Android.default_target()]
+    } else {
+        project.android_targets.iter().map(String::as_str).collect()
+    };
+    crate::plugins::load_all(project, &targets)
+}
+
+/// Says, once per plugin, that its native code changed while the application runs with hot
+/// reload: no patch carries it (milestone 867).
+fn say_native_changes(watch: &mut crate::plugins::hot::NativeWatch, checked: &mut Instant) {
+    if watch.is_empty() || checked.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    *checked = Instant::now();
+    for (plugin, file) in watch.changed() {
+        report::warn(&crate::plugins::hot::changed_message(&plugin, &file));
+    }
+}
+
 /// The Rust target for an Android ABI (`getprop ro.product.cpu.abi`).
 pub(crate) fn android_rust_target(abi: &str) -> Option<String> {
     let target = match abi {
@@ -1288,6 +1358,10 @@ fn run_android_hot(
         .as_deref()
         .and_then(crate::config_changes::declared)
         .unwrap_or_else(|| crate::config_changes::wanted(project.android_target_sdk));
+    // The plugins (milestone 867): their manifest entries in the engine's manifest, their Java
+    // and Kotlin in its Gradle project (see `plugins::hot`).
+    let plugins = android_plugins(project)?;
+    let merged = crate::plugins::android::merge(&plugins, package)?;
     crate::hot::android_project_files(
         &shadow,
         package,
@@ -1298,6 +1372,7 @@ fn run_android_hot(
             .as_deref()
             .and_then(|link| crate::platforms::Deeplink::parse(link).ok())
             .as_ref(),
+        &merged,
     )?;
     let (mirror, saves) = mirror_sources(project, &shadow)?;
     let link = DevLink::open()?;
@@ -1317,8 +1392,15 @@ fn run_android_hot(
     let (lines_in, lines) = std::sync::mpsc::channel::<crate::hot::DxLine>();
     let mut checks = error_check(project, &shadow, &target, "android", options, saves);
     let port_text = port.to_string();
+    let java_dir =
+        crate::hot::engine_android_java(&target, &project.lib, options.mode == Mode::Release);
+    let watched = || crate::plugins::hot::android_native(&plugins);
+    let mut native = crate::plugins::hot::NativeWatch::new(watched()?);
+    let mut native_checked = Instant::now();
     let start = || -> Result<Child, String> {
         crate::hot::clear_dependency_archives(&target);
+        // The plugins' sources as they are now, for the engine's Gradle build to compile.
+        crate::plugins::hot::android_sources(&plugins, &java_dir)?;
         let mut command = crate::hot::engine_command(&engine);
         command
             .args([
@@ -1413,6 +1495,7 @@ fn run_android_hot(
             }
         }
         say_located(&mut checks);
+        say_native_changes(&mut native, &mut native_checked);
         if let Some(at) = launched_at.filter(|_| !retouched) {
             if at.elapsed().unwrap_or_default() > Duration::from_secs(8) {
                 retouched = true;
@@ -1485,6 +1568,7 @@ fn run_android_hot(
                 retouched = false;
                 watch = Watch::default();
                 restarting = Some(Instant::now());
+                native = crate::plugins::hot::NativeWatch::new(watched()?);
                 dx = start()?;
             }
             Some(Action::Detach) => {

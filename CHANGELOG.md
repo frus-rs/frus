@@ -8,10 +8,19 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 866 so far, each documenting the objective, the alternatives
+> record — one per step, 867 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
+
+- **Hot reload with plugins that have a native side** (J867, #216). `frus run` patches an
+  application whose plugins bring native code, instead of restarting it or asking for
+  `--no-hot`. On Android the plugins' Java and Kotlin, with frus's plugin runtime, are compiled
+  by the hot-reload build's Gradle project, and its manifest carries their permissions, entries
+  and handlers; on Windows and Linux their `files` are placed beside the program the engine
+  builds; on a Mac their Swift is linked into it. A change to a plugin's native code is said
+  (a patch carries Rust only), and `R` starts the application again with it. A plugin shipping
+  compiled Android code (`jars`, `dex`) still restarts to reload on Android.
 
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an

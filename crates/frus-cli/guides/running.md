@@ -52,6 +52,12 @@ What a patch cannot carry:
   kept.
 - **A compile error** is shown in the terminal; the application keeps running the last version
   that built, and the next save that compiles is patched in.
+- **A plugin's native code.** The plugins' Java and Kotlin, their files beside the program and
+  their Swift are built into the application when the run starts, and the application's Rust,
+  plugin calls included, is patched as usual. A patch carries Rust only: when a plugin's Java,
+  Swift or library changes, the terminal says so, and `R` starts the application again with it.
+  On Android, a plugin that ships compiled code (`jars`, `dex`) makes the run restart to reload
+  instead of patching.
 
 `--no-hot` turns patching off: `r` then rebuilds and restarts the application where it was. A
 `State` keeps its value across that restart when it says how:
