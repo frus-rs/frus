@@ -102,9 +102,10 @@ pub use data::{RequestData, ResponseData};
 pub use exception::{DioException, DioExceptionType};
 pub use headers::Headers;
 pub use interceptor::{
-    ErrorInterceptorHandler, ImplyContentTypeInterceptor, Interceptor, InterceptorFuture,
-    Interceptors, InterceptorsWrapper, QueuedInterceptor, QueuedInterceptorsWrapper,
-    RequestInterceptorHandler, ResponseInterceptorHandler,
+    ErrorInterceptorHandler, ErrorOutcome, HandlerOutcome, ImplyContentTypeInterceptor,
+    Interceptor, InterceptorFuture, Interceptors, InterceptorsWrapper, QueuedInterceptor,
+    QueuedInterceptorsWrapper, RequestInterceptorHandler, RequestOutcome,
+    ResponseInterceptorHandler, ResponseOutcome,
 };
 #[cfg(not(web))]
 pub use io_adapter::IoHttpClientAdapter;
@@ -578,6 +579,9 @@ impl Raw {
             accepted,
         } = self;
         let data = match body {
+            // A refused status stays a bad response even when its body is not what its
+            // content type says (an error page sent as JSON): the body is kept as text.
+            Some(bytes) if !accepted => refused_data(bytes, &response),
             Some(bytes) => data::decode_dynamic(
                 bytes,
                 response.request_options.response_type,
@@ -602,15 +606,7 @@ impl Raw {
     ) -> Result<Response<T>, DioException> {
         if !self.accepted {
             let Raw { response, body, .. } = self;
-            let data = body.and_then(|bytes| {
-                data::decode_dynamic(
-                    bytes,
-                    response.request_options.response_type,
-                    &response.headers,
-                )
-                .ok()
-                .flatten()
-            });
+            let data = body.and_then(|bytes| refused_data(bytes, &response));
             return Err(bad_response(response.with_data(data)));
         }
         let data = match self.body {
@@ -619,6 +615,21 @@ impl Raw {
             None => None,
         };
         Ok(self.response.with_data(data))
+    }
+}
+
+/// The body of a refused response, for its [`BadResponse`](DioExceptionType::BadResponse):
+/// what the response type makes of it, or the text when it cannot be read that way.
+fn refused_data(bytes: Vec<u8>, response: &Response<()>) -> Option<ResponseData> {
+    let response_type = response.request_options.response_type;
+    if response_type == ResponseType::Bytes {
+        return Some(ResponseData::Bytes(bytes));
+    }
+    // Only JSON can fail to decode, and the text is then the best that can be kept.
+    let text = data::lossy(bytes);
+    match data::decode_dynamic(text.clone().into_bytes(), response_type, &response.headers) {
+        Ok(data) => data,
+        Err(_) => Some(ResponseData::Text(text)),
     }
 }
 

@@ -175,7 +175,9 @@ async-lock = { version = "3", optional = true }
 # The `fetch` helper's native HTTP client (the `net` feature): blocking, driven to
 # completion inside the async future's body, on its own thread. TLS through rustls,
 # ureq's default.
-ureq = { version = "3.5", optional = true }
+# Held to 3.5.x: `dio` wraps its connector through ureq's `unversioned` API (milestone 873),
+# which may change in a minor release.
+ureq = { version = "~3.5", optional = true }
 # The TLS stack ureq uses (feature `net`): `dio` reads a handshake error to tell a refused
 # certificate from a broken connection (milestone 872). Already in the tree; no feature added.
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
@@ -195,7 +197,8 @@ sys-locale = "0.3"
 # `dio` checks certificates against the system's own trust store on the desktop and iOS, as the
 # platform's clients do (milestone 872). Android keeps the bundled roots: its verifier needs a
 # Java component and an initialisation of its own.
-ureq = { version = "3.5", optional = true, features = ["platform-verifier"] }
+# Held to 3.5.x, like the dependency above.
+ureq = { version = "~3.5", optional = true, features = ["platform-verifier"] }
 # Built once by `dio` to learn whether the system trust store can be read: a Linux without a
 # CA bundle cannot, and then the bundled roots are used instead. Already in the tree (ureq).
 rustls-platform-verifier = { version = "0.7", optional = true }

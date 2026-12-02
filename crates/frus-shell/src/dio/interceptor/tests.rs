@@ -501,6 +501,38 @@ fn a_queued_interceptor_runs_one_call_at_a_time() {
     assert!(overlap.most.load(Ordering::SeqCst) > 1);
 }
 
+/// Waits until `ready` holds (at most five seconds).
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// How many calls have taken their place in the request hook's queue.
+fn entered(queued: &QueuedInterceptorsWrapper) -> u64 {
+    queued.queues.request.state().next_id
+}
+
+/// Whether a call holds the request hook's queue, and how many wait behind it.
+fn queue(queued: &QueuedInterceptorsWrapper) -> (bool, usize) {
+    let state = queued.queues.request.state();
+    (state.holder.is_some(), state.queue.len())
+}
+
+/// Starts a request through `interceptors` on a thread of its own.
+fn spawn_flow(
+    interceptors: &Interceptors,
+    path: &str,
+    token: Option<&CancelToken>,
+) -> thread::JoinHandle<Result<Response, DioException>> {
+    let interceptors = interceptors.clone();
+    let mut options = RequestOptions::new(path);
+    options.cancel_token = token.cloned();
+    thread::spawn(move || flow_with(&interceptors, &Log::default(), true, options))
+}
+
 #[test]
 fn queued_calls_keep_their_order() {
     let order = Log::default();
@@ -517,26 +549,17 @@ fn queued_calls_keep_their_order() {
         }),
     );
     let mut interceptors = list(vec![]);
-    interceptors.push(queued);
-    // Started one after another, while the first is still in the hook.
-    let threads: Vec<_> = (0..4)
+    interceptors.push(queued.clone());
+    // Each one has taken its place in the queue before the next one starts.
+    let threads: Vec<_> = (0..4u64)
         .map(|i| {
-            let interceptors = interceptors.clone();
-            let t = thread::spawn(move || {
-                flow_with(
-                    &interceptors,
-                    &Log::default(),
-                    true,
-                    RequestOptions::new(format!("{i}")),
-                )
-                .unwrap()
-            });
-            thread::sleep(Duration::from_millis(5));
+            let t = spawn_flow(&interceptors, &format!("{i}"), None);
+            wait_until(|| entered(&queued) == i + 1);
             t
         })
         .collect();
     for t in threads {
-        t.join().unwrap();
+        t.join().unwrap().unwrap();
     }
     assert_eq!(entries(&order), strings(&["0", "1", "2", "3"]));
 }
@@ -545,8 +568,7 @@ fn queued_calls_keep_their_order() {
 fn a_cancelled_request_leaves_the_queue() {
     // The first request's hook never answers; the second waits behind it until the first
     // is cancelled.
-    let mut interceptors = list(vec![]);
-    interceptors.push(
+    let queued = Arc::new(
         QueuedInterceptorsWrapper::new().on_request_async(|o, h| async move {
             if o.path == "stuck" {
                 std::future::pending::<()>().await;
@@ -555,22 +577,13 @@ fn a_cancelled_request_leaves_the_queue() {
             Ok(())
         }),
     );
+    let mut interceptors = list(vec![]);
+    interceptors.push(queued.clone());
     let token = CancelToken::new();
-    let i1 = interceptors.clone();
-    let t1 = token.clone();
-    let stuck = thread::spawn(move || {
-        flow_with(
-            &i1,
-            &Log::default(),
-            true,
-            RequestOptions::new("stuck").cancel_token(&t1),
-        )
-    });
-    thread::sleep(Duration::from_millis(50));
-    let i2 = interceptors.clone();
-    let waiting =
-        thread::spawn(move || flow_with(&i2, &Log::default(), true, RequestOptions::new("next")));
-    thread::sleep(Duration::from_millis(100));
+    let stuck = spawn_flow(&interceptors, "stuck", Some(&token));
+    wait_until(|| queue(&queued) == (true, 0));
+    let waiting = spawn_flow(&interceptors, "next", None);
+    wait_until(|| queue(&queued) == (true, 1));
     assert!(!waiting.is_finished(), "it must wait behind the first");
     token.cancel("unstick");
     assert_eq!(
@@ -586,8 +599,7 @@ fn a_request_cancelled_while_queued_leaves_its_place() {
     // while queued) must not block the third.
     let gate = CancelToken::new();
     let opened = gate.clone();
-    let mut interceptors = list(vec![]);
-    interceptors.push(
+    let queued = Arc::new(
         QueuedInterceptorsWrapper::new().on_request_async(move |o, h| {
             let opened = opened.clone();
             async move {
@@ -599,30 +611,87 @@ fn a_request_cancelled_while_queued_leaves_its_place() {
             }
         }),
     );
-    let spawn = |path: &'static str, token: Option<CancelToken>| {
-        let interceptors = interceptors.clone();
-        thread::spawn(move || {
-            let mut options = RequestOptions::new(path);
-            options.cancel_token = token;
-            flow_with(&interceptors, &Log::default(), true, options)
-        })
-    };
-    let first = spawn("first", None);
-    thread::sleep(Duration::from_millis(50));
+    let mut interceptors = list(vec![]);
+    interceptors.push(queued.clone());
+    let first = spawn_flow(&interceptors, "first", None);
+    wait_until(|| queue(&queued) == (true, 0));
     let token = CancelToken::new();
-    let second = spawn("second", Some(token.clone()));
-    thread::sleep(Duration::from_millis(50));
-    let third = spawn("third", None);
-    thread::sleep(Duration::from_millis(50));
+    let second = spawn_flow(&interceptors, "second", Some(&token));
+    wait_until(|| queue(&queued) == (true, 1));
+    let third = spawn_flow(&interceptors, "third", None);
+    wait_until(|| queue(&queued) == (true, 2));
     token.cancel("gave up");
     assert_eq!(
         second.join().unwrap().unwrap_err().kind,
         DioExceptionType::Cancel
     );
+    // The second left its place; the third still waits for the first.
+    wait_until(|| queue(&queued) == (true, 1));
     assert!(!third.is_finished());
     gate.cancel("open"); // releases the first
     assert!(first.join().unwrap().is_ok());
     assert!(third.join().unwrap().is_ok());
+}
+
+#[test]
+fn an_error_hook_after_a_cancellation_sees_it() {
+    // The first error hook cancels the request: the hooks after it are still called, with
+    // the cancellation instead of the engine's error.
+    let token = CancelToken::new();
+    let canceller = token.clone();
+    let seen = Log::default();
+    let (s1, s2) = (seen.clone(), seen.clone());
+    let mut interceptors = list(vec![]);
+    interceptors.push(InterceptorsWrapper::new().on_error(move |e, h| {
+        s1.lock().unwrap().push(format!("a:{}", e.kind));
+        canceller.cancel("while handling");
+        h.next(e);
+    }));
+    interceptors.push(InterceptorsWrapper::new().on_error(move |e, h| {
+        s2.lock().unwrap().push(format!("b:{}", e.kind));
+        h.next(e);
+    }));
+    let e = flow_with(
+        &interceptors,
+        &Log::default(),
+        false,
+        RequestOptions::new("x").cancel_token(&token),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel);
+    assert_eq!(
+        entries(&seen),
+        strings(&["a:connection error", "b:request cancelled"])
+    );
+}
+
+#[test]
+fn handlers_can_be_made_to_test_an_interceptor() {
+    let (handler, mut outcome) = RequestInterceptorHandler::new();
+    assert!(outcome.now().is_none());
+    handler.reject(DioException::new(RequestOptions::new("x")), true);
+    assert!(matches!(
+        outcome.now(),
+        Some(Some(RequestOutcome::Reject(_, true)))
+    ));
+
+    let (handler, outcome) = ResponseInterceptorHandler::new();
+    handler.resolve(response(RequestOptions::new("x"), "r"));
+    assert!(matches!(block(outcome), Some(ResponseOutcome::Resolve(_))));
+
+    let (handler, outcome) = ErrorInterceptorHandler::new();
+    let e = DioException::new(RequestOptions::new("x"));
+    let waiter = thread::spawn(move || block(outcome));
+    thread::sleep(Duration::from_millis(10));
+    handler.next(e);
+    assert!(matches!(
+        waiter.join().unwrap(),
+        Some(ErrorOutcome::Next(_))
+    ));
+
+    let (handler, outcome) = ErrorInterceptorHandler::new();
+    drop(handler);
+    assert!(block(outcome).is_none());
 }
 
 #[test]

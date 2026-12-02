@@ -1303,3 +1303,105 @@ fn intercepted_requests_are_send() {
     is_send(&dio.fetch(RequestOptions::new("x")));
     is_send(&CancelToken::new().when_cancel());
 }
+
+/// A redirect hands its connection back to the pool while the next hop connects; another
+/// request takes it. Cancelling the first request must not shut the second's connection.
+#[test]
+fn cancelling_a_request_spares_a_connection_it_handed_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            counted.fetch_add(1, Ordering::SeqCst);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                while let Some(seen) = read_request(&mut reader) {
+                    let reply = if seen.target == "/redirect" {
+                        // A host that does not answer: the next hop stays connecting.
+                        "HTTP/1.1 302 Found\r\nLocation: http://10.255.255.1:81/x\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
+                    } else {
+                        // Answers late, and gives up on a client that closed its side
+                        // meanwhile, as a real server does.
+                        let stream = reader.get_mut();
+                        stream
+                            .set_read_timeout(Some(Duration::from_millis(20)))
+                            .unwrap();
+                        let started = std::time::Instant::now();
+                        let mut one = [0u8; 1];
+                        while started.elapsed() < Duration::from_millis(700) {
+                            match stream.read(&mut one) {
+                                Ok(0) => return,
+                                Ok(_) => {}
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) => {}
+                                Err(_) => return,
+                            }
+                        }
+                        stream.set_read_timeout(None).unwrap();
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nslow".to_string()
+                    };
+                    if reader.get_mut().write_all(reply.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .connect_timeout(Duration::from_secs(4)),
+    );
+    let token = CancelToken::new();
+    let first = dio.get("redirect").cancel_token(&token).send();
+    let first = thread::spawn(move || block(first));
+    thread::sleep(Duration::from_millis(300));
+    let second = dio.get("slow").text();
+    let second = thread::spawn(move || block(second));
+    thread::sleep(Duration::from_millis(300));
+    token.cancel("only the first");
+    assert_eq!(
+        first.join().unwrap().unwrap_err().kind,
+        DioExceptionType::Cancel
+    );
+    let r = second
+        .join()
+        .unwrap()
+        .expect("the second request was not cancelled");
+    assert_eq!(r.data.as_deref(), Some("slow"));
+    // The second request did reuse the first one's connection.
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+/// A refused status whose body is not the JSON its content type claims is still a bad
+/// response carrying the status, with or without interceptors.
+#[test]
+fn a_refused_status_with_a_broken_json_body_is_a_bad_response() {
+    let (base, _) = serve(|_| {
+        Reply::new(401, "<html>expired</html>").header("Content-Type", "application/json")
+    });
+    let plain = Dio::with_options(BaseOptions::new().base_url(base));
+    let mut intercepted = plain.clone();
+    intercepted
+        .interceptors
+        .push(InterceptorsWrapper::new().on_request(|o, h| h.next(o)));
+    for dio in [&plain, &intercepted] {
+        let mut errors = vec![block(dio.get("x")).unwrap_err()];
+        #[cfg(feature = "json")]
+        errors.push(block(dio.get("x").json::<serde_json::Value>()).unwrap_err());
+        for e in errors {
+            assert_eq!(e.kind, DioExceptionType::BadResponse, "{e}");
+            let response = e.response.expect("the response");
+            assert_eq!(response.status_code, Some(401));
+            assert_eq!(text(&response.data), "<html>expired</html>");
+        }
+    }
+}

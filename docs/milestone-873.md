@@ -128,18 +128,46 @@ signature is unchanged.
   cancels. Registrations are removed when a request ends, so one token shared by thousands of
   requests holds nothing for the finished ones.
 - **Natively the connection is shut.** The blocking client gives no handle to its socket, so
-  the engine builds its agent with the default connector wrapped (`TrackingConnector`): each
-  connection it opens registers its shutdown handle with the request using it (a thread-local
-  set on the blocking-pool thread while the exchange runs, read by non-generic,
-  non-inlined functions, as milestone 669 requires), at opening — before TLS, so a handshake
-  can be broken off — and at each read and write, so a pooled connection reused by another
-  request is known to that request. Cancelling shuts the socket down, which ends the blocked
-  read and frees the thread; the test server sees the connection close within milliseconds.
-  A request still in the TCP connect is stopped once the connection opens (or its connect
-  timeout expires): the connector's `connect` is one blocking call.
+  the engine builds its agent with the default connector wrapped (`TrackingConnector`). Each
+  connection it opens has an **owner**: the request using it now, set from a thread-local the
+  blocking-pool thread holds while the exchange runs (read by non-generic, non-inlined
+  functions, as milestone 669 requires). The owner is set when the socket opens (before
+  TLS, so a handshake can be broken off), at each read and write, and when the pool probes
+  the connection before handing it to a request (`is_open`, on the taking request's thread).
+  Cancelling shuts only the connections whose owner is still the cancelled request, checking
+  and shutting under the connection's lock: a connection the request handed back to the pool
+  (after a redirect's answer while the next hop connects, or at the very end of the exchange)
+  and that another request took is left alone. (The first version kept the last connection
+  used until the exchange ended; a review reproduced a cancellation shutting another
+  request's pooled connection, now a regression test.) Cancelling ends the blocked read and
+  frees the thread; the test server sees the connection close within milliseconds. A request
+  still in the TCP connect is stopped once the connection opens (or its connect timeout
+  expires): the connector's `connect` is one blocking call.
+- **The `unversioned` API of the client.** The tracking connector builds on ureq's
+  `unversioned` transport API (`ConnectionDetails`, `Transport`, `register_shutdown`), which
+  may change in a minor release: ureq is held to `~3.5` in `frus-shell`, and an upgrade has
+  to re-check the connector.
 - **On the web the request is aborted.** The browser engine races its exchange against the
   token; dropping the exchange runs 872's clean-up, which calls `abort()` on the
   `XMLHttpRequest`.
+
+**A refused status is a bad response, whatever its body** (an improvement over Dio, made on
+purpose). An error page sent as `application/json` that is not JSON made Dio's transformer
+fail, and the request ended as an `Unknown` exception without its status; here it is a
+`BadResponse` carrying the response, its body kept as text. Both paths do the same — with
+interceptors or without, awaited or finished with `.json::<T>()` — so an `on_error` that
+looks for a `401` sees it. A body that does not parse under an *accepted* status is still an
+`Unknown` failure, as in Dio.
+
+**Handlers outside a request, to test an interceptor.** `RequestInterceptorHandler::new()`
+(and the two others) return the handler and a `HandlerOutcome`: a future, or `now()`, giving
+what the hook did (`RequestOutcome::Next(options)`, `Resolve(response, call_following)`,
+`Reject(error, call_following)`, …), or `None` for a dropped handler — so an application tests
+its own interceptors without a client or a server, as Dio's public handlers allow.
+
+**An error hook after a cancellation sees it.** When the token is cancelled between two
+error hooks, the next one is still called, with the `Cancel` exception instead of the error it
+would have been given (Dio's error step races the cancellation and hands it on).
 
 ## Alternatives weighed
 
@@ -171,6 +199,8 @@ signature is unchanged.
 - `LogInterceptor` prints `Debug` forms (`responseType: Json`, durations as `5s`).
 - A body that `data_json` could not serialise still fails before the interceptors, as in 872
   (in Dio the transformer fails during the dispatch, and the error hooks see it).
+- A refused status whose body does not parse is a `BadResponse` with the body as text, not
+  an `Unknown` failure without a status.
 
 ## Room for what comes next
 
@@ -223,3 +253,12 @@ signature is unchanged.
   mid-flight (the server saw the client close the connection about 440 ms after it started:
   `abort()` was called), an already-cancelled token sending nothing, and a request cancelled
   while queued behind a `QueuedInterceptor` (it never reached the server).
+- After the review: connection ownership (unit test with stand-in sockets: a connection
+  handed to another request, or to one without a token, survives the first request's
+  cancellation; a finished request's cancellation shuts nothing); a redirect whose next hop
+  hangs while connecting, a second request reusing the pooled connection, the first
+  cancelled: the second succeeds (it failed with "Peer disconnected" before the fix, run
+  against the previous engine); a refused `401` with a broken JSON body, awaited and as
+  `.json::<T>()`, with and without interceptors: a `BadResponse` with the status; an error hook
+  after a cancellation; handlers made outside a request; the queue tests made deterministic
+  (each request's place in the queue is observed instead of waited for with sleeps).

@@ -384,6 +384,203 @@ impl ErrorInterceptorHandler {
     }
 }
 
+// --- Handlers outside a request: testing an interceptor --------------------------------------
+
+/// What an [`on_request`](Interceptor::on_request) hook did with its handler: see
+/// [`RequestInterceptorHandler::new`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RequestOutcome {
+    /// [`next`](RequestInterceptorHandler::next), with these options.
+    Next(RequestOptions),
+    /// [`resolve`](RequestInterceptorHandler::resolve), with this response and whether the
+    /// response hooks are to be called.
+    Resolve(Response, bool),
+    /// [`reject`](RequestInterceptorHandler::reject), with this exception and whether the
+    /// error hooks are to be called.
+    Reject(DioException, bool),
+}
+
+/// What an [`on_response`](Interceptor::on_response) hook did with its handler: see
+/// [`ResponseInterceptorHandler::new`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ResponseOutcome {
+    /// [`next`](ResponseInterceptorHandler::next), with this response.
+    Next(Response),
+    /// [`resolve`](ResponseInterceptorHandler::resolve), with this response.
+    Resolve(Response),
+    /// [`reject`](ResponseInterceptorHandler::reject), with this exception and whether the
+    /// error hooks are to be called.
+    Reject(DioException, bool),
+}
+
+/// What an [`on_error`](Interceptor::on_error) hook did with its handler: see
+/// [`ErrorInterceptorHandler::new`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ErrorOutcome {
+    /// [`next`](ErrorInterceptorHandler::next), with this exception.
+    Next(DioException),
+    /// [`resolve`](ErrorInterceptorHandler::resolve), with this response.
+    Resolve(Response),
+    /// [`reject`](ErrorInterceptorHandler::reject), with this exception and whether the
+    /// following error hooks are to be called.
+    Reject(DioException, bool),
+}
+
+impl RequestOutcome {
+    fn from_state(state: State) -> Self {
+        match state {
+            State::Ok(Carried::Options(o), _) => RequestOutcome::Next(o),
+            State::Ok(Carried::Response(r), flow) => {
+                RequestOutcome::Resolve(r, flow == Flow::ResolveCallFollowing)
+            }
+            State::Err(e, flow) => RequestOutcome::Reject(e, flow == Flow::RejectCallFollowing),
+        }
+    }
+}
+
+impl ResponseOutcome {
+    fn from_state(state: State) -> Self {
+        match state {
+            State::Ok(Carried::Response(r), Flow::Resolve) => ResponseOutcome::Resolve(r),
+            State::Ok(Carried::Response(r), _) => ResponseOutcome::Next(r),
+            State::Ok(Carried::Options(o), _) => {
+                // A response handler never hands options on.
+                ResponseOutcome::Reject(DioException::new(o), false)
+            }
+            State::Err(e, flow) => ResponseOutcome::Reject(e, flow == Flow::RejectCallFollowing),
+        }
+    }
+}
+
+impl ErrorOutcome {
+    fn from_state(state: State) -> Self {
+        match state {
+            State::Ok(Carried::Response(r), _) => ErrorOutcome::Resolve(r),
+            State::Ok(Carried::Options(o), _) => {
+                // An error handler never hands options on.
+                ErrorOutcome::Next(DioException::new(o))
+            }
+            State::Err(e, Flow::Next) => ErrorOutcome::Next(e),
+            State::Err(e, flow) => ErrorOutcome::Reject(e, flow == Flow::RejectCallFollowing),
+        }
+    }
+}
+
+/// What a handler made with `new` was told: a future that completes once the handler is
+/// called (with `Some` outcome) or dropped without being called (`None`).
+#[must_use = "a future does nothing until it is awaited"]
+pub struct HandlerOutcome<T> {
+    shared: Shared,
+    convert: fn(State) -> T,
+}
+
+impl<T> fmt::Debug for HandlerOutcome<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HandlerOutcome")
+    }
+}
+
+impl<T> HandlerOutcome<T> {
+    /// The outcome if the handler was already called or dropped: `Some(Some(outcome))`,
+    /// `Some(None)` for a dropped handler, `None` while it is neither.
+    pub fn now(&mut self) -> Option<Option<T>> {
+        let mut slot = lock(&self.shared);
+        if let Some(state) = slot.state.take() {
+            return Some(Some((self.convert)(state)));
+        }
+        slot.abandoned.then_some(None)
+    }
+}
+
+impl<T> Future for HandlerOutcome<T> {
+    type Output = Option<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        let this = self.get_mut();
+        let mut slot = lock(&this.shared);
+        if let Some(state) = slot.state.take() {
+            return Poll::Ready(Some((this.convert)(state)));
+        }
+        if slot.abandoned {
+            return Poll::Ready(None);
+        }
+        slot.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl RequestInterceptorHandler {
+    /// A handler outside any request, and what it will be told: to test an interceptor's
+    /// [`on_request`](Interceptor::on_request) on its own.
+    ///
+    /// ```
+    /// use frus_shell::dio::{
+    ///     Interceptor, InterceptorsWrapper, RequestInterceptorHandler, RequestOptions,
+    ///     RequestOutcome,
+    /// };
+    ///
+    /// let signer = InterceptorsWrapper::new().on_request(|mut options, handler| {
+    ///     options.headers.set("Authorization", "Bearer t");
+    ///     handler.next(options);
+    /// });
+    /// let (handler, mut outcome) = RequestInterceptorHandler::new();
+    /// # futures_lite::future::block_on(async {
+    /// Interceptor::on_request(&signer, RequestOptions::new("x"), handler).await.unwrap();
+    /// # });
+    /// match outcome.now() {
+    ///     Some(Some(RequestOutcome::Next(options))) => {
+    ///         assert_eq!(options.headers.value("authorization"), Some("Bearer t"));
+    ///     }
+    ///     other => panic!("{other:?}"),
+    /// }
+    /// ```
+    pub fn new() -> (Self, HandlerOutcome<RequestOutcome>) {
+        let (core, shared) = Core::new();
+        (
+            Self { core },
+            HandlerOutcome {
+                shared,
+                convert: RequestOutcome::from_state,
+            },
+        )
+    }
+}
+
+impl ResponseInterceptorHandler {
+    /// A handler outside any request, and what it will be told: to test an interceptor's
+    /// [`on_response`](Interceptor::on_response) on its own (see
+    /// [`RequestInterceptorHandler::new`]).
+    pub fn new() -> (Self, HandlerOutcome<ResponseOutcome>) {
+        let (core, shared) = Core::new();
+        (
+            Self { core },
+            HandlerOutcome {
+                shared,
+                convert: ResponseOutcome::from_state,
+            },
+        )
+    }
+}
+
+impl ErrorInterceptorHandler {
+    /// A handler outside any request, and what it will be told: to test an interceptor's
+    /// [`on_error`](Interceptor::on_error) on its own (see
+    /// [`RequestInterceptorHandler::new`]).
+    pub fn new() -> (Self, HandlerOutcome<ErrorOutcome>) {
+        let (core, shared) = Core::new();
+        (
+            Self { core },
+            HandlerOutcome {
+                shared,
+                convert: ErrorOutcome::from_state,
+            },
+        )
+    }
+}
+
 fn reject_flow(call_following: bool) -> Flow {
     if call_following {
         Flow::RejectCallFollowing
@@ -1293,7 +1490,15 @@ where
     }
 
     for entry in list.iter() {
-        if let State::Err(error, flow) = state {
+        if let State::Err(mut error, mut flow) = state {
+            // A request cancelled since the last hook: the hook sees the cancellation
+            // instead of the error it would have been given.
+            let would_run = matches!(flow, Flow::Next | Flow::RejectCallFollowing);
+            if error.kind != DioExceptionType::Cancel && would_run {
+                if let Some(cancelled) = token.as_ref().and_then(|t| t.error_for(&current)) {
+                    (error, flow) = (cancelled, Flow::Next);
+                }
+            }
             // A cancellation goes through every error hook, and cannot be cancelled again.
             let cancel = error.kind == DioExceptionType::Cancel;
             if cancel || matches!(flow, Flow::Next | Flow::RejectCallFollowing) {
