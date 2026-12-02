@@ -18,7 +18,6 @@ use frus_core::{
 };
 use frus_layout::{Dimension, FlexDirection, Style};
 
-use crate::flex::Flex;
 use crate::hovercard::{Surface, SurfaceStyle};
 use crate::icons::{IconData, Icons};
 use crate::interaction::Status;
@@ -850,7 +849,9 @@ impl<Msg: Clone + 'static> CommandPalette<Msg> {
                     .child(list),
             )],
         };
-        let body = Flex::column().child(field).child(list_height);
+        let body = PaletteBody {
+            children: vec![Box::new(field), Box::new(list_height)],
+        };
         let keyed = crate::CallbackShortcuts::new(body);
         let keyed = keys
             .into_iter()
@@ -865,6 +866,9 @@ impl<Msg: Clone + 'static> CommandPalette<Msg> {
                     .label(self.label.clone()),
             ),
             themed: CommandPaletteTheme::surface,
+            // Never taller than the window shows: with the keyboard up in landscape, the
+            // list gives way and scrolls in what is left, the field stays (milestone 868).
+            fits_height: true,
         }));
         self
     }
@@ -944,6 +948,34 @@ impl<Msg: Clone + 'static> Widget<Msg> for CommandPalette<Msg> {
     }
 }
 
+/// The field over the list. A column that gives way in height when the surface round it is
+/// held to a short window (milestone 868), so that its list can: a plain column would keep
+/// the height of what it holds and run on past the surface.
+struct PaletteBody<Msg> {
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg: Clone> Widget<Msg> for PaletteBody<Msg> {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 1.0,
+            min_height: Dimension::Length(0.0),
+            ..Default::default()
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+}
+
 /// The list's fixed height, round the scroll that holds the results.
 struct ListHeight<Msg> {
     style: ListStyle,
@@ -959,6 +991,10 @@ impl<Msg: Clone> Widget<Msg> for ListHeight<Msg> {
         Style {
             flex_direction: FlexDirection::Column,
             height: Dimension::Length(self.style.list_height(theme)),
+            // The one part of the palette that gives way when the window is short of
+            // height (milestone 868): the field keeps its own.
+            flex_shrink: 1.0,
+            min_height: Dimension::Length(0.0),
             padding: Insets::new(4.0, 0.0, 0.0, 0.0),
             ..Default::default()
         }
@@ -1708,5 +1744,83 @@ mod fits_window_tests {
             rect.y >= 24.0 && rect.y + rect.height <= 500.0,
             "between the status bar and the keyboard: {rect:?}"
         );
+    }
+
+    /// A palette of twenty commands, every one a row.
+    fn long_palette() -> CommandPalette<Msg> {
+        palette().commands((0..20).map(|i| PaletteCommand::new(format!("Command {i}"), Msg::Run)))
+    }
+
+    /// The palette, its field and its list, in a window with the status bar and the keyboard
+    /// given.
+    fn landscape(widget: &CommandPalette<Msg>, keyboard: f32) -> (Rect, Rect, Rect) {
+        let window = Size::new(800.0, 360.0);
+        let ui = crate::MediaQuery::new(window)
+            .with_insets(crate::WindowInsets {
+                padding: Insets::new(24.0, 0.0, 0.0, 0.0),
+                view_insets: Insets::new(0.0, 0.0, keyboard, 0.0),
+                ..crate::WindowInsets::ZERO
+            })
+            .scope(|| build_ui(widget, window, &Runtime::default(), &Theme::default()));
+        let find = |role: frus_core::Role| {
+            ui.semantics()
+                .iter()
+                .find(|(_, _, s)| s.role == role)
+                .map(|(_, rect, _)| *rect)
+                .unwrap_or_else(|| panic!("no {role:?}: {:?}", ui.semantics()))
+        };
+        (
+            surface(&ui),
+            find(frus_core::Role::TextInput),
+            find(frus_core::Role::ScrollView),
+        )
+    }
+
+    /// **The keyboard covers none of the list in landscape** (milestone 868): on a phone on its
+    /// side with the keyboard up, the room between the status bar and the keyboard is a
+    /// hundred-odd points tall. The palette is no taller than that, its field shows whole, and
+    /// its list shrinks to what is left and scrolls there. With the keyboard down the list
+    /// has its height again.
+    #[test]
+    fn in_landscape_with_the_keyboard_up_the_list_shrinks_above_it() {
+        // 360 tall, less 24 of status bar and 200 of keyboard: 136 of room, from 24 to 160.
+        let (panel, field, list) = landscape(&long_palette(), 200.0);
+        assert!(
+            panel.y >= 24.0 && panel.y + panel.height <= 160.0 + 0.5,
+            "between the status bar and the keyboard: {panel:?}"
+        );
+        assert!(
+            field.y >= panel.y && field.y + field.height <= panel.y + panel.height,
+            "the field shows whole: {field:?} in {panel:?}"
+        );
+        assert!(
+            list.height > 0.0 && list.y + list.height <= panel.y + panel.height + 0.5,
+            "the list fits above the keyboard: {list:?} in {panel:?}"
+        );
+        assert!(list.height < LIST_HEIGHT, "{list:?}");
+
+        // With the keyboard down the room is 336: still short of the palette's natural
+        // height, so it fills it; the list is as tall as it can be.
+        let (panel, _, list) = landscape(&long_palette(), 0.0);
+        assert!(
+            panel.y >= 24.0 && panel.y + panel.height <= 360.0 + 0.5,
+            "under the status bar: {panel:?}"
+        );
+        assert!(list.height > 200.0, "{list:?}");
+
+        // Where there is room, the list keeps the height it was given.
+        let ui = build_ui(
+            &long_palette(),
+            Size::new(800.0, 800.0),
+            &Runtime::default(),
+            &Theme::default(),
+        );
+        let list = ui
+            .semantics()
+            .iter()
+            .find(|(_, _, s)| s.role == frus_core::Role::ScrollView)
+            .map(|(_, rect, _)| *rect)
+            .expect("a list");
+        assert!((list.height - (LIST_HEIGHT - 4.0)).abs() < 0.5, "{list:?}");
     }
 }
