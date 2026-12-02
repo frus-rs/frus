@@ -17,8 +17,10 @@
 //! and needs no runtime crate. The decryption is a short XOR keystream (a splitmix64 generator),
 //! run once behind a `OnceLock`; after the first use the value is a plain `&'static str`.
 
-use proc_macro2::{Delimiter, Group, Literal, Spacing, TokenStream, TokenTree};
-use quote::quote;
+use proc_macro2::{Literal, TokenStream};
+use quote::{quote, ToTokens};
+use syn::visit_mut::{self, VisitMut};
+use syn::{Expr, ExprLit, Item, Lit};
 
 /// The golden-ratio odd constant splitmix64 adds to its state each step. The generated code
 /// repeats it verbatim, so the two keystreams — the compile-time one that encrypts and the
@@ -104,9 +106,9 @@ fn pinned_seed(pin: &str, plaintext: &[u8]) -> u64 {
 /// `&'static str`.
 ///
 /// The seed is split into four 16-bit parts that are combined at runtime, so the binary holds no
-/// single 64-bit constant equal to the key. The decode itself lives in a named inner function
-/// carrying `#[allow]`, so whatever lint settings the surrounding crate turns on, the generated
-/// code never trips `-D warnings`.
+/// single 64-bit constant equal to the key. The whole decode — the cell, its init, the key and
+/// the loop — lives inside one function carrying `#[allow]`, so whatever lints the surrounding
+/// crate turns on (even its own `-D clippy::…`) can never fire on this generated code.
 ///
 /// Both the key and the cipher are passed through `black_box` before the loop. Without that, the
 /// optimiser — the cipher and the key are both compile-time constants — evaluates the whole
@@ -127,34 +129,40 @@ fn reveal_block(value: &str) -> TokenStream {
 
     quote! {
         {
-            static CELL: ::std::sync::OnceLock<::std::string::String> = ::std::sync::OnceLock::new();
             #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
-            fn frus_reveal() -> ::std::string::String {
-                const CIPHER: &[u8] = &[#(#bytes),*];
-                let part0: u64 = #part0;
-                let part1: u64 = #part1;
-                let part2: u64 = #part2;
-                let part3: u64 = #part3;
-                // `black_box` on both the key and the cipher stops the optimiser from evaluating
-                // the decode at compile time and baking the plaintext back into the binary.
-                let seed: u64 =
-                    ::std::hint::black_box(part0 | (part1 << 16) | (part2 << 32) | (part3 << 48));
-                let cipher: &[u8] = ::std::hint::black_box(CIPHER);
-                let mut state: u64 = seed;
-                let plain: ::std::vec::Vec<u8> = cipher
-                    .iter()
-                    .map(|&byte| {
-                        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15_u64);
-                        let mut z: u64 = state;
-                        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9_u64);
-                        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB_u64);
-                        z ^= z >> 31;
-                        byte ^ (z as u8)
-                    })
-                    .collect();
-                ::std::string::String::from_utf8(plain).unwrap_or_default()
+            fn frus_reveal() -> &'static str {
+                static CELL: ::std::sync::OnceLock<::std::string::String> =
+                    ::std::sync::OnceLock::new();
+                CELL.get_or_init(|| {
+                    const CIPHER: &[u8] = &[#(#bytes),*];
+                    let part0: u64 = #part0;
+                    let part1: u64 = #part1;
+                    let part2: u64 = #part2;
+                    let part3: u64 = #part3;
+                    // `black_box` on both the key and the cipher stops the optimiser from
+                    // evaluating the decode at compile time and baking the plaintext back into
+                    // the binary.
+                    let seed: u64 = ::std::hint::black_box(
+                        part0 | (part1 << 16) | (part2 << 32) | (part3 << 48),
+                    );
+                    let cipher: &[u8] = ::std::hint::black_box(CIPHER);
+                    let mut state: u64 = seed;
+                    let plain: ::std::vec::Vec<u8> = cipher
+                        .iter()
+                        .map(|&byte| {
+                            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15_u64);
+                            let mut z: u64 = state;
+                            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9_u64);
+                            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB_u64);
+                            z ^= z >> 31;
+                            byte ^ (z as u8)
+                        })
+                        .collect();
+                    ::std::string::String::from_utf8(plain).unwrap_or_default()
+                })
+                .as_str()
             }
-            CELL.get_or_init(frus_reveal).as_str()
+            frus_reveal()
         }
     }
 }
@@ -171,101 +179,84 @@ pub fn obfuscated(input: TokenStream) -> TokenStream {
     }
 }
 
-/// `#[obfuscate_strings]`: rewrite every string literal in the item through `obfuscated!`.
+/// `#[obfuscate_strings]`: obfuscate every string literal in an EXPRESSION position of the item.
+///
+/// The work is done on the parsed syntax tree, not the raw tokens, so each literal is judged by
+/// where it actually sits. A string literal is replaced only when it is an expression; everything
+/// else is left exactly as written:
+///
+/// - a literal in a **pattern** (`match`, `if let`, `while let`) stays — a decoded block is not a
+///   pattern, and rewriting it would not compile;
+/// - a `const`/`static` initializer, a `const` block, a `const fn` body and a const generic's
+///   default are compile-time positions — a value decoded at runtime cannot live there, so their
+///   literals stay plain;
+/// - a **type** (an array length, a const generic) never holds a runtime string, so it is left
+///   untouched;
+/// - the body of any **macro** (`println!`, `format!`, `vec!`, `frus::plain!`, a macro of your
+///   own) is opaque to the syntax tree, so a `format!` template stays a literal and `plain!("…")`
+///   keeps one visible on purpose. A literal that another macro *produces* is invisible here too.
 pub fn obfuscate_strings(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    rewrite(item)
-}
-
-/// The value of a string literal token (`"…"`, `r"…"`, `r#"…"#`, with its escapes and unicode
-/// resolved), or `None` for a byte string, a char, a number — anything that is not a plain
-/// string.
-fn string_literal_value(literal: &Literal) -> Option<String> {
-    match syn::Lit::new(literal.clone()) {
-        syn::Lit::Str(string) => Some(string.value()),
-        _ => None,
+    match syn::parse2::<Item>(item) {
+        Ok(mut parsed) => {
+            Obfuscator.visit_item_mut(&mut parsed);
+            parsed.into_token_stream()
+        }
+        Err(error) => error.to_compile_error(),
     }
 }
 
-/// Walk a token stream and obfuscate the string literals in it, leaving alone the places a
-/// runtime value cannot go or a literal is not really text:
-///
-/// - attributes (`#[…]`, `#![…]`) — their contents are not expressions;
-/// - the body of any nested macro invocation (`println!`, `format!`, `vec!`, `plain!`, a macro of
-///   your own) — its grammar is the macro's, not ours, so a format string stays a literal and
-///   `plain!("…")` keeps one visible on purpose;
-/// - a `const` or `static` initializer, and a `const` block or `const fn` body — a value decoded
-///   at runtime is not a constant.
-fn rewrite(stream: TokenStream) -> TokenStream {
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let mut out: Vec<TokenTree> = Vec::with_capacity(tokens.len());
-    let mut i = 0;
-    while i < tokens.len() {
-        match &tokens[i] {
-            // An attribute: `#` then an optional `!` then a `[…]` group, all left untouched.
-            TokenTree::Punct(punct) if punct.as_char() == '#' => {
-                out.push(tokens[i].clone());
-                i += 1;
-                if let Some(TokenTree::Punct(bang)) = tokens.get(i) {
-                    if bang.as_char() == '!' {
-                        out.push(tokens[i].clone());
-                        i += 1;
-                    }
+/// Rewrites string literals in expression position and leaves every other position alone.
+struct Obfuscator;
+
+impl VisitMut for Obfuscator {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Rewrite the children first (nested expressions), then this node if it is a bare string
+        // literal. A literal in a pattern never reaches here: patterns are visited through
+        // `visit_pat_mut`, which does not dispatch to `visit_expr_mut`.
+        visit_mut::visit_expr_mut(self, expr);
+        if let Expr::Lit(ExprLit {
+            attrs,
+            lit: Lit::Str(string),
+        }) = expr
+        {
+            if attrs.is_empty() {
+                if let Ok(replacement) = syn::parse2::<Expr>(reveal_block(&string.value())) {
+                    *expr = replacement;
                 }
-                if let Some(TokenTree::Group(group)) = tokens.get(i) {
-                    if group.delimiter() == Delimiter::Bracket {
-                        out.push(tokens[i].clone());
-                        i += 1;
-                    }
-                }
-            }
-            // `const` / `static`: pass everything through, unchanged, up to and including the
-            // first `;` or brace group at this level — the end of the item or of its body.
-            TokenTree::Ident(ident) if *ident == "const" || *ident == "static" => {
-                out.push(tokens[i].clone());
-                i += 1;
-                while i < tokens.len() {
-                    let token = tokens[i].clone();
-                    let stop = matches!(&token, TokenTree::Punct(p) if p.as_char() == ';')
-                        || matches!(&token, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace);
-                    out.push(token);
-                    i += 1;
-                    if stop {
-                        break;
-                    }
-                }
-            }
-            // A macro invocation `name ! group`: the name and `!` and the whole body, untouched.
-            TokenTree::Ident(_)
-                if matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!' && p.spacing() == Spacing::Alone)
-                    && matches!(tokens.get(i + 2), Some(TokenTree::Group(_))) =>
-            {
-                out.push(tokens[i].clone());
-                out.push(tokens[i + 1].clone());
-                out.push(tokens[i + 2].clone());
-                i += 3;
-            }
-            // Any other group: rewrite what is inside it.
-            TokenTree::Group(group) => {
-                let mut rewritten = Group::new(group.delimiter(), rewrite(group.stream()));
-                rewritten.set_span(group.span());
-                out.push(TokenTree::Group(rewritten));
-                i += 1;
-            }
-            // A string literal in an ordinary position: obfuscate it.
-            TokenTree::Literal(literal) => {
-                match string_literal_value(literal) {
-                    Some(value) => out.extend(reveal_block(&value)),
-                    None => out.push(tokens[i].clone()),
-                }
-                i += 1;
-            }
-            _ => {
-                out.push(tokens[i].clone());
-                i += 1;
             }
         }
     }
-    out.into_iter().collect()
+
+    // Compile-time positions: a value decoded at runtime cannot live in any of these, so do not
+    // descend into them — their literals stay plain.
+    fn visit_item_const_mut(&mut self, _: &mut syn::ItemConst) {}
+    fn visit_item_static_mut(&mut self, _: &mut syn::ItemStatic) {}
+    fn visit_impl_item_const_mut(&mut self, _: &mut syn::ImplItemConst) {}
+    fn visit_trait_item_const_mut(&mut self, _: &mut syn::TraitItemConst) {}
+    fn visit_expr_const_mut(&mut self, _: &mut syn::ExprConst) {}
+    fn visit_const_param_mut(&mut self, _: &mut syn::ConstParam) {}
+
+    fn visit_item_fn_mut(&mut self, function: &mut syn::ItemFn) {
+        if function.sig.constness.is_none() {
+            visit_mut::visit_item_fn_mut(self, function);
+        }
+    }
+
+    fn visit_impl_item_fn_mut(&mut self, function: &mut syn::ImplItemFn) {
+        if function.sig.constness.is_none() {
+            visit_mut::visit_impl_item_fn_mut(self, function);
+        }
+    }
+
+    fn visit_trait_item_fn_mut(&mut self, function: &mut syn::TraitItemFn) {
+        if function.sig.constness.is_none() {
+            visit_mut::visit_trait_item_fn_mut(self, function);
+        }
+    }
+
+    // A type holds only compile-time expressions (an array length, a const generic) and never a
+    // runtime string, so there is nothing to obfuscate inside one.
+    fn visit_type_mut(&mut self, _: &mut syn::Type) {}
 }
 
 #[cfg(test)]
@@ -321,13 +312,40 @@ mod tests {
         );
     }
 
+    /// The attribute rewrites an expression-position literal but leaves a pattern literal, a
+    /// `const` initializer and a type's `'static` alone, so tricky shapes compile.
     #[test]
-    fn a_string_literal_is_recognised_and_other_literals_are_not() {
-        let string: Literal = Literal::string("hello");
-        assert_eq!(string_literal_value(&string).as_deref(), Some("hello"));
-        let number: Literal = Literal::u32_suffixed(42);
-        assert_eq!(string_literal_value(&number), None);
-        let byte: Literal = Literal::byte_string(b"bytes");
-        assert_eq!(string_literal_value(&byte), None);
+    fn the_attribute_rewrites_only_expression_literals() {
+        let input: TokenStream = quote! {
+            fn probe() -> &'static str {
+                const KEPT: &str = "https://kept.example";
+                let _ = KEPT;
+                match "classify-me" {
+                    "alpha" => {}
+                    _ => {}
+                }
+                "https://rewritten.example"
+            }
+        };
+        let output = obfuscate_strings(TokenStream::new(), input).to_string();
+        // The returned literal is gone (rewritten into the decode block).
+        assert!(
+            !output.contains("https://rewritten.example"),
+            "an expression literal must be rewritten"
+        );
+        // The `const` initializer and the match-arm pattern are untouched.
+        assert!(
+            output.contains("https://kept.example"),
+            "a const initializer must stay plain"
+        );
+        assert!(
+            output.contains("\"alpha\""),
+            "a match-arm pattern must stay plain"
+        );
+        // The match *scrutinee* is an expression, so it is rewritten.
+        assert!(
+            !output.contains("classify-me"),
+            "the match scrutinee is an expression and must be rewritten"
+        );
     }
 }

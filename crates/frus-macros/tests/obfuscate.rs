@@ -106,3 +106,61 @@ fn in_a_function() -> Vec<&'static str> {
 fn the_attribute_rewrites_a_function_body() {
     assert_eq!(in_a_function(), vec!["alpha", "beta", "gamma"]);
 }
+
+// Shapes that a token-level walker mistook for a `const`/`static` item and silently passed
+// through unchanged (leaking the plaintext): `'static` in a return type or a bound, and a
+// `const` generic. On the syntax tree they are a lifetime, a bound and a generic parameter — not
+// items — so the body literals are obfuscated and the values stay correct.
+#[frus_macros::obfuscate_strings]
+mod tricky {
+    pub fn returns_static() -> &'static str {
+        let local: &'static str = "https://returns-static.example";
+        local
+    }
+
+    pub fn bound<T>(_value: &T) -> String
+    where
+        T: 'static,
+    {
+        "https://where-static.example".to_string()
+    }
+
+    pub fn const_generic<const N: usize>() -> &'static str {
+        let _ = N;
+        "https://const-generic.example"
+    }
+}
+
+#[test]
+fn tricky_static_and_const_generic_shapes_compile_and_obfuscate() {
+    assert_eq!(tricky::returns_static(), "https://returns-static.example");
+    assert_eq!(tricky::bound(&0_u8), "https://where-static.example");
+    assert_eq!(
+        tricky::const_generic::<1>(),
+        "https://const-generic.example"
+    );
+}
+
+// String literals in `match` / `if let` patterns must stay patterns (rewriting one into a
+// decode block does not compile); the scrutinee and the arm bodies are expressions and are
+// obfuscated.
+#[frus_macros::obfuscate_strings]
+fn classify(input: &str) -> &'static str {
+    match input {
+        "alpha" => "https://matched-alpha.example",
+        other => {
+            if let "beta" = other {
+                "https://matched-beta.example"
+            } else {
+                "https://matched-none.example"
+            }
+        }
+    }
+}
+
+#[test]
+fn literals_in_patterns_compile_and_the_arms_obfuscate() {
+    assert_eq!(classify("alpha"), "https://matched-alpha.example");
+    assert_eq!(classify("beta"), "https://matched-beta.example");
+    assert_eq!(classify("zeta"), "https://matched-none.example");
+}

@@ -52,9 +52,8 @@ export CARGO_INCREMENTAL=0
 # absent on Windows. Returns 0 if the needle is present.
 present() { grep -a -F -q -- "$2" "$1"; }
 
-make_probe() {
-  # $1 = crate name, $2 = the expression that yields the URL string
-  local name="$1" expr="$2" dir="$WORK/$1"
+write_manifest() {
+  local name="$1" dir="$WORK/$1"
   mkdir -p "$dir/src"
   cat > "$dir/Cargo.toml" <<EOF
 [package]
@@ -77,12 +76,48 @@ strip = true
 # Detached from any surrounding workspace.
 [workspace]
 EOF
-  cat > "$dir/src/main.rs" <<EOF
+}
+
+make_probe() {
+  # $1 = crate name, $2 = the expression that yields the URL string
+  local name="$1" expr="$2"
+  write_manifest "$name"
+  cat > "$WORK/$name/src/main.rs" <<EOF
 fn main() {
     let url: &str = $expr;
     // black_box keeps the value (and so the cipher bytes feeding its decode) from being
     // optimised away, without it ever being written out as plain text.
     let n = std::hint::black_box(url).len();
+    std::process::exit((n & 0x7f) as i32);
+}
+EOF
+}
+
+# A probe built around `#[obfuscate_strings]`, not the direct macro. It exercises the two leak
+# shapes a token-level walker got wrong: a literal in a `-> &'static str` accessor (which was
+# passed through as if it were a `static` item) and a `match` on `&str` (whose pattern must stay
+# a pattern, or the build does not compile). The sentinel lives in the accessor's body, so it
+# must be absent from the obfuscated binary; the match proves the pattern case compiles.
+make_attr_probe() {
+  local name="$1"
+  write_manifest "$name"
+  cat > "$WORK/$name/src/main.rs" <<EOF
+#[frus_macros::obfuscate_strings]
+mod endpoints {
+    pub fn base() -> &'static str {
+        "$SENTINEL"
+    }
+    pub fn classify(input: &str) -> u8 {
+        match input {
+            "alpha" => 1,
+            _ => 0,
+        }
+    }
+}
+
+fn main() {
+    let n = std::hint::black_box(endpoints::base()).len()
+        + std::hint::black_box(endpoints::classify("alpha")) as usize;
     std::process::exit((n & 0x7f) as i32);
 }
 EOF
@@ -128,8 +163,9 @@ check_artifact() {
   fi
 }
 
-make_probe plain_probe '"'"$SENTINEL"'"'
-make_probe obf_probe   'frus_macros::obfuscated!("'"$SENTINEL"'")'
+make_probe      plain_probe '"'"$SENTINEL"'"'
+make_probe      obf_probe   'frus_macros::obfuscated!("'"$SENTINEL"'")'
+make_attr_probe attr_probe
 
 HOST_EXT=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST_EXT=".exe" ;; esac
@@ -137,17 +173,25 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST_EXT=".exe" ;; esac
 echo "Building desktop (host) release probes..."
 build plain_probe ""
 build obf_probe ""
-check_artifact "desktop executable" \
+build attr_probe ""
+check_artifact "desktop executable — obfuscated!()" \
   "$CARGO_TARGET_DIR/release/plain_probe$HOST_EXT" \
   "$CARGO_TARGET_DIR/release/obf_probe$HOST_EXT"
+check_artifact "desktop executable — #[obfuscate_strings]" \
+  "$CARGO_TARGET_DIR/release/plain_probe$HOST_EXT" \
+  "$CARGO_TARGET_DIR/release/attr_probe$HOST_EXT"
 
 if rustup target list --installed 2>/dev/null | grep -q '^wasm32-unknown-unknown$'; then
   echo "Building wasm32 release probes..."
   build plain_probe wasm32-unknown-unknown
   build obf_probe wasm32-unknown-unknown
-  check_artifact "wasm32 .wasm" \
+  build attr_probe wasm32-unknown-unknown
+  check_artifact "wasm32 .wasm — obfuscated!()" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/plain_probe.wasm" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/obf_probe.wasm"
+  check_artifact "wasm32 .wasm — #[obfuscate_strings]" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/plain_probe.wasm" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/attr_probe.wasm"
 else
   echo "=== wasm32 .wasm ==="
   echo "  SKIP: wasm32-unknown-unknown target not installed (rustup target add wasm32-unknown-unknown)"

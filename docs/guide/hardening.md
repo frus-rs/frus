@@ -77,9 +77,12 @@ changes what the file *means*. It leaves these alone:
 
 | Left untouched | Why |
 | --- | --- |
+| A literal in a **pattern** — a `match` arm, `if let`, `while let` | A decoded block is not a pattern. The scrutinee and the arm bodies *are* expressions, so those are hidden. |
 | Attribute contents — `#[doc = "…"]`, `#[cfg(…)]` | They are not expressions; a runtime value makes no sense there. |
 | The body of any macro — `println!`, `format!`, `vec!`, one of your own | Each macro's grammar is its own. A `format!` template *must* stay a literal, so the attribute never touches one. |
-| `const` and `static` initializers, `const fn` bodies, `const { … }` blocks | A value decoded at runtime is not a constant. |
+| `const` and `static` initializers, `const fn` bodies, `const { … }` blocks, const generics | A value decoded at runtime is not a constant. |
+
+The attribute reads the parsed syntax tree, not the raw tokens, so a `'static` in a return type or a bound, a `const` generic and a `*const` pointer are seen for what they are and never mistaken for a `const`/`static` item whose body should be left alone.
 
 Two consequences follow from that table, and they are the limits to keep in mind.
 

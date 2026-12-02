@@ -24,12 +24,22 @@ Two macros in `frus-macros`, re-exported from `frus` (and `frus-widgets`):
   `&'static str`. The generated code names only `::std`, so it holds on every platform with no
   runtime crate; the decryption is a short XOR keystream (a splitmix64 generator), one-time and
   cheap.
-- **`#[frus::obfuscate_strings]`** on a module, function or `impl` walks the token stream and
-  routes every string literal through the same path. It deliberately leaves alone the places a
-  runtime value cannot go or a literal is not really text: attribute contents, the body of any
-  nested macro (so a `format!` template stays a literal), and `const`/`static` initializers and
-  `const fn` bodies. **`frus::plain!`** is the opt-out — it hands a literal straight back, and
-  because the attribute never reaches into a macro body it needs no special case.
+- **`#[frus::obfuscate_strings]`** on a module, function or `impl` rewrites every string literal
+  in an **expression** position. It works on the **parsed syntax tree** (a `syn` visitor), not the
+  raw tokens, so each literal is judged by where it actually sits: a literal in a pattern (`match`,
+  `if let`), a `const`/`static` initializer, a `const` block or `const fn` body or a const
+  generic, a type's `'static`, an attribute's contents, and the body of any nested macro (so a
+  `format!` template stays a literal) are all left alone. **`frus::plain!`** is the opt-out — it
+  hands a literal straight back, and because a macro body is opaque to the tree it needs no special
+  case.
+
+  A first cut walked the raw token stream and got two things wrong (caught in review): it fired on
+  any `const`/`static` ident, so a `'static` lifetime (`-> &'static str`), a const generic and a
+  `+ 'static` bound were mistaken for a `const`/`static` item and the code after them was passed
+  through **unchanged — a silent plaintext leak**; and it rewrote literals in pattern position,
+  which does not compile (`match s { "a" => … }`). The syntax-tree visitor fixes both for free: a
+  pattern literal is a `Pat`, not an `Expr`, and a lifetime, a bound and a generic parameter are
+  not items. A probe for each shape is in the strings check, built as a stripped release binary.
 
 The **per-build key** is fresh entropy per literal by default, so two builds never share their
 obfuscation and the same string in two places encrypts differently; it is split into four 16-bit
@@ -88,9 +98,14 @@ documented in the template's manifest, and toggleable (`strip = false`, or the `
   number or a byte string.
 - `frus-macros/tests/obfuscate.rs`: `obfuscated!` round-trips a URL, escapes, unicode and raw
   strings, and yields a `&'static str`; `#[obfuscate_strings]` rewrites a module and a function,
-  leaving a `format!` template, a `plain!` opt-out, a `const` and an attribute alone.
-- `scripts/strings-hardening-check.sh`: the decisive leak check — the sentinel
-  `https://sentinel-passive-check.example/secret-path` is present in the plain desktop
-  executable and `.wasm`, and absent (with no 6+ character chunk of its host or path) from the
-  obfuscated ones; `--apk` extends it to the Android `.so`.
+  leaving a `format!` template, a `plain!` opt-out, a `const` and an attribute alone; the
+  `'static`-return, `+ 'static`-bound and const-generic shapes compile and obfuscate; and a
+  `match`/`if let` on `&str` compiles with its patterns intact. A visitor-level test confirms an
+  expression literal is rewritten while a pattern literal and a `const` initializer are not.
+- `scripts/strings-hardening-check.sh`: the decisive leak check — for **both** `obfuscated!` and
+  `#[obfuscate_strings]` (the latter through a `-> &'static str` accessor, with a `match` on
+  `&str` alongside to prove that shape compiles), the sentinel
+  `https://sentinel-passive-check.example/secret-path` is present in the plain desktop executable
+  and `.wasm`, and absent (with no 6+ character chunk of its host or path) from the obfuscated
+  ones; `--apk` extends it to the Android `.so`.
 - The guide's examples are compiled (and the asserting ones run) as doctests of `frus`.

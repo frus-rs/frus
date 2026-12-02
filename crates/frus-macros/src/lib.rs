@@ -185,12 +185,15 @@ pub fn obfuscated(input: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// It leaves alone the places a runtime value cannot go or a literal is not really text:
-/// attribute contents (`#[doc = "…"]`), the body of any nested macro (`println!`, `format!`,
-/// `vec!`, your own — and `frus::plain!`, the blessed opt-out), and `const`/`static`
-/// initializers and `const fn` bodies. It cannot see a literal another macro produces. Wrap any
-/// literal it skips, and that you still want hidden, with [`obfuscated!`] in an ordinary
-/// expression. See the hardening guide for exactly what it does and does not protect.
+/// It works on the parsed syntax tree, so each literal is judged by where it actually sits, and
+/// it rewrites one only in an **expression** position. It leaves alone the places a runtime value
+/// cannot go or a literal is not really text: a literal in a **pattern** (`match`, `if let`), a
+/// `const`/`static` initializer, a `const` block or `const fn` body or a const generic, a type's
+/// `'static`, attribute contents (`#[doc = "…"]`), and the body of any nested macro (`println!`,
+/// `format!`, `vec!`, your own — and `frus::plain!`, the blessed opt-out). It cannot see a literal
+/// another macro produces. Wrap any literal it skips, and that you still want hidden, with
+/// [`obfuscated!`] in an ordinary expression. See the hardening guide for exactly what it does and
+/// does not protect.
 ///
 /// The same honest limit as [`obfuscated!`] holds: this is passive-inspection hardening, not
 /// secrecy.
