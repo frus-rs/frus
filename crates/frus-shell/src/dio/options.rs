@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::cancel::CancelToken;
 use super::data::RequestData;
 use super::headers::Headers;
 use super::params::{compose_url, ListFormat, Parameters};
@@ -400,6 +401,9 @@ pub struct Options {
     pub extra: Option<Extra>,
     /// See [`BaseOptions::list_format`].
     pub list_format: Option<ListFormat>,
+    /// The token that cancels this request (see [`CancelToken`]).
+    /// [`DioRequest::cancel_token`](super::DioRequest::cancel_token) wins over this one.
+    pub cancel_token: Option<CancelToken>,
 }
 
 impl Options {
@@ -464,6 +468,12 @@ impl Options {
         /// Sets [`list_format`](Options::list_format).
         list_format: ListFormat
     );
+
+    /// Sets [`cancel_token`](Options::cancel_token): a clone of `token`, the same token.
+    pub fn cancel_token(mut self, token: &CancelToken) -> Self {
+        self.cancel_token = Some(token.clone());
+        self
+    }
 
     /// Adds the header `name: value` to this request's headers.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -530,6 +540,7 @@ impl Options {
                 .unwrap_or(base.persistent_connection),
             extra,
             list_format: self.list_format.unwrap_or(base.list_format),
+            cancel_token: self.cancel_token.clone(),
         }
     }
 }
@@ -587,6 +598,10 @@ pub struct RequestOptions {
     pub extra: Extra,
     /// See [`BaseOptions::list_format`].
     pub list_format: ListFormat,
+    /// The token that cancels the request. An engine
+    /// ([`HttpClientAdapter`](super::HttpClientAdapter)) should break the request off when
+    /// it is cancelled; the client stops waiting for the engine either way.
+    pub cancel_token: Option<CancelToken>,
 }
 
 impl Default for RequestOptions {
@@ -695,6 +710,13 @@ impl RequestOptions {
         /// Sets [`list_format`](RequestOptions::list_format).
         list_format: ListFormat
     );
+
+    /// Sets [`cancel_token`](RequestOptions::cancel_token): a clone of `token`, the same
+    /// token.
+    pub fn cancel_token(mut self, token: &CancelToken) -> Self {
+        self.cancel_token = Some(token.clone());
+        self
+    }
 
     /// Adds the header `name: value`.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

@@ -3,11 +3,18 @@
 
 //! The native engine: [`IoHttpClientAdapter`], over `ureq`.
 
+use std::cell::RefCell;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, ShutdownHandle, Transport,
+};
+
 use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
+use super::cancel::{or_cancel, Raced};
 use super::exception::DioException;
 use super::headers::Headers;
 use super::options::{positive, RequestOptions};
@@ -49,6 +56,12 @@ use super::response::{reason_phrase, RedirectRecord, ResponseBody};
 ///   Windows, closing a socket does not always wake a thread blocked reading it: without a
 ///   [`receive_timeout`](super::BaseOptions::receive_timeout), that thread of the blocking
 ///   pool stays until the server answers or drops the connection.
+/// - **A cancelled request** ([`CancelToken`](super::CancelToken)) fails at once with a
+///   [`Cancel`](super::DioExceptionType::Cancel) exception, and its connection is shut
+///   down, which ends the exchange on the blocking pool (the same reservation as above
+///   applies to a read the system does not wake). A request still opening its connection
+///   stops once the connection is open, or its
+///   [`connect_timeout`](super::BaseOptions::connect_timeout) expires.
 pub struct IoHttpClientAdapter {
     /// What new requests go through; `None` once closed.
     agent: Mutex<Option<ureq::Agent>>,
@@ -108,7 +121,7 @@ fn system_trust_store_readable() -> bool {
 impl IoHttpClientAdapter {
     /// An engine with its own pool of connections.
     pub fn new() -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             // The status is the client's to judge, and the redirects are followed below,
             // one at a time, so that each can be recorded.
             .http_status_as_error(false)
@@ -116,8 +129,14 @@ impl IoHttpClientAdapter {
             // `QUERY`, and whatever else a server understands.
             .allow_non_standard_methods(true)
             .tls_config(tls_config())
-            .build()
-            .into();
+            .build();
+        // The usual connections, each one known to the request using it, so that a
+        // cancellation can shut it down.
+        let agent = ureq::Agent::with_parts(
+            config,
+            TrackingConnector(DefaultConnector::new()),
+            DefaultResolver::default(),
+        );
         Self {
             agent: Mutex::new(Some(agent.clone())),
             pool: agent,
@@ -141,17 +160,36 @@ impl HttpClientAdapter for IoHttpClientAdapter {
                     "Can't establish a connection after the adapter was closed.",
                 ));
             };
+            let token = options.cancel_token.clone();
+            if let Some(error) = token.as_ref().and_then(|t| t.error_for(&options)) {
+                return Err(error);
+            }
+            // A cancellation shuts down the connection the exchange is using.
+            let tracker = token.as_ref().map(|_| Arc::new(Tracker::new()));
+            let _listener = token
+                .as_ref()
+                .zip(tracker.clone())
+                .and_then(|(t, tracker)| t.on_cancel(move || tracker.cancel()));
             let body = body.and_then(RequestBody::into_bytes);
             let broken_off = options.clone();
-            let exchange = blocking::unblock(move || run(&agent, options, body));
-            let forced = async move {
+            let exchange = blocking::unblock(move || {
+                let _current = Current::enter(tracker);
+                run(&agent, options, body)
+            });
+            let forced = async {
                 forced.wait().await;
                 Err(DioException::connection_error(
-                    broken_off,
+                    broken_off.clone(),
                     "the client was closed with force while the request was under way",
                 ))
             };
-            futures_lite::future::or(exchange, forced).await
+            let raced = or_cancel(futures_lite::future::or(exchange, forced), token.clone()).await;
+            match raced {
+                Raced::Done(result) => result,
+                Raced::Cancelled => Err(token
+                    .and_then(|t| t.error_for(&broken_off))
+                    .unwrap_or_else(|| DioException::request_cancelled(broken_off, ""))),
+            }
         })
     }
 
@@ -162,6 +200,241 @@ impl HttpClientAdapter for IoHttpClientAdapter {
             // Closes the sockets of the requests under way, which hold clones of the pool.
             self.pool.clone().shutdown();
         }
+    }
+}
+
+/// One connection of the pool, and the request using it now.
+///
+/// A pooled connection passes from request to request: it belongs to the one that used it
+/// last. A request's cancellation shuts down only the connections that are still its own,
+/// so that one it has handed back to the pool (after a redirect's answer, or at the end)
+/// and that another request took is left alone.
+struct Conn {
+    /// The tracker of the request using it, or `None` (a request without a token).
+    owner: Mutex<Option<u64>>,
+    /// Shuts the socket down; set once the socket is open.
+    handle: std::sync::OnceLock<Weak<dyn ShutdownHandle>>,
+}
+
+impl Conn {
+    fn new() -> Self {
+        Self {
+            owner: Mutex::new(None),
+            handle: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn owner(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.owner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn shutdown(&self) {
+        if let Some(handle) = self.handle.get().and_then(Weak::upgrade) {
+            handle.shutdown();
+        }
+    }
+}
+
+/// The connections a cancellable request has used, so that its cancellation can shut the
+/// ones it still holds, from another thread.
+struct Tracker {
+    id: u64,
+    state: Mutex<TrackerState>,
+}
+
+#[derive(Default)]
+struct TrackerState {
+    connections: Vec<Weak<Conn>>,
+    cancelled: bool,
+    /// The exchange is over: none of its connections is its own any more.
+    finished: bool,
+}
+
+impl Tracker {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            state: Mutex::default(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, TrackerState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The request was cancelled: shut the connections that are still its own. The owner
+    /// is checked and the socket shut under the connection's lock, so a connection taken
+    /// meanwhile by another request is either still this one's (and shut before the other
+    /// request sees it, which then opens another) or the other's (and left alone).
+    fn cancel(&self) {
+        let connections = {
+            let mut state = self.state();
+            if state.finished {
+                return;
+            }
+            state.cancelled = true;
+            std::mem::take(&mut state.connections)
+        };
+        for conn in connections.iter().filter_map(Weak::upgrade) {
+            let owner = conn.owner();
+            if *owner == Some(self.id) {
+                conn.shutdown();
+            }
+        }
+    }
+
+    fn finish(&self) {
+        let mut state = self.state();
+        state.finished = true;
+        state.connections.clear();
+    }
+}
+
+thread_local! {
+    /// The tracker of the exchange this thread of the blocking pool is running.
+    static CURRENT: RefCell<Option<Arc<Tracker>>> = const { RefCell::new(None) };
+}
+
+/// The tracker of this thread's exchange, while it runs.
+struct Current;
+
+impl Current {
+    fn enter(tracker: Option<Arc<Tracker>>) -> Current {
+        set_current(tracker);
+        Current
+    }
+}
+
+impl Drop for Current {
+    fn drop(&mut self) {
+        if let Some(tracker) = set_current(None) {
+            tracker.finish();
+        }
+    }
+}
+
+/// Sets this thread's tracker; the previous one.
+#[inline(never)]
+fn set_current(tracker: Option<Arc<Tracker>>) -> Option<Arc<Tracker>> {
+    CURRENT.with(|c| c.replace(tracker))
+}
+
+/// This thread's tracker, if any.
+#[inline(never)]
+fn current() -> Option<Arc<Tracker>> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// The request this thread runs is using `conn`: it becomes its owner (no one, for a
+/// request without a token). A cancelled request's connection is shut at once.
+fn publish(conn: &Arc<Conn>) {
+    let tracker = current();
+    let mut owner = conn.owner();
+    *owner = tracker.as_ref().map(|t| t.id);
+    let Some(tracker) = tracker else {
+        return;
+    };
+    let mut state = tracker.state();
+    if state.finished {
+        return;
+    }
+    if state.cancelled {
+        conn.shutdown();
+        return;
+    }
+    let known = state
+        .connections
+        .iter()
+        .any(|c| std::ptr::eq(c.as_ptr(), Arc::as_ptr(conn)));
+    if !known {
+        state.connections.retain(|c| c.strong_count() > 0);
+        state.connections.push(Arc::downgrade(conn));
+    }
+}
+
+/// The default connector, each connection it opens wrapped so that the request using it
+/// is known: from its opening (before TLS, so the handshake can be broken off too), then
+/// at each read and write, and when the pool hands it to a request.
+#[derive(Debug)]
+struct TrackingConnector(DefaultConnector);
+
+impl Connector<()> for TrackingConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let conn = Arc::new(Conn::new());
+        let register = details.register_shutdown.clone();
+        let opened = conn.clone();
+        let ours = ConnectionDetails {
+            uri: details.uri,
+            addrs: details.addrs.clone(),
+            config: details.config,
+            request_level: details.request_level,
+            resolver: details.resolver,
+            now: details.now,
+            timeout: details.timeout,
+            current_time: details.current_time.clone(),
+            run_connector: details.run_connector.clone(),
+            register_shutdown: Arc::new(move |handle: Weak<dyn ShutdownHandle>| {
+                let _ = opened.handle.set(handle.clone());
+                publish(&opened);
+                register(handle)
+            }),
+        };
+        let transport = self.0.connect(&ours, chained)?;
+        Ok(transport.map(|inner| Box::new(Tracked { inner, conn }) as Box<dyn Transport>))
+    }
+}
+
+/// A connection that tells the request using it: at each read and write, and when the
+/// pool probes it before handing it out (`is_open`, on the thread of the request taking
+/// it).
+struct Tracked {
+    inner: Box<dyn Transport>,
+    conn: Arc<Conn>,
+}
+
+impl std::fmt::Debug for Tracked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Tracked").field(&self.inner).finish()
+    }
+}
+
+impl Transport for Tracked {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        publish(&self.conn);
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn maybe_await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        publish(&self.conn);
+        self.inner.maybe_await_input(timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        publish(&self.conn);
+        self.inner.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        // The pool asks before handing the connection out (and before taking it back):
+        // the request asking owns it from now on, so that the previous owner's
+        // cancellation no longer reaches it.
+        publish(&self.conn);
+        self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
     }
 }
 
@@ -437,6 +710,82 @@ mod tests {
             map_error(ureq::Error::Io(other), &o, Phase::Exchange).kind,
             Kind::ConnectionError
         );
+    }
+
+    /// Stands for a socket: records that it was shut.
+    #[derive(Default)]
+    struct Flag(std::sync::atomic::AtomicBool);
+
+    impl ShutdownHandle for Flag {
+        fn shutdown(&self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Flag {
+        fn shut(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn connection(flag: &Arc<Flag>) -> Arc<Conn> {
+        let conn = Arc::new(Conn::new());
+        let handle: Weak<dyn ShutdownHandle> = Arc::downgrade(flag) as Weak<dyn ShutdownHandle>;
+        let _ = conn.handle.set(handle);
+        conn
+    }
+
+    /// Runs `f` as if on the thread of the request `tracker` stands for.
+    fn as_request(tracker: Option<&Arc<Tracker>>, f: impl FnOnce()) {
+        let previous = set_current(tracker.cloned());
+        f();
+        set_current(previous);
+    }
+
+    #[test]
+    fn a_cancellation_shuts_only_the_connections_still_its_own() {
+        let a = Arc::new(Tracker::new());
+        let b = Arc::new(Tracker::new());
+        let (kept, handed_on, untracked) = (
+            Arc::new(Flag::default()),
+            Arc::new(Flag::default()),
+            Arc::new(Flag::default()),
+        );
+        let (c_kept, c_handed, c_untracked) = (
+            connection(&kept),
+            connection(&handed_on),
+            connection(&untracked),
+        );
+        // A used all three; then the pool handed one to B, one to a request without a
+        // token.
+        as_request(Some(&a), || {
+            publish(&c_kept);
+            publish(&c_handed);
+            publish(&c_untracked);
+        });
+        as_request(Some(&b), || publish(&c_handed));
+        as_request(None, || publish(&c_untracked));
+        a.cancel();
+        assert!(kept.shut());
+        assert!(
+            !handed_on.shut(),
+            "B's connection was shut by A's cancellation"
+        );
+        assert!(!untracked.shut());
+        // A connection a cancelled request touches again is shut at once.
+        let late = Arc::new(Flag::default());
+        as_request(Some(&a), || publish(&connection(&late)));
+        assert!(late.shut());
+        // B's own cancellation still reaches it; a finished request's does not.
+        b.cancel();
+        assert!(handed_on.shut());
+        let c = Arc::new(Tracker::new());
+        let done = Arc::new(Flag::default());
+        let conn = connection(&done);
+        as_request(Some(&c), || publish(&conn));
+        c.finish();
+        c.cancel();
+        assert!(!done.shut());
     }
 
     #[test]

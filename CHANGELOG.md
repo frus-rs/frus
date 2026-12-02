@@ -13,6 +13,22 @@ any release may break.
 
 ## [Unreleased]
 
+- **Dio: interceptors and cancellation** (J873). `dio.interceptors` runs every request
+  through `Interceptor`s: `on_request`, `on_response` and `on_error`, each with a handler to
+  `next`, `resolve` or `reject` (optionally calling the following hooks), in Dio's order and
+  with its short-circuit rules; a hook may wait (it returns a future, and `?` turns any error
+  into a `DioException`), keep its handler to call later, and a panic or a dropped handler
+  fails the request instead of hanging it. `InterceptorsWrapper` builds one from closures
+  (`on_request`, `on_request_async`, …); `QueuedInterceptor` / `QueuedInterceptorsWrapper` run
+  each hook's calls one at a time (refreshing an expired token once for many requests);
+  `LogInterceptor` writes requests, responses and errors to the console (debug builds, or
+  anywhere with `log_print`); the implied content type is now the default
+  `ImplyContentTypeInterceptor`, which `remove_imply_content_type_interceptor` removes. A
+  `CancelToken` (`cancel`, `is_cancelled`, `when_cancel`, `CancelToken::is_cancel`), given with
+  `.cancel_token(&token)` to any number of requests, stops them before they start, while an
+  interceptor runs or waits in a queue, or under way: natively the connection is shut (the
+  blocking thread is freed), on the web the `XMLHttpRequest` is aborted. Without interceptors a
+  request takes the same direct path as before.
 - **Dio, the HTTP client** (J872, `net` feature; JSON with `json`): `frus::dio::Dio` holds
   `BaseOptions` (base address, headers, query parameters, connect/send/receive timeouts,
   response type, content type, `validate_status`, redirects, `extra`, list format) that each
