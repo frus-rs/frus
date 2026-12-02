@@ -4,11 +4,10 @@
 //! **Dio**: the HTTP client for real applications, behind the `net` feature (JSON with
 //! the `json` feature), on every platform.
 //!
-//! A [`Dio`](crate::dio::Dio) holds the configuration every request starts from
-//! ([`BaseOptions`](crate::dio::BaseOptions): a base address, headers, query parameters,
-//! timeouts, how to read responses, which statuses are a success) and the engine
-//! requests go through ([`HttpClientAdapter`](crate::dio::HttpClientAdapter)). Each
-//! request may change any of it with its own [`Options`](crate::dio::Options).
+//! A `Dio` holds the configuration every request starts from (`BaseOptions`: a base
+//! address, headers, query parameters, timeouts, how to read responses, which statuses
+//! are a success) and the engine requests go through (`HttpClientAdapter`). Each request
+//! may change any of it with its own `Options`.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -48,7 +47,7 @@
 //! through the browser's `XMLHttpRequest` (`BrowserHttpClientAdapter`, which documents
 //! what the browser keeps to itself: redirects, the connection step, certificates).
 //!
-//! The older [`Request`](crate::Request) builder and [`fetch`](crate::fetch) shortcut
+//! The older [`crate::Request`] builder and [`crate::fetch`] shortcut
 //! remain, unchanged.
 
 mod adapter;
