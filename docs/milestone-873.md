@@ -215,3 +215,11 @@ signature is unchanged.
   requests; the client keeps working after a cancelled request on a pooled connection; typed
   finishers converting what the hooks changed; a refused status reaching the error hooks; the
   futures still `Send`.
+- The tracking connector was checked by mutation: with the cancellation's socket shutdown
+  disabled, the connection test fails (the server never sees the connection close).
+- In headless Edge, through the XHR engine, against a test server on the PC: an interceptor's
+  header reaching the server, the `LogInterceptor`'s lines in the browser's console, the token
+  refresh (three requests refused together, one refresh, three retries), a request cancelled
+  mid-flight (the server saw the client close the connection about 440 ms after it started:
+  `abort()` was called), an already-cancelled token sending nothing, and a request cancelled
+  while queued behind a `QueuedInterceptor` (it never reached the server).
