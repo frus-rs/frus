@@ -107,8 +107,13 @@ plugin's stubs were J867's, with the old header.
   and the new comment was in all three files. The application went on in the same process.
 - Then the application's label was saved: "Patched src\counter.rs in 9.6 s.", `PLUGIN-CHECK
   v4 J882 stack pid=18448 count=280 …`: hot reload works as before with the watch running.
-- Android, where the message asks for `R`: covered by the unit test, not run on a phone (none
-  was connected).
+- **Android** (the Huawei STK-L21, the same app running with hot reload): the declaration's
+  comment edited again and saved; the run said "The declaration `BatteryPluginApi` of
+  battery_plugin changed: frus wrote BatteryPluginApi.java (Android), BatteryPluginApi.swift
+  (iOS and macOS), BatteryPluginApi.d.ts (the web) again. A patch carries the application's
+  Rust, not a plugin's native code, so the running application still has the old one. `R`
+  starts it again with the new one." The native watch did not report `BatteryPluginApi.java`
+  changing a second time.
 
 ## What is left
 
