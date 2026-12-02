@@ -11,7 +11,7 @@ use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
 use super::exception::DioException;
 use super::headers::Headers;
 use super::options::{positive, RequestOptions};
-use super::params::resolve_location;
+use super::params::{origin, resolve_location};
 use super::response::{reason_phrase, RedirectRecord, ResponseBody};
 
 /// The native engine (desktop, Android, iOS): a blocking HTTP/1.1 client with TLS, run on
@@ -22,24 +22,36 @@ use super::response::{reason_phrase, RedirectRecord, ResponseBody};
 ///   [`send_timeout`](super::BaseOptions::send_timeout) bounds sending the body;
 ///   [`receive_timeout`](super::BaseOptions::receive_timeout) bounds the wait for the
 ///   answer's headers, and each read of the socket after that (so also a pause in the
-///   body).
+///   body). When the system itself gives up on a connection (no timeout set), the failure
+///   is a [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) until the
+///   answer's headers are in, and a
+///   [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout) while the body is read.
 /// - **Redirects** are followed here, one request at a time, which is how each is
 ///   recorded: `301`, `302`, `303`, `307` and `308` for a `GET` or a `HEAD`, and `303` for
 ///   a `POST` (which becomes a `GET`, its body dropped). Other methods get the redirect
 ///   itself as their answer. Going round in a circle, or past
 ///   [`max_redirects`](super::BaseOptions::max_redirects), is an
-///   [`Unknown`](super::DioExceptionType::Unknown) failure.
+///   [`Unknown`](super::DioExceptionType::Unknown) failure. A redirect to another origin
+///   (scheme, host or port) does not carry the credentials along: `Authorization`,
+///   `Proxy-Authorization`, `Cookie` and their kin are dropped.
 /// - **Connections** are pooled and kept open between requests unless
 ///   [`persistent_connection`](super::BaseOptions::persistent_connection) is off.
 /// - **Status text**: the server's own reason phrase is not kept by the client; the
 ///   [`status_message`](super::Response::status_message) is the standard text of the code.
-/// - A **certificate** the platform's roots do not trust fails the request with a
+/// - **Certificates** are checked against the system's trust store on Windows, macOS,
+///   Linux and iOS, and against a bundled copy of the Mozilla root certificates on Android.
+///   A certificate refused (unknown issuer, expired, another name) fails the request with a
 ///   [`BadCertificate`](super::DioExceptionType::BadCertificate).
+/// - **`close(true)`** fails the requests under way at once and closes their sockets. On
+///   Windows, closing a socket does not always wake a thread blocked reading it: without a
+///   [`receive_timeout`](super::BaseOptions::receive_timeout), that thread of the blocking
+///   pool stays until the server answers or drops the connection.
 pub struct IoHttpClientAdapter {
+    /// What new requests go through; `None` once closed.
     agent: Mutex<Option<ureq::Agent>>,
-    // Set by `close(true)`: the requests under way stop waiting at once. Closing a socket
-    // does not wake a read blocked on it everywhere (Windows), so the future does not
-    // rely on that.
+    /// The same pool, kept to shut it down even after `close(false)` took `agent`.
+    pool: ureq::Agent,
+    /// Set by `close(true)`: the requests under way stop waiting at once.
     forced: Arc<async_lock::OnceCell<()>>,
 }
 
@@ -56,6 +68,16 @@ impl std::fmt::Debug for IoHttpClientAdapter {
     }
 }
 
+/// The trust store certificates are checked against: the system's where the platform
+/// verifier is built in, the bundled roots elsewhere (Android).
+fn tls_config() -> ureq::tls::TlsConfig {
+    #[cfg(not(target_os = "android"))]
+    let roots = ureq::tls::RootCerts::PlatformVerifier;
+    #[cfg(target_os = "android")]
+    let roots = ureq::tls::RootCerts::WebPki;
+    ureq::tls::TlsConfig::builder().root_certs(roots).build()
+}
+
 impl IoHttpClientAdapter {
     /// An engine with its own pool of connections.
     pub fn new() -> Self {
@@ -66,10 +88,12 @@ impl IoHttpClientAdapter {
             .max_redirects(0)
             // `QUERY`, and whatever else a server understands.
             .allow_non_standard_methods(true)
+            .tls_config(tls_config())
             .build()
             .into();
         Self {
-            agent: Mutex::new(Some(agent)),
+            agent: Mutex::new(Some(agent.clone())),
+            pool: agent,
             forced: Arc::new(async_lock::OnceCell::new()),
         }
     }
@@ -105,13 +129,11 @@ impl HttpClientAdapter for IoHttpClientAdapter {
     }
 
     fn close(&self, force: bool) {
-        let agent = self.agent.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.agent.lock().unwrap_or_else(|e| e.into_inner()).take();
         if force {
             let _ = self.forced.set_blocking(());
-        }
-        if let (Some(agent), true) = (agent, force) {
-            // Breaks off the requests under way, which hold clones of the same pool.
-            agent.shutdown();
+            // Closes the sockets of the requests under way, which hold clones of the pool.
+            self.pool.clone().shutdown();
         }
     }
 }
@@ -122,6 +144,25 @@ fn is_redirect(status: u16, method: &str) -> bool {
         "GET" | "HEAD" => matches!(status, 301 | 302 | 303 | 307 | 308),
         "POST" => status == 303,
         _ => false,
+    }
+}
+
+/// The headers that carry credentials: never sent on to another origin.
+const CREDENTIAL_HEADERS: [&str; 6] = [
+    "authorization",
+    "www-authenticate",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "cookie",
+    "cookie2",
+];
+
+/// Drops the credentials from `headers` when a redirect leaves the origin of `from`.
+fn strip_on_cross_origin(headers: &mut Headers, from: &str, to: &str) {
+    if origin(from) != origin(to) {
+        for name in CREDENTIAL_HEADERS {
+            headers.remove_all(name);
+        }
     }
 }
 
@@ -157,6 +198,7 @@ fn run(
                 headers.remove_all(Headers::CONTENT_TYPE_HEADER);
                 headers.remove_all(Headers::CONTENT_LENGTH_HEADER);
             }
+            strip_on_cross_origin(&mut headers, &url, &next);
             redirects.push(RedirectRecord::new(status, method.clone(), next.clone()));
             url = next;
             continue;
@@ -167,6 +209,13 @@ fn run(
         response.redirects = redirects;
         return Ok(response);
     }
+}
+
+/// Where a failure happened: until the answer's headers are in, or while its body is read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Exchange,
+    Body,
 }
 
 /// One request and its answer.
@@ -195,7 +244,7 @@ fn exchange(
             agent.run(configure(agent, options, request))
         }
     };
-    let mut response = result.map_err(|e| map_error(e, options))?;
+    let mut response = result.map_err(|e| map_error(e, options, Phase::Exchange))?;
     let status = response.status().as_u16();
     let mut response_headers = Headers::new();
     for (name, value) in response.headers() {
@@ -206,7 +255,7 @@ fn exchange(
         .body_mut()
         .as_reader()
         .read_to_end(&mut bytes)
-        .map_err(|e| map_error(ureq::Error::from(e), options))?;
+        .map_err(|e| map_error(ureq::Error::from(e), options, Phase::Body))?;
     Ok((status, response_headers, bytes))
 }
 
@@ -229,13 +278,43 @@ fn configure<S: ureq::AsSendBody>(
         .build()
 }
 
+/// Whether the TLS stack refused the server's certificate.
+fn refused_certificate(error: &ureq::Error) -> bool {
+    fn is_certificate(e: &rustls::Error) -> bool {
+        matches!(
+            e,
+            rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented
+        )
+    }
+    match error {
+        ureq::Error::Rustls(e) => is_certificate(e),
+        ureq::Error::Io(e) => {
+            // The handshake's error travels inside an I/O error; follow its sources.
+            let mut source: Option<&(dyn std::error::Error + 'static)> =
+                e.get_ref().map(|inner| inner as _);
+            while let Some(s) = source {
+                if let Some(r) = s.downcast_ref::<rustls::Error>() {
+                    return is_certificate(r);
+                }
+                if let Some(u) = s.downcast_ref::<ureq::Error>() {
+                    return refused_certificate(u);
+                }
+                source = s.source();
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The client's error as a [`DioException`] of the right kind.
-fn map_error(error: ureq::Error, options: &RequestOptions) -> DioException {
+fn map_error(error: ureq::Error, options: &RequestOptions, phase: Phase) -> DioException {
     use super::exception::DioExceptionType as Kind;
     use ureq::Timeout;
     let limit = |d: Option<Duration>| positive(d).unwrap_or_default();
     let options = options.clone();
     let exception = match &error {
+        _ if refused_certificate(&error) => DioException::bad_certificate(options),
         ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
             DioException::connection_timeout(limit(options.connect_timeout), options)
         }
@@ -245,25 +324,22 @@ fn map_error(error: ureq::Error, options: &RequestOptions) -> DioException {
         ureq::Error::Timeout(Timeout::RecvResponse | Timeout::RecvBody | Timeout::PerRead) => {
             DioException::receive_timeout(limit(options.receive_timeout), options)
         }
-        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-            DioException::connection_timeout(limit(options.connect_timeout), options)
-        }
+        // The system gave up (no timeout of ours was set): by the phase it happened in.
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => match phase {
+            Phase::Exchange => {
+                DioException::connection_timeout(limit(options.connect_timeout), options)
+            }
+            Phase::Body => DioException::receive_timeout(limit(options.receive_timeout), options),
+        },
         ureq::Error::Io(e) => DioException::connection_error(options, e),
         ureq::Error::HostNotFound => DioException::connection_error(options, "host not found"),
         ureq::Error::ConnectionFailed | ureq::Error::ConnectProxyFailed(_) => {
             DioException::connection_error(options, &error)
         }
-        _ => {
-            let text = error.to_string();
-            let lower = text.to_ascii_lowercase();
-            if lower.contains("certificate") || lower.contains("unknownissuer") {
-                DioException::bad_certificate(options)
-            } else if lower.contains("tls") || lower.contains("handshake") {
-                DioException::connection_error(options, &text)
-            } else {
-                DioException::new(options).with_kind(Kind::Unknown)
-            }
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => {
+            DioException::connection_error(options, &error)
         }
+        _ => DioException::new(options).with_kind(Kind::Unknown),
     };
     exception.with_error(error.to_string())
 }
@@ -271,6 +347,7 @@ fn map_error(error: ureq::Error, options: &RequestOptions) -> DioException {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dio::DioExceptionType as Kind;
 
     #[test]
     fn which_redirects_are_followed() {
@@ -284,9 +361,8 @@ mod tests {
 
     #[test]
     fn timeouts_map_to_their_kind() {
-        use crate::dio::DioExceptionType as Kind;
         let o = RequestOptions::new("");
-        let kind = |t| map_error(ureq::Error::Timeout(t), &o).kind;
+        let kind = |t| map_error(ureq::Error::Timeout(t), &o, Phase::Exchange).kind;
         assert_eq!(kind(ureq::Timeout::Connect), Kind::ConnectionTimeout);
         assert_eq!(kind(ureq::Timeout::Resolve), Kind::ConnectionTimeout);
         assert_eq!(kind(ureq::Timeout::SendBody), Kind::SendTimeout);
@@ -294,12 +370,63 @@ mod tests {
         assert_eq!(kind(ureq::Timeout::RecvResponse), Kind::ReceiveTimeout);
         assert_eq!(kind(ureq::Timeout::PerRead), Kind::ReceiveTimeout);
         assert_eq!(
-            map_error(ureq::Error::HostNotFound, &o).kind,
+            map_error(ureq::Error::HostNotFound, &o, Phase::Exchange).kind,
             Kind::ConnectionError
         );
         assert_eq!(
-            map_error(ureq::Error::BadUri("x".into()), &o).kind,
+            map_error(ureq::Error::BadUri("x".into()), &o, Phase::Exchange).kind,
             Kind::Unknown
         );
+    }
+
+    #[test]
+    fn a_system_timeout_is_told_by_its_phase() {
+        let o = RequestOptions::new("");
+        let timed_out = || ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert_eq!(
+            map_error(timed_out(), &o, Phase::Exchange).kind,
+            Kind::ConnectionTimeout
+        );
+        assert_eq!(
+            map_error(timed_out(), &o, Phase::Body).kind,
+            Kind::ReceiveTimeout
+        );
+    }
+
+    #[test]
+    fn a_refused_certificate_inside_an_io_error_is_a_bad_certificate() {
+        let o = RequestOptions::new("");
+        let refused = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        let io = std::io::Error::new(std::io::ErrorKind::InvalidData, refused);
+        assert_eq!(
+            map_error(ureq::Error::Io(io), &o, Phase::Exchange).kind,
+            Kind::BadCertificate
+        );
+        let other =
+            std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::DecryptError);
+        assert_eq!(
+            map_error(ureq::Error::Io(other), &o, Phase::Exchange).kind,
+            Kind::ConnectionError
+        );
+    }
+
+    #[test]
+    fn credentials_stay_within_their_origin() {
+        let base: Headers = [
+            ("Authorization", "Bearer x"),
+            ("Cookie", "a=1"),
+            ("Proxy-Authorization", "p"),
+            ("Accept", "*/*"),
+        ]
+        .into();
+        let mut same = base.clone();
+        strip_on_cross_origin(&mut same, "http://a.com/x", "http://A.com:80/y");
+        assert_eq!(same, base);
+        for to in ["https://a.com/y", "http://b.com/y", "http://a.com:8080/y"] {
+            let mut h = base.clone();
+            strip_on_cross_origin(&mut h, "http://a.com/x", to);
+            assert_eq!(h.len(), 1, "{to}");
+            assert_eq!(h.value("accept"), Some("*/*"));
+        }
     }
 }

@@ -81,28 +81,62 @@ pool like `Request`. One agent per adapter, so connections are pooled.
   and Dio's `RedirectRecord` has the status and method too. So ureq follows none
   (`max_redirects(0)`), and the adapter loops: the same rules as the client Dio runs on
   (`GET`/`HEAD` follow 301, 302, 303, 307, 308; `POST` follows 303 as a `GET`; other methods
-  get the redirect itself), the limit, and loop detection.
-- **`close(force)`** takes the agent; with `force` it calls `Agent::shutdown`, which closes the
-  sockets, and wakes every request under way, which then fails with a `ConnectionError` at
+  get the redirect itself), the limit, and loop detection. A redirect to another origin
+  (scheme, host or port) drops `Authorization`, `WWW-Authenticate`, `Proxy-Authorization`,
+  `Proxy-Authenticate`, `Cookie` and `Cookie2`, as the client Dio runs on does (a review
+  found them sent on to another host). `Location` is resolved as RFC 3986
+  says (a scheme is a scheme prefix, not any `://` in the string, so
+  `/login?next=https://…` stays relative).
+- **Addresses are made valid** the way a lenient parser does: a space, a quote or a
+  non-ASCII letter in the path or the query is percent-encoded, the escapes already there
+  are kept, and the dot segments are removed (`search/hello world` used to fail, `Zoë` went
+  out as raw UTF-8).
+- **`close(force)`** shuts the pool down with `Agent::shutdown` (a clone kept for that, so
+  `close(false)` then `close(true)` still breaks off), which closes the sockets, and wakes every request under way, which then fails with a `ConnectionError` at
   once. The wake is needed: on Windows, shutting a socket down does not wake a read blocked on
-  it, and the test of `close(true)` waited for the server until it was added.
+  it, and the test of `close(true)` waited for the server until it was added. Without a
+  `receive_timeout`, such a blocked read keeps its blocking-pool thread until the server answers
+  or drops the connection; ureq gives no handle to the socket to do better. Documented.
+- **A system timeout** (no timeout of ours set) is a `ConnectionTimeout` before the answer's
+  headers and a `ReceiveTimeout` while the body is read. ureq does not say whether an error
+  before the headers came from connecting or from waiting, so that half is a judgement.
 - **Status text**: ureq does not keep the server's reason phrase, so `status_message` is the
   standard text of the code. Documented.
-- **Certificates**: a TLS failure naming the certificate is a `BadCertificate`; the hook to
-  accept or refuse one is 875.
+- **Certificates**: the handshake's errors arrive inside an I/O error; the `rustls::Error`
+  behind it is looked for, and a refused certificate is a `BadCertificate` (the first version
+  read the message and missed them). The trust store is the system's on Windows, macOS,
+  Linux and iOS (ureq's `platform-verifier`), as the platforms' own clients do. Android keeps
+  the bundled Mozilla roots: its platform verifier needs a Java component in the APK and an
+  initialisation over JNI, which is left for later. The hook to accept or refuse a
+  certificate is 875.
 
 ### The web engine
 
 `BrowserHttpClientAdapter` over `XMLHttpRequest`, not `fetch`: 874 needs upload and download
-progress, which only XHR reports, and XHR has a timeout. It follows Dio's browser engine: the
-native XHR timeout is connect + receive; a connect timer fires only if no header has arrived;
-the headers and each progress event restart the receive timer (so a server slow to start
+progress, which only XHR reports. The timeouts are the engine's own timers, not XHR's
+`timeout` (which caps the whole request, so a connect-only timeout used to end long downloads
+as a "receive timeout of 0 ns"): a connect timer fires only if no header has arrived; the
+headers and each progress event restart the receive timer, which starts at the sending when
+there is no connect timeout (so a server slow to start
 answering is a connection timeout in the browser, which cannot tell connecting from waiting,
 and a receive timeout natively: documented); the send timeout watches upload progress (which,
 like there, makes a cross-origin request preflighted, so it is only armed when asked for).
 What the browser keeps to itself is documented on the type: redirects are always followed
-and hidden (`redirects` stays empty, `is_redirect` compares addresses), there is no separate
+and hidden (`redirects` stays empty, `is_redirect` compares `responseURL` with the address
+as the browser writes it, `new URL(uri, location).href`), there is no separate
 connection step, no certificate hook, and forbidden headers are the browser's.
+
+A request's future may be dropped while the request is under way: a guard then clears the
+timers, detaches the handlers before their closures are freed, aborts the request and
+forgets it (without it, a late event called a freed closure).
+
+### Room for what comes next
+
+- **Cancellation (873)** travels in `RequestOptions`, which is `#[non_exhaustive]`: a
+  `cancel_token: Option<CancelToken>` field, which the engines watch. `HttpClientAdapter::fetch`
+  keeps its signature.
+- **Streamed bodies (874)**: `RequestBody` and `ResponseBody` give their bytes as `Option`
+  (`as_bytes`, `bytes`, `into_bytes`), `None` being the answer a stream will give.
 
 ## Alternatives weighed
 
@@ -130,6 +164,10 @@ connection step, no certificate hook, and forbidden headers are the browser's.
   never reads, receive via a late answer), a refused connection, redirects followed and
   recorded, limited, looping and left unfollowed, `303` after a `POST`, JSON/plain/bytes and
   typed decoding, a form body, JSON data, `Connection: close`, `close` and `close(true)`,
-  `fetch`, an invalid method, a swapped engine, and that requests are `Send`.
+  `fetch`, an invalid method, a swapped engine, and that requests are `Send`; after the
+  review: credentials dropped on a cross-origin redirect and kept on a same-origin one, a
+  relative `Location` with an address in its query, percent-encoded paths, a self-signed
+  certificate refused as `BadCertificate` (a TLS server on a loopback port, certificate made
+  by `rcgen`), `fetch` after `close`, `close(false)` then `close(true)`, and a dropped request.
 - On the phone (Huawei STK-L21) through `adb reverse`, and in headless Edge through the XHR
   engine: a JSON GET, a JSON POST read back into a type, and a receive timeout.

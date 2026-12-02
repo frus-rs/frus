@@ -22,23 +22,25 @@ use super::response::ResponseBody;
 /// The browser keeps some decisions to itself, and this engine says so rather than
 /// pretending:
 ///
-/// - **Redirects** are always followed by the browser, which does not say which ones:
+/// - **Redirects** are always followed by the browser, which does not say which ones
+///   (it also drops `Authorization` on a redirect to another origin):
 ///   [`follow_redirects`](super::BaseOptions::follow_redirects) and
 ///   [`max_redirects`](super::BaseOptions::max_redirects) have no effect,
 ///   [`redirects`](super::Response::redirects) stays empty, and
 ///   [`is_redirect`](super::Response::is_redirect) tells whether the final address differs
 ///   from the one asked for.
-/// - **Timeouts**: the browser has no separate connection step. The
+/// - **Timeouts** are kept by the engine (the request's own `timeout` is not used): the
+///   browser has no separate connection step, so the
 ///   [`connect_timeout`](super::BaseOptions::connect_timeout) is the time until the answer's
-///   headers start to arrive, so a server slower than that to start answering is a
+///   headers start to arrive, and a server slower than that to start answering is a
 ///   [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) here (natively, a
 ///   [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout)). The
 ///   [`receive_timeout`](super::BaseOptions::receive_timeout) starts when the headers
-///   arrive and is restarted by each piece of the body; without a connect timeout it also
-///   bounds the wait for the headers (the request's own `timeout` is the sum of both). The
-///   [`send_timeout`](super::BaseOptions::send_timeout) is measured from the first upload
-///   progress event, and watching the upload makes a cross-origin request one the browser
-///   checks first with an `OPTIONS` request (a "preflight").
+///   arrive and is restarted by each piece of the body; without a connect timeout it starts
+///   when the request is sent, so it also bounds the wait for the headers. Neither caps the
+///   whole request. The [`send_timeout`](super::BaseOptions::send_timeout) is measured from
+///   the first upload progress event, and watching the upload makes a cross-origin request
+///   one the browser checks first with an `OPTIONS` request (a "preflight").
 /// - **Certificates** are the browser's: there is no hook to refuse one, and a refused one is
 ///   a [`ConnectionError`](super::DioExceptionType::ConnectionError), the only thing the
 ///   browser reports.
@@ -90,7 +92,6 @@ enum Outcome {
     Load,
     Error,
     Abort,
-    NativeTimeout,
     ConnectTimeout,
     SendTimeout,
     ReceiveTimeout,
@@ -151,6 +152,80 @@ impl HttpClientAdapter for BrowserHttpClientAdapter {
 const HEADERS_RECEIVED: u16 = 2;
 const DONE: u16 = 4;
 
+/// A pending `setTimeout`, cleared on demand.
+#[derive(Clone)]
+struct Timer {
+    window: web_sys::Window,
+    handle: Rc<Cell<Option<i32>>>,
+}
+
+impl Timer {
+    fn new(window: &web_sys::Window) -> Self {
+        Self {
+            window: window.clone(),
+            handle: Rc::new(Cell::new(None)),
+        }
+    }
+
+    /// Arms the timer to call `f` after `after`, replacing a pending call.
+    fn arm(&self, f: &js_sys::Function, after: Duration) {
+        self.clear();
+        let ms = after.as_millis().min(i32::MAX as u128) as i32;
+        self.handle.set(
+            self.window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(f, ms)
+                .ok(),
+        );
+    }
+
+    fn clear(&self) {
+        if let Some(handle) = self.handle.take() {
+            self.window.clear_timeout_with_handle(handle);
+        }
+    }
+}
+
+/// Undoes everything a request set up, whether it ended or its future was dropped before
+/// it did: the timers are cleared, the handlers detached (before the closures they point
+/// to are freed), an unfinished request aborted, and the request forgotten by the engine.
+struct Cleanup {
+    xhr: web_sys::XmlHttpRequest,
+    timers: Vec<Timer>,
+    active: Rc<RefCell<Vec<web_sys::XmlHttpRequest>>>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for timer in &self.timers {
+            timer.clear();
+        }
+        let xhr = &self.xhr;
+        xhr.set_onload(None);
+        xhr.set_onerror(None);
+        xhr.set_onabort(None);
+        xhr.set_ontimeout(None);
+        xhr.set_onprogress(None);
+        xhr.set_onreadystatechange(None);
+        if let Ok(upload) = xhr.upload() {
+            upload.set_onprogress(None);
+        }
+        let state = xhr.ready_state();
+        if state != 0 && state != DONE {
+            let _ = xhr.abort();
+        }
+        self.active.borrow_mut().retain(|x| x != xhr);
+    }
+}
+
+/// The address the browser would request for `uri`, written the way it writes addresses
+/// (`new URL(uri, location).href`): what `responseURL` is compared with.
+fn absolute(window: &web_sys::Window, uri: &str) -> String {
+    let base = window.location().href().unwrap_or_default();
+    web_sys::Url::new_with_base(uri, &base)
+        .map(|u| u.href())
+        .unwrap_or_else(|_| uri.to_string())
+}
+
 async fn send(
     options: RequestOptions,
     body: Option<RequestBody>,
@@ -183,10 +258,6 @@ async fn send(
     let connect = positive(options.connect_timeout);
     let send_limit = positive(options.send_timeout);
     let receive = positive(options.receive_timeout);
-    let total = connect.unwrap_or_default() + receive.unwrap_or_default();
-    if !total.is_zero() {
-        xhr.set_timeout(total.as_millis().min(u32::MAX as u128) as u32);
-    }
 
     let settle = Rc::new(Settle {
         outcome: Cell::new(None),
@@ -196,11 +267,12 @@ async fn send(
         *settle.resolve.borrow_mut() = Some(resolve);
     });
 
-    // Every handler and timer below lives until the request has ended.
+    // The closures live until the request has ended; `cleanup`, declared after them, is
+    // dropped before them, so nothing can call a freed closure.
     let mut handlers: Vec<Closure<dyn FnMut()>> = Vec::new();
+    let connect_timer = Timer::new(&window);
+    let receive_timer = Timer::new(&window);
     let headers_received = Rc::new(Cell::new(false));
-    let connect_timer: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
-    let receive_timer: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
 
     let on = |outcome: Outcome| {
         let settle = settle.clone();
@@ -215,34 +287,21 @@ async fn send(
     let abort = on(Outcome::Abort);
     xhr.set_onabort(Some(abort.as_ref().unchecked_ref()));
     handlers.push(abort);
-    let native_timeout = on(Outcome::NativeTimeout);
-    xhr.set_ontimeout(Some(native_timeout.as_ref().unchecked_ref()));
-    handlers.push(native_timeout);
-
-    let set_timer = |callback: &Closure<dyn FnMut()>, after: Duration| -> Option<i32> {
-        window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.as_ref().unchecked_ref(),
-                after.as_millis().min(i32::MAX as u128) as i32,
-            )
-            .ok()
-    };
 
     // The connection timeout: no header yet when it rings.
-    if let Some(limit) = connect {
+    let connect_ring = connect.map(|_| {
         let xhr2 = xhr.clone();
         let s = settle.clone();
-        let ring = Closure::<dyn FnMut()>::new(move || {
+        Closure::<dyn FnMut()>::new(move || {
             if xhr2.ready_state() < HEADERS_RECEIVED && s.outcome.get().is_none() {
                 s.finish(Outcome::ConnectTimeout);
                 let _ = xhr2.abort();
             }
-        });
-        connect_timer.set(set_timer(&ring, limit));
-        handlers.push(ring);
-    }
+        })
+    });
 
-    // The receive timeout: restarted by each piece of the body.
+    // The receive timeout: from the headers, restarted by each piece of the body (and from
+    // the sending when there is no connection timeout to bound the wait for the headers).
     let receive_ring = receive.map(|_| {
         let xhr2 = xhr.clone();
         let s = settle.clone();
@@ -253,33 +312,24 @@ async fn send(
             }
         })
     });
-    {
-        let window2 = window.clone();
-        let connect_timer2 = connect_timer.clone();
-        let receive_timer2 = receive_timer.clone();
-        let receive_fn: Option<js_sys::Function> = receive_ring
-            .as_ref()
-            .map(|c| c.as_ref().unchecked_ref::<js_sys::Function>().clone());
-        // Something arrived (the headers, a piece of the body): the connection is made, and
-        // the receive timeout starts over.
-        let on_data: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(handle) = connect_timer2.take() {
-                window2.clear_timeout_with_handle(handle);
-            }
+    let receive_fn: Option<js_sys::Function> = receive_ring
+        .as_ref()
+        .map(|c| c.as_ref().unchecked_ref::<js_sys::Function>().clone());
+
+    // Something arrived (the headers, a piece of the body): the connection is made, and
+    // the receive timeout starts over.
+    let on_data: Rc<dyn Fn()> = {
+        let connect_timer = connect_timer.clone();
+        let receive_timer = receive_timer.clone();
+        let receive_fn = receive_fn.clone();
+        Rc::new(move || {
+            connect_timer.clear();
             if let (Some(f), Some(limit)) = (&receive_fn, receive) {
-                if let Some(handle) = receive_timer2.take() {
-                    window2.clear_timeout_with_handle(handle);
-                }
-                receive_timer2.set(
-                    window2
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(
-                            f,
-                            limit.as_millis().min(i32::MAX as u128) as i32,
-                        )
-                        .ok(),
-                );
+                receive_timer.arm(f, limit);
             }
-        });
+        })
+    };
+    {
         let on_progress = on_data.clone();
         let progress = Closure::<dyn FnMut()>::new(move || on_progress());
         xhr.set_onprogress(Some(progress.as_ref().unchecked_ref()));
@@ -289,11 +339,12 @@ async fn send(
         // request to DONE before reporting it.
         let xhr2 = xhr.clone();
         let flag = headers_received.clone();
+        let on_headers = on_data.clone();
         let state = Closure::<dyn FnMut()>::new(move || {
             let s = xhr2.ready_state();
             if (HEADERS_RECEIVED..DONE).contains(&s) && !flag.get() {
                 flag.set(true);
-                on_data();
+                on_headers();
             }
         });
         xhr.set_onreadystatechange(Some(state.as_ref().unchecked_ref()));
@@ -308,12 +359,9 @@ async fn send(
         let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let xhr2 = xhr.clone();
         let s = settle.clone();
-        let window2 = window.clone();
-        let connect_timer2 = connect_timer.clone();
+        let connect_timer = connect_timer.clone();
         let progress = Closure::<dyn FnMut()>::new(move || {
-            if let Some(handle) = connect_timer2.take() {
-                window2.clear_timeout_with_handle(handle);
-            }
+            connect_timer.clear();
             let start = started.get().unwrap_or_else(|| {
                 let now = Instant::now();
                 started.set(Some(now));
@@ -329,6 +377,18 @@ async fn send(
     }
 
     active.borrow_mut().push(xhr.clone());
+    let _cleanup = Cleanup {
+        xhr: xhr.clone(),
+        timers: vec![connect_timer.clone(), receive_timer.clone()],
+        active: active.clone(),
+    };
+
+    if let (Some(ring), Some(limit)) = (&connect_ring, connect) {
+        connect_timer.arm(ring.as_ref().unchecked_ref(), limit);
+    }
+    if let (Some(f), Some(limit), None) = (&receive_fn, receive, connect) {
+        receive_timer.arm(f, limit);
+    }
     let sent = match &body {
         Some(bytes) if options.method != "GET" && options.method != "HEAD" => {
             let array = js_sys::Uint8Array::from(bytes.as_slice());
@@ -342,26 +402,6 @@ async fn send(
     }
 
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-
-    // Disarm everything before the handlers are dropped.
-    if let Some(handle) = connect_timer.take() {
-        window.clear_timeout_with_handle(handle);
-    }
-    if let Some(handle) = receive_timer.take() {
-        window.clear_timeout_with_handle(handle);
-    }
-    xhr.set_onload(None);
-    xhr.set_onerror(None);
-    xhr.set_onabort(None);
-    xhr.set_ontimeout(None);
-    xhr.set_onprogress(None);
-    xhr.set_onreadystatechange(None);
-    if let Ok(upload) = xhr.upload() {
-        upload.set_onprogress(None);
-    }
-    active.borrow_mut().retain(|x| x != &xhr);
-    drop(handlers);
-    drop(receive_ring);
 
     let outcome = settle.outcome.get().unwrap_or(Outcome::Error);
     let limit = |d: Option<Duration>| d.unwrap_or_default();
@@ -384,20 +424,14 @@ async fn send(
             let mut response = ResponseBody::from_bytes(bytes, status).headers(headers);
             response.status_message = xhr.status_text().ok().filter(|s| !s.is_empty());
             let final_url = xhr.response_url();
-            response.is_redirect =
-                status == 301 || status == 302 || (!final_url.is_empty() && final_url != uri);
+            response.is_redirect = status == 301
+                || status == 302
+                || (!final_url.is_empty() && final_url != absolute(&window, &uri));
             Ok(response)
         }
         Outcome::ConnectTimeout => Err(DioException::connection_timeout(limit(connect), options)),
         Outcome::SendTimeout => Err(DioException::send_timeout(limit(send_limit), options)),
         Outcome::ReceiveTimeout => Err(DioException::receive_timeout(limit(receive), options)),
-        Outcome::NativeTimeout => {
-            if !headers_received.get() && connect.is_some() {
-                Err(DioException::connection_timeout(limit(connect), options))
-            } else {
-                Err(DioException::receive_timeout(limit(receive), options))
-            }
-        }
         Outcome::Abort => Err(DioException::connection_error(
             options,
             "the request was aborted (the client was closed with force)",

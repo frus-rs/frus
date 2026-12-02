@@ -179,14 +179,14 @@ impl ResponseBody {
         self
     }
 
-    /// The body.
-    pub fn bytes(&self) -> &[u8] {
-        &self.body
+    /// The body, when it is held in memory (a streamed body, to come, is not).
+    pub fn bytes(&self) -> Option<&[u8]> {
+        Some(&self.body)
     }
 
-    /// The body, owned.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.body
+    /// The body, owned, when it is held in memory.
+    pub fn into_bytes(self) -> Option<Vec<u8>> {
+        Some(self.body)
     }
 
     /// Splits off the body; the rest becomes a response with no data.

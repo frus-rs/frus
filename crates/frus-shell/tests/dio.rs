@@ -691,3 +691,162 @@ fn requests_are_send() {
     is_send(&dio.get("x").text());
     is_send(&dio);
 }
+
+#[test]
+fn credentials_do_not_follow_a_redirect_to_another_origin() {
+    // Another origin: same machine, another host name and port.
+    let (other, other_log) = echo();
+    let other_port = other
+        .trim_end_matches('/')
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .to_string();
+    let target = format!("http://localhost:{other_port}/landing");
+    let (base, log) = serve(move |seen| match seen.target.as_str() {
+        "/away" => Reply::new(302, "").header("Location", &target),
+        "/here" => Reply::new(302, "").header("Location", "/stay"),
+        _ => Reply::new(200, "stayed"),
+    });
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .header("Authorization", "Bearer secret")
+            .header("Cookie", "session=1")
+            .header("X-Trace", "kept"),
+    );
+    block(dio.get("away")).unwrap();
+    let landed = &other_log.lock().unwrap()[0];
+    assert_eq!(landed.target, "/landing");
+    assert_eq!(landed.header("authorization"), None);
+    assert_eq!(landed.header("cookie"), None);
+    assert_eq!(landed.header("x-trace"), Some("kept"));
+
+    // The same origin keeps them.
+    block(dio.get("here")).unwrap();
+    let seen = log.lock().unwrap();
+    let stayed = seen.iter().find(|s| s.target == "/stay").unwrap();
+    assert_eq!(stayed.header("authorization"), Some("Bearer secret"));
+    assert_eq!(stayed.header("cookie"), Some("session=1"));
+}
+
+#[test]
+fn a_relative_location_with_an_address_in_its_query() {
+    let (base, log) = serve(|seen| match seen.target.as_str() {
+        "/protected" => Reply::new(302, "").header("Location", "/login?next=https://app.example/x"),
+        _ => Reply::new(200, "login page"),
+    });
+    let dio = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+    let r = block(dio.get("protected")).unwrap();
+    assert_eq!(text(&r.data), "login page");
+    assert_eq!(
+        r.real_uri(),
+        format!("{base}login?next=https://app.example/x")
+    );
+    assert_eq!(
+        log.lock().unwrap()[1].target,
+        "/login?next=https://app.example/x"
+    );
+}
+
+#[test]
+fn paths_are_percent_encoded() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    block(dio.get("search/hello world")).unwrap();
+    block(dio.get("users/Zoë")).unwrap();
+    block(dio.get("kept%2Fescape").query("q", "a b")).unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].target, "/search/hello%20world");
+    assert_eq!(seen[1].target, "/users/Zo%C3%AB");
+    assert_eq!(seen[2].target, "/kept%2Fescape?q=a+b");
+}
+
+/// A TLS server on a loopback port whose certificate nobody trusts.
+fn untrusted_tls_server() -> String {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert: CertificateDer<'static> = certified.cert.der().clone();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let config = config.clone();
+            thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut buf = [0u8; 1024];
+                let _ = tls.read(&mut buf);
+            });
+        }
+    });
+    format!("https://localhost:{port}/")
+}
+
+#[test]
+fn an_untrusted_certificate_is_a_bad_certificate() {
+    let url = untrusted_tls_server();
+    let e = block(
+        Dio::with_options(BaseOptions::new().connect_timeout(Duration::from_secs(5))).get(url),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
+}
+
+#[test]
+fn fetch_after_close_is_a_connection_error() {
+    let dio = Dio::new();
+    dio.close(false);
+    let e = block(dio.fetch(RequestOptions::new("http://127.0.0.1:9/"))).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionError);
+}
+
+#[test]
+fn close_with_force_after_a_plain_close_still_breaks_off() {
+    let (base, _) = serve(|_| Reply::new(200, "late").delay(Duration::from_secs(3)));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let pending = dio.get("slow").send();
+    let closer = dio.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        closer.close(false);
+        thread::sleep(Duration::from_millis(200));
+        closer.close(true);
+    });
+    let started = std::time::Instant::now();
+    let e = block(pending).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::ConnectionError, "{e}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_dropped_request_leaves_the_client_working() {
+    let (base, _) = serve(|seen| {
+        if seen.target == "/slow" {
+            Reply::new(200, "late").delay(Duration::from_millis(800))
+        } else {
+            Reply::new(200, "quick")
+        }
+    });
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    // Polled once, so that it is under way, then dropped.
+    let mut pending = dio.get("slow").send();
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    drop(pending);
+    let r = block(dio.get("quick")).unwrap();
+    assert_eq!(text(&r.data), "quick");
+}

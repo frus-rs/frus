@@ -395,8 +395,185 @@ pub(crate) fn encode(node: &Node, format: ListFormat, query: bool) -> String {
     pairs.join("&")
 }
 
-/// Joins `base_url` and `path` the way the client does, adds `query`, and removes the
-/// `.` and `..` segments of the path.
+/// An address split as RFC 3986 (appendix B) does.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Parts<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+/// Whether `s` starts with a scheme (`http:`, `mailto:`, `x-y+z:`): a letter, then letters,
+/// digits, `+`, `-` or `.`, then `:`.
+fn scheme_of(s: &str) -> Option<&str> {
+    let colon = s.find(':')?;
+    let scheme = &s[..colon];
+    let mut bytes = scheme.bytes();
+    let first = bytes.next()?;
+    (first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')))
+    .then_some(scheme)
+}
+
+fn split(url: &str) -> Parts<'_> {
+    let mut rest = url;
+    let mut parts = Parts::default();
+    if let Some(scheme) = scheme_of(rest) {
+        parts.scheme = Some(scheme);
+        rest = &rest[scheme.len() + 1..];
+    }
+    if let Some((before, fragment)) = rest.split_once('#') {
+        parts.fragment = Some(fragment);
+        rest = before;
+    }
+    if let Some((before, query)) = rest.split_once('?') {
+        parts.query = Some(query);
+        rest = before;
+    }
+    if let Some(after) = rest.strip_prefix("//") {
+        let end = after.find('/').unwrap_or(after.len());
+        parts.authority = Some(&after[..end]);
+        rest = &after[end..];
+    }
+    parts.path = rest;
+    parts
+}
+
+fn recompose(
+    scheme: Option<&str>,
+    authority: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+    fragment: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    if let Some(s) = scheme {
+        out.push_str(s);
+        out.push(':');
+    }
+    if let Some(a) = authority {
+        out.push_str("//");
+        out.push_str(a);
+    }
+    out.push_str(path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
+}
+
+/// Removes the `.` and `..` segments of a path (RFC 3986, section 5.2.4).
+fn remove_dot_segments(path: &str) -> String {
+    let mut input = path;
+    let mut output: Vec<&str> = Vec::new();
+    // Each output entry is a segment with its leading `/` (or none for the first one of a
+    // relative path).
+    while !input.is_empty() {
+        if let Some(rest) = input.strip_prefix("../") {
+            input = rest;
+        } else if let Some(rest) = input.strip_prefix("./") {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
+        } else if input == "/." {
+            input = "/";
+        } else if input.starts_with("/../") {
+            input = &input[3..];
+            output.pop();
+        } else if input == "/.." {
+            input = "/";
+            output.pop();
+        } else if input == "." || input == ".." {
+            input = "";
+        } else {
+            let start = usize::from(input.starts_with('/'));
+            let end = input[start..].find('/').map_or(input.len(), |i| i + start);
+            output.push(&input[..end]);
+            input = &input[end..];
+        }
+    }
+    output.concat()
+}
+
+/// Percent-encodes the bytes of `s` that may not appear as they are, keeping the escapes
+/// already there (`%20`) and the characters `allowed` says may stay.
+fn encode_invalid(s: &str, allowed: fn(u8) -> bool) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let escape = b == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit();
+        if escape || (b != b'%' && allowed(b)) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The characters a path may hold as they are: the unreserved ones, the sub-delimiters,
+/// `:`, `@` and `/`.
+fn path_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+                | b'/'
+        )
+}
+
+/// A query's characters: a path's, `?`, and the brackets of `a[]=1`.
+fn query_char(b: u8) -> bool {
+    path_char(b) || matches!(b, b'?' | b'[' | b']')
+}
+
+/// An address made valid the way a lenient parser would: the characters a path or a
+/// query may not hold as they are (a space, `"`, a non-ASCII letter…) percent-encoded,
+/// the escapes already there kept, and the dot segments removed.
+fn normalize(url: &str) -> String {
+    let p = split(url);
+    let path = remove_dot_segments(&encode_invalid(p.path, path_char));
+    let query = p.query.map(|q| encode_invalid(q, query_char));
+    let fragment = p.fragment.map(|f| encode_invalid(f, query_char));
+    recompose(
+        p.scheme,
+        p.authority,
+        &path,
+        query.as_deref(),
+        fragment.as_deref(),
+    )
+}
+
+/// Joins `base_url` and `path` the way the client does, adds `query`, and normalises the
+/// result (see `normalize`).
 ///
 /// A `path` that starts with `http:` or `https:` is used as it is. Otherwise the two are
 /// **concatenated** (so `https://api.example.com/v1/` and `users` give
@@ -418,78 +595,82 @@ pub(crate) fn compose_url(base_url: &str, path: &str, query: &str) -> String {
         url.push(if url.contains('?') { '&' } else { '?' });
         url.push_str(query);
     }
-    normalize_path(&url)
+    normalize(&url)
 }
 
-/// Removes the dot segments of an address's path (RFC 3986, section 5.2.4).
-fn normalize_path(url: &str) -> String {
-    // Where the path starts: after `scheme://authority`, or at the start.
-    let path_start = match url.find("://") {
-        Some(i) => url[i + 3..]
-            .find(['/', '?', '#'])
-            .map_or(url.len(), |j| i + 3 + j),
-        None => 0,
-    };
-    let path_end = url[path_start..]
-        .find(['?', '#'])
-        .map_or(url.len(), |j| path_start + j);
-    let path = &url[path_start..path_end];
-    if !path.split('/').any(|s| s == "." || s == "..") {
-        return url.to_string();
-    }
-    let mut out: Vec<&str> = Vec::new();
-    let segments: Vec<&str> = path.split('/').collect();
-    let last = segments.len() - 1;
-    for (i, seg) in segments.iter().enumerate() {
-        match *seg {
-            "." => {
-                if i == last {
-                    out.push("");
-                }
-            }
-            ".." => {
-                if out.len() > 1 {
-                    out.pop();
-                }
-                if i == last {
-                    out.push("");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    format!(
-        "{}{}{}",
-        &url[..path_start],
-        out.join("/"),
-        &url[path_end..]
-    )
-}
-
-/// Resolves a redirect's `Location` against the address that answered with it.
+/// Resolves a redirect's `Location` against the address that answered with it (RFC 3986,
+/// section 5.2.2), dropping the fragment.
 #[cfg_attr(web, allow(dead_code))]
 pub(crate) fn resolve_location(current: &str, location: &str) -> String {
-    let location = location.trim();
-    if location.contains("://") {
-        return location.to_string();
-    }
-    let (scheme, rest) = current.split_once("://").unwrap_or(("http", current));
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let origin = format!("{scheme}://{}", &rest[..authority_end]);
-    if let Some(stripped) = location.strip_prefix("//") {
-        return format!("{scheme}://{stripped}");
-    }
-    if location.starts_with('/') {
-        return normalize_path(&format!("{origin}{location}"));
-    }
-    let path = &rest[authority_end..];
-    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
-    if location.starts_with('?') {
-        return format!("{origin}{path}{location}");
-    }
-    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-    let dir = if dir.is_empty() { "/" } else { dir };
-    normalize_path(&format!("{origin}{dir}{location}"))
+    let base = split(current);
+    let r = split(location.trim());
+    let (scheme, authority, path, query): (Option<&str>, Option<&str>, String, Option<&str>) =
+        if r.scheme.is_some() {
+            (r.scheme, r.authority, remove_dot_segments(r.path), r.query)
+        } else if r.authority.is_some() {
+            (
+                base.scheme,
+                r.authority,
+                remove_dot_segments(r.path),
+                r.query,
+            )
+        } else if r.path.is_empty() {
+            (
+                base.scheme,
+                base.authority,
+                base.path.to_string(),
+                r.query.or(base.query),
+            )
+        } else if r.path.starts_with('/') {
+            (
+                base.scheme,
+                base.authority,
+                remove_dot_segments(r.path),
+                r.query,
+            )
+        } else {
+            let merged = if base.authority.is_some() && base.path.is_empty() {
+                format!("/{}", r.path)
+            } else {
+                let dir = &base.path[..base.path.rfind('/').map_or(0, |i| i + 1)];
+                format!("{dir}{}", r.path)
+            };
+            (
+                base.scheme,
+                base.authority,
+                remove_dot_segments(&merged),
+                r.query,
+            )
+        };
+    normalize(&recompose(scheme, authority, &path, query, None))
+}
+
+/// The origin of an address: its scheme, host and port (the scheme's default port when
+/// none is written), lower-cased. `None` for an address without a host.
+#[cfg_attr(web, allow(dead_code))]
+pub(crate) fn origin(url: &str) -> Option<(String, String, u16)> {
+    let p = split(url);
+    let scheme = p.scheme?.to_ascii_lowercase();
+    let authority = p.authority?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        }
+    };
+    let default = match scheme.as_str() {
+        "https" | "wss" => 443,
+        _ => 80,
+    };
+    let port = match port {
+        Some(p) if !p.is_empty() => p.parse().ok()?,
+        _ => default,
+    };
+    Some((scheme, host.to_ascii_lowercase(), port))
 }
 
 #[cfg(test)]
@@ -574,5 +755,60 @@ mod tests {
         assert_eq!(resolve_location(cur, "//other/x"), "http://other/x");
         assert_eq!(resolve_location(cur, "https://z/"), "https://z/");
         assert_eq!(resolve_location(cur, "?r=2"), "http://h:1/a/b?r=2");
+        // An absolute address inside the query does not make the reference absolute.
+        assert_eq!(
+            resolve_location(cur, "/login?next=https://app.example/x"),
+            "http://h:1/login?next=https://app.example/x"
+        );
+        assert_eq!(
+            resolve_location("http://h/a/b/c", "../../d?x=1#frag"),
+            "http://h/d?x=1"
+        );
+        assert_eq!(resolve_location(cur, ""), "http://h:1/a/b?q=1");
+        assert_eq!(resolve_location(cur, "HTTPS://Z/p"), "HTTPS://Z/p");
+        assert_eq!(resolve_location("http://h", "x"), "http://h/x");
+        assert_eq!(resolve_location(cur, "/a b"), "http://h:1/a%20b");
+    }
+
+    #[test]
+    fn paths_are_percent_encoded_like_a_lenient_parser() {
+        assert_eq!(
+            compose_url("https://a.com/", "search/hello world", ""),
+            "https://a.com/search/hello%20world"
+        );
+        assert_eq!(
+            compose_url("https://a.com/", "users/Zoë", ""),
+            "https://a.com/users/Zo%C3%AB"
+        );
+        assert_eq!(
+            compose_url("https://a.com/", "already%20done/100%", ""),
+            "https://a.com/already%20done/100%25"
+        );
+        assert_eq!(
+            compose_url("https://a.com/", "s?q=a b&t=\"x\"", "page=2"),
+            "https://a.com/s?q=a%20b&t=%22x%22&page=2"
+        );
+        assert_eq!(
+            compose_url("https://a.com/", "keep/(this);v=1:@x", "ids[]=1"),
+            "https://a.com/keep/(this);v=1:@x?ids[]=1"
+        );
+    }
+
+    #[test]
+    fn origins() {
+        assert_eq!(
+            origin("http://A.com/x"),
+            Some(("http".into(), "a.com".into(), 80))
+        );
+        assert_eq!(
+            origin("https://u:p@a.com:8443/"),
+            Some(("https".into(), "a.com".into(), 8443))
+        );
+        assert_eq!(
+            origin("http://[::1]:9/"),
+            Some(("http".into(), "::1".into(), 9))
+        );
+        assert_eq!(origin("/relative"), None);
+        assert_ne!(origin("http://127.0.0.1:1/"), origin("http://localhost:1/"));
     }
 }

@@ -26,9 +26,11 @@ any release may break.
   the real address. Failures are a `DioException` whose `DioExceptionType` says which:
   connection, send or receive timeout, bad certificate, bad response (with the response),
   connection error, unknown. The engine is an `HttpClientAdapter` to swap: natively over
-  ureq on the blocking pool, redirects followed one at a time so each is recorded; on the
-  web over `XMLHttpRequest`, whose limits (no connection step, redirects hidden, no
-  certificate hook) are documented. `close(force)`. `Request` and `fetch` are unchanged.
+  ureq on the blocking pool, redirects followed one at a time so each is recorded (and
+  credentials dropped when one leaves the origin), certificates checked against the system's
+  trust store (Android: bundled roots); on the web over `XMLHttpRequest`, whose limits (no
+  connection step, redirects hidden, no certificate hook) are documented. Paths are
+  percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
 
 - **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now

@@ -194,7 +194,13 @@ impl Dio {
         request_options: RequestOptions,
     ) -> DioFuture<Result<Response, DioException>> {
         let adapter = self.http_client_adapter.clone();
-        Box::pin(async move { dispatch(adapter, request_options).await?.into_dynamic() })
+        let closed = self.is_closed();
+        Box::pin(async move {
+            if closed {
+                return Err(closed_error(request_options));
+            }
+            dispatch(adapter, request_options).await?.into_dynamic()
+        })
     }
 }
 
@@ -308,10 +314,7 @@ impl DioRequest {
         let deferred = self.deferred;
         Box::pin(async move {
             if closed {
-                return Err(DioException::connection_error(
-                    request_options,
-                    "Dio can't establish a new connection after it was closed.",
-                ));
+                return Err(closed_error(request_options));
             }
             if let Some(error) = deferred {
                 return Err(DioException::unknown(request_options, error));
@@ -451,6 +454,14 @@ impl Raw {
         };
         Ok(self.response.with_data(data))
     }
+}
+
+/// What a request made after [`Dio::close`] fails with.
+fn closed_error(request_options: RequestOptions) -> DioException {
+    DioException::connection_error(
+        request_options,
+        "Dio can't establish a new connection after it was closed.",
+    )
 }
 
 fn bad_response(response: Response) -> DioException {

@@ -50,7 +50,7 @@ global-shortcuts = ["dep:global-hotkey"]
 # as it brings the Secret Service's D-Bus client on Linux and Security.framework's bindings on
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
-net = ["dep:ureq", "dep:async-lock"]
+net = ["dep:ureq", "dep:async-lock", "dep:rustls"]
 json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
@@ -176,6 +176,9 @@ async-lock = { version = "3", optional = true }
 # completion inside the async future's body, on its own thread. TLS through rustls,
 # ureq's default.
 ureq = { version = "3.5", optional = true }
+# The TLS stack ureq uses (feature `net`): `dio` reads a handshake error to tell a refused
+# certificate from a broken connection (milestone 872). Already in the tree; no feature added.
+rustls = { version = "0.23", optional = true, default-features = false }
 # SQLite (feature `sqlite`): compiled from its amalgamation by `bundled`, so every platform
 # has the same version and nothing is to be installed.
 rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
@@ -189,6 +192,10 @@ ring = { version = "0.17", optional = true }
 # read over the JNI walk that is already there) and the Web has its own.
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 sys-locale = "0.3"
+# `dio` checks certificates against the system's own trust store on the desktop and iOS, as the
+# platform's clients do (milestone 872). Android keeps the bundled roots: its verifier needs a
+# Java component and an initialisation of its own.
+ureq = { version = "3.5", optional = true, features = ["platform-verifier"] }
 
 # Desktop only — not Android, not iOS, not the Web: clipboard, console logger and
 # accessibility. (AccessKit exposes the semantic tree to the native screen readers —
@@ -396,6 +403,11 @@ jni = "0.21"
 # The Java VM a texture surface's `android.view.Surface` is made in (milestone 793); already
 # in the tree through winit.
 ndk-context = "0.1"
+
+# `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 # The animation speed is process-wide, so its test is a binary of its own; it drives the
 # windowless driver, hence the feature.
