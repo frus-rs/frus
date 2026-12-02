@@ -97,9 +97,9 @@ pool like `Request`. One agent per adapter, so connections are pooled.
   it, and the test of `close(true)` waited for the server until it was added. Without a
   `receive_timeout`, such a blocked read keeps its blocking-pool thread until the server answers
   or drops the connection; ureq gives no handle to the socket to do better. Documented.
-- **A system timeout** (no timeout of ours set) is a `ConnectionTimeout` before the answer's
-  headers and a `ReceiveTimeout` while the body is read. ureq does not say whether an error
-  before the headers came from connecting or from waiting, so that half is a judgement.
+- **A system timeout** (no timeout of ours set) is a `ReceiveTimeout` while the body is read,
+  and a `ConnectionTimeout` before the answer's headers, whether it came from connecting,
+  sending or waiting: ureq does not say which phase an error before the headers came from.
 - **Status text**: ureq does not keep the server's reason phrase, so `status_message` is the
   standard text of the code. Documented.
 - **Certificates**: the handshake's errors arrive inside an I/O error; the `rustls::Error`
@@ -107,28 +107,43 @@ pool like `Request`. One agent per adapter, so connections are pooled.
   read the message and missed them). The trust store is the system's on Windows, macOS,
   Linux and iOS (ureq's `platform-verifier`), as the platforms' own clients do. Android keeps
   the bundled Mozilla roots: its platform verifier needs a Java component in the APK and an
-  initialisation over JNI, which is left for later. The hook to accept or refuse a
-  certificate is 875.
+  initialisation over JNI, which is left for later. Where the system's certificates cannot be
+  read (a Linux without a CA bundle, where the platform verifier fails to build), the bundled
+  roots are used instead and a warning says so once, rather than every `https` request failing.
+  The hook to accept or refuse a certificate is 875.
 
 ### The web engine
 
 `BrowserHttpClientAdapter` over `XMLHttpRequest`, not `fetch`: 874 needs upload and download
-progress, which only XHR reports. The timeouts are the engine's own timers, not XHR's
-`timeout` (which caps the whole request, so a connect-only timeout used to end long downloads
-as a "receive timeout of 0 ns"): a connect timer fires only if no header has arrived; the
-headers and each progress event restart the receive timer, which starts at the sending when
-there is no connect timeout (so a server slow to start
-answering is a connection timeout in the browser, which cannot tell connecting from waiting,
-and a receive timeout natively: documented); the send timeout watches upload progress (which,
-like there, makes a cross-origin request preflighted, so it is only armed when asked for).
+progress, which only XHR reports. The timeouts are the engine's own timers, phase by phase,
+not XHR's `timeout` (which caps the whole request, so a connect-only timeout used to end long
+downloads as a "receive timeout of 0 ns"):
+
+- the connect timer runs from the sending to the first sign of a connection: the first upload
+  progress of a body, or the answer's headers (so a server slow to start answering a request
+  without a body is a connection timeout in the browser, which cannot tell connecting from
+  waiting, and a receive timeout natively: documented);
+- the send timer is re-armed by each upload progress event, so a stalled upload rings it (the
+  first version only checked it inside a later progress event, and a stall hung for ever);
+- the receive timer starts once the body is sent (upload `loadend`), or at the headers, or at
+  the sending when there is neither a body nor a connect timeout, and each piece of the answer
+  restarts it, as natively the wait for the answer starts after the body. (The first version
+  armed it at the sending, so a long upload under a receive timeout failed.)
+
+With a body, any timeout makes the engine watch the upload, which makes a cross-origin request
+preflighted; without timeouts nothing is watched.
 What the browser keeps to itself is documented on the type: redirects are always followed
 and hidden (`redirects` stays empty, `is_redirect` compares `responseURL` with the address
-as the browser writes it, `new URL(uri, location).href`), there is no separate
+as the browser writes it, `new URL(uri, location).href`, its fragment dropped as
+`responseURL`'s always is), there is no separate
 connection step, no certificate hook, and forbidden headers are the browser's.
 
 A request's future may be dropped while the request is under way: a guard then clears the
 timers, detaches the handlers before their closures are freed, aborts the request and
-forgets it (without it, a late event called a freed closure).
+forgets it (without it, a late event called a freed closure). This guard is verified only by
+the headless Edge check (a request dropped mid-flight, then eight seconds of events with no
+error in the console): the repository has no browser test harness, and the dropped-request
+test in `tests/dio.rs` covers the native engine.
 
 ### Room for what comes next
 
@@ -168,6 +183,11 @@ forgets it (without it, a late event called a freed closure).
   review: credentials dropped on a cross-origin redirect and kept on a same-origin one, a
   relative `Location` with an address in its query, percent-encoded paths, a self-signed
   certificate refused as `BadCertificate` (a TLS server on a loopback port, certificate made
-  by `rcgen`), `fetch` after `close`, `close(false)` then `close(true)`, and a dropped request.
+  by `rcgen`), `fetch` after `close`, `close(false)` then `close(true)` (the server watches for
+  the socket to close; with the pre-fix `close` it never does, and the test fails, checked by
+  reverting the fix), and a dropped request (native).
 - On the phone (Huawei STK-L21) through `adb reverse`, and in headless Edge through the XHR
-  engine: a JSON GET, a JSON POST read back into a type, and a receive timeout.
+  engine: a JSON GET, a JSON POST read back into a type, a redirect, and a receive timeout. In
+  Edge also: a connect-only timeout, a request dropped mid-flight, a 24 MB upload slower than
+  its 1 s connect timeout (succeeds), a stalled upload under a 1 s send timeout
+  (`SendTimeout`), and an address with a fragment (`is_redirect` false).

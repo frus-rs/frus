@@ -2024,6 +2024,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "rustls",
+ "rustls-platform-verifier",
  "rxing",
  "secret-service",
  "security-framework",

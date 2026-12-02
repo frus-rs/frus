@@ -23,9 +23,10 @@ use super::response::{reason_phrase, RedirectRecord, ResponseBody};
 ///   [`receive_timeout`](super::BaseOptions::receive_timeout) bounds the wait for the
 ///   answer's headers, and each read of the socket after that (so also a pause in the
 ///   body). When the system itself gives up on a connection (no timeout set), the failure
-///   is a [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) until the
-///   answer's headers are in, and a
-///   [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout) while the body is read.
+///   is a [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout) while the body is read,
+///   and a [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) before the
+///   answer's headers are in, whether it came from connecting, sending or waiting: the
+///   client does not say which phase it was.
 /// - **Redirects** are followed here, one request at a time, which is how each is
 ///   recorded: `301`, `302`, `303`, `307` and `308` for a `GET` or a `HEAD`, and `303` for
 ///   a `POST` (which becomes a `GET`, its body dropped). Other methods get the redirect
@@ -39,7 +40,9 @@ use super::response::{reason_phrase, RedirectRecord, ResponseBody};
 /// - **Status text**: the server's own reason phrase is not kept by the client; the
 ///   [`status_message`](super::Response::status_message) is the standard text of the code.
 /// - **Certificates** are checked against the system's trust store on Windows, macOS,
-///   Linux and iOS, and against a bundled copy of the Mozilla root certificates on Android.
+///   Linux and iOS, and against a bundled copy of the Mozilla root certificates on Android
+///   (and wherever the system's cannot be read, a Linux without a CA bundle: a warning
+///   says so once).
 ///   A certificate refused (unknown issuer, expired, another name) fails the request with a
 ///   [`BadCertificate`](super::DioExceptionType::BadCertificate).
 /// - **`close(true)`** fails the requests under way at once and closes their sockets. On
@@ -72,10 +75,34 @@ impl std::fmt::Debug for IoHttpClientAdapter {
 /// verifier is built in, the bundled roots elsewhere (Android).
 fn tls_config() -> ureq::tls::TlsConfig {
     #[cfg(not(target_os = "android"))]
-    let roots = ureq::tls::RootCerts::PlatformVerifier;
+    let roots = if system_trust_store_readable() {
+        ureq::tls::RootCerts::PlatformVerifier
+    } else {
+        ureq::tls::RootCerts::WebPki
+    };
     #[cfg(target_os = "android")]
     let roots = ureq::tls::RootCerts::WebPki;
     ureq::tls::TlsConfig::builder().root_certs(roots).build()
+}
+
+/// Whether the system's verifier can be built: a Linux without a CA bundle has nothing to
+/// load, and every `https` request would fail. Asked once; the answer is logged once.
+#[cfg(not(target_os = "android"))]
+fn system_trust_store_readable() -> bool {
+    static READABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READABLE.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        match rustls_platform_verifier::Verifier::new(provider) {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!(
+                    "dio: the system's certificates cannot be read ({e}); using the bundled \
+                     Mozilla root certificates instead"
+                );
+                false
+            }
+        }
+    })
 }
 
 impl IoHttpClientAdapter {
@@ -159,7 +186,9 @@ const CREDENTIAL_HEADERS: [&str; 6] = [
 
 /// Drops the credentials from `headers` when a redirect leaves the origin of `from`.
 fn strip_on_cross_origin(headers: &mut Headers, from: &str, to: &str) {
-    if origin(from) != origin(to) {
+    // An address whose origin cannot be read counts as another origin.
+    let same = matches!((origin(from), origin(to)), (Some(a), Some(b)) if a == b);
+    if !same {
         for name in CREDENTIAL_HEADERS {
             headers.remove_all(name);
         }
@@ -422,7 +451,13 @@ mod tests {
         let mut same = base.clone();
         strip_on_cross_origin(&mut same, "http://a.com/x", "http://A.com:80/y");
         assert_eq!(same, base);
-        for to in ["https://a.com/y", "http://b.com/y", "http://a.com:8080/y"] {
+        for to in [
+            "https://a.com/y",
+            "http://b.com/y",
+            "http://a.com:8080/y",
+            "http://a.com:99999/y",
+            "/no-origin",
+        ] {
             let mut h = base.clone();
             strip_on_cross_origin(&mut h, "http://a.com/x", to);
             assert_eq!(h.len(), 1, "{to}");

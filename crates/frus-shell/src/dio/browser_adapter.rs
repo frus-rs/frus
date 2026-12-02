@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_time::Instant;
 
 use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
 use super::exception::DioException;
@@ -29,18 +28,23 @@ use super::response::ResponseBody;
 ///   [`redirects`](super::Response::redirects) stays empty, and
 ///   [`is_redirect`](super::Response::is_redirect) tells whether the final address differs
 ///   from the one asked for.
-/// - **Timeouts** are kept by the engine (the request's own `timeout` is not used): the
-///   browser has no separate connection step, so the
-///   [`connect_timeout`](super::BaseOptions::connect_timeout) is the time until the answer's
-///   headers start to arrive, and a server slower than that to start answering is a
-///   [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) here (natively, a
-///   [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout)). The
-///   [`receive_timeout`](super::BaseOptions::receive_timeout) starts when the headers
-///   arrive and is restarted by each piece of the body; without a connect timeout it starts
-///   when the request is sent, so it also bounds the wait for the headers. Neither caps the
-///   whole request. The [`send_timeout`](super::BaseOptions::send_timeout) is measured from
-///   the first upload progress event, and watching the upload makes a cross-origin request
-///   one the browser checks first with an `OPTIONS` request (a "preflight").
+/// - **Timeouts** are kept by the engine (the request's own `timeout` is not used), phase by
+///   phase; none caps the whole request:
+///   - **connecting**: the browser has no separate connection step, so the
+///     [`connect_timeout`](super::BaseOptions::connect_timeout) runs from the sending until
+///     the first sign of a connection, the first upload progress of a body or the answer's
+///     headers. A server slow to start answering a request without a body is therefore a
+///     [`ConnectionTimeout`](super::DioExceptionType::ConnectionTimeout) here (natively, a
+///     [`ReceiveTimeout`](super::DioExceptionType::ReceiveTimeout));
+///   - **sending a body**: the [`send_timeout`](super::BaseOptions::send_timeout) is the
+///     longest pause between two upload progress events, so a stalled upload rings it;
+///   - **receiving**: the [`receive_timeout`](super::BaseOptions::receive_timeout) starts
+///     once the body is sent (or, without a body, at the headers, or at the sending when there
+///     is no connect timeout) and is restarted by each piece of the answer.
+///
+///   With a body, any of them makes the engine watch the upload, and a cross-origin request
+///   that watches its upload is one the browser checks first with an `OPTIONS` request (a
+///   "preflight"): the server must answer it.
 /// - **Certificates** are the browser's: there is no hook to refuse one, and a refused one is
 ///   a [`ConnectionError`](super::DioExceptionType::ConnectionError), the only thing the
 ///   browser reports.
@@ -208,6 +212,7 @@ impl Drop for Cleanup {
         xhr.set_onreadystatechange(None);
         if let Ok(upload) = xhr.upload() {
             upload.set_onprogress(None);
+            upload.set_onloadend(None);
         }
         let state = xhr.ready_state();
         if state != 0 && state != DONE {
@@ -218,11 +223,15 @@ impl Drop for Cleanup {
 }
 
 /// The address the browser would request for `uri`, written the way it writes addresses
-/// (`new URL(uri, location).href`): what `responseURL` is compared with.
+/// (`new URL(uri, location).href`, its fragment dropped as `responseURL`'s always is): what
+/// `responseURL` is compared with.
 fn absolute(window: &web_sys::Window, uri: &str) -> String {
     let base = window.location().href().unwrap_or_default();
     web_sys::Url::new_with_base(uri, &base)
-        .map(|u| u.href())
+        .map(|u| {
+            u.set_hash("");
+            u.href()
+        })
         .unwrap_or_else(|_| uri.to_string())
 }
 
@@ -300,33 +309,48 @@ async fn send(
         })
     });
 
-    // The receive timeout: from the headers, restarted by each piece of the body (and from
-    // the sending when there is no connection timeout to bound the wait for the headers).
-    let receive_ring = receive.map(|_| {
+    // A timer that, when it rings, ends the request with `outcome`.
+    let ring = |outcome: Outcome| {
         let xhr2 = xhr.clone();
         let s = settle.clone();
         Closure::<dyn FnMut()>::new(move || {
             if s.outcome.get().is_none() {
-                s.finish(Outcome::ReceiveTimeout);
+                s.finish(outcome);
                 let _ = xhr2.abort();
             }
         })
-    });
-    let receive_fn: Option<js_sys::Function> = receive_ring
-        .as_ref()
-        .map(|c| c.as_ref().unchecked_ref::<js_sys::Function>().clone());
+    };
+    let receive_ring = receive.map(|_| ring(Outcome::ReceiveTimeout));
+    let send_ring = send_limit.map(|_| ring(Outcome::SendTimeout));
+    let function = |c: &Option<Closure<dyn FnMut()>>| -> Option<js_sys::Function> {
+        c.as_ref()
+            .map(|c| c.as_ref().unchecked_ref::<js_sys::Function>().clone())
+    };
+    let receive_fn = function(&receive_ring);
+    let send_fn = function(&send_ring);
+    let send_timer = Timer::new(&window);
 
-    // Something arrived (the headers, a piece of the body): the connection is made, and
-    // the receive timeout starts over.
-    let on_data: Rc<dyn Fn()> = {
-        let connect_timer = connect_timer.clone();
+    // Arms the receive timer, or re-arms it.
+    let arm_receive: Rc<dyn Fn()> = {
         let receive_timer = receive_timer.clone();
         let receive_fn = receive_fn.clone();
         Rc::new(move || {
-            connect_timer.clear();
             if let (Some(f), Some(limit)) = (&receive_fn, receive) {
                 receive_timer.arm(f, limit);
             }
+        })
+    };
+
+    // Something of the answer arrived (the headers, a piece of the body): the connection is
+    // made, the body is sent, and the receive timeout starts over.
+    let on_data: Rc<dyn Fn()> = {
+        let connect_timer = connect_timer.clone();
+        let send_timer = send_timer.clone();
+        let arm_receive = arm_receive.clone();
+        Rc::new(move || {
+            connect_timer.clear();
+            send_timer.clear();
+            arm_receive();
         })
     };
     {
@@ -351,43 +375,61 @@ async fn send(
         handlers.push(state);
     }
 
-    // The send timeout, measured from the first upload progress event. Only watched when
-    // asked for: an upload listener makes a cross-origin request preflighted.
+    // The upload. Its first progress event says the connection is made; each one restarts
+    // the send timeout (so a stalled upload rings it); its end starts the receive timeout,
+    // as the native engine starts waiting for the answer once the body is sent. Watched
+    // only when a timeout asks for it: an upload listener makes a cross-origin request
+    // preflighted.
     let body = body.and_then(RequestBody::into_bytes);
-    if let (Some(limit), Some(_)) = (send_limit, &body) {
+    let sends_body = body.is_some() && options.method != "GET" && options.method != "HEAD";
+    let watch_upload =
+        sends_body && (connect.is_some() || send_limit.is_some() || receive.is_some());
+    if watch_upload {
         let upload = xhr.upload().map_err(fail)?;
-        let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
-        let xhr2 = xhr.clone();
-        let s = settle.clone();
-        let connect_timer = connect_timer.clone();
+        let connect_timer2 = connect_timer.clone();
+        let send_timer2 = send_timer.clone();
+        let send_fn2 = send_fn.clone();
         let progress = Closure::<dyn FnMut()>::new(move || {
-            connect_timer.clear();
-            let start = started.get().unwrap_or_else(|| {
-                let now = Instant::now();
-                started.set(Some(now));
-                now
-            });
-            if start.elapsed() > limit && s.outcome.get().is_none() {
-                s.finish(Outcome::SendTimeout);
-                let _ = xhr2.abort();
+            connect_timer2.clear();
+            if let (Some(f), Some(limit)) = (&send_fn2, send_limit) {
+                send_timer2.arm(f, limit);
             }
         });
         upload.set_onprogress(Some(progress.as_ref().unchecked_ref()));
         handlers.push(progress);
+        let connect_timer2 = connect_timer.clone();
+        let send_timer2 = send_timer.clone();
+        let arm_receive2 = arm_receive.clone();
+        let flag = headers_received.clone();
+        let end = Closure::<dyn FnMut()>::new(move || {
+            connect_timer2.clear();
+            send_timer2.clear();
+            if !flag.get() {
+                arm_receive2();
+            }
+        });
+        upload.set_onloadend(Some(end.as_ref().unchecked_ref()));
+        handlers.push(end);
     }
 
     active.borrow_mut().push(xhr.clone());
     let _cleanup = Cleanup {
         xhr: xhr.clone(),
-        timers: vec![connect_timer.clone(), receive_timer.clone()],
+        timers: vec![
+            connect_timer.clone(),
+            send_timer.clone(),
+            receive_timer.clone(),
+        ],
         active: active.clone(),
     };
 
     if let (Some(ring), Some(limit)) = (&connect_ring, connect) {
         connect_timer.arm(ring.as_ref().unchecked_ref(), limit);
     }
-    if let (Some(f), Some(limit), None) = (&receive_fn, receive, connect) {
-        receive_timer.arm(f, limit);
+    // Without a connection timeout, the receive timeout bounds the wait for the answer from
+    // the start (with a body, from the end of the upload).
+    if connect.is_none() && !sends_body {
+        arm_receive();
     }
     let sent = match &body {
         Some(bytes) if options.method != "GET" && options.method != "HEAD" => {

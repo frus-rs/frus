@@ -815,9 +815,43 @@ fn fetch_after_close_is_a_connection_error() {
 
 #[test]
 fn close_with_force_after_a_plain_close_still_breaks_off() {
-    let (base, _) = serve(|_| Reply::new(200, "late").delay(Duration::from_secs(3)));
-    let dio = Dio::with_options(BaseOptions::new().base_url(base));
-    let pending = dio.get("slow").send();
+    // A server that reads the request, never answers, and watches for the client to close
+    // the connection: what the pool's shutdown does, and what the future failing alone
+    // does not.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let closed_after: Arc<Mutex<Option<Duration>>> = Arc::default();
+    let closed2 = closed_after.clone();
+    thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        if read_request(&mut reader).is_none() {
+            return;
+        }
+        let stream = reader.get_mut();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 64];
+        while started.elapsed() < Duration::from_secs(5) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+        *closed2.lock().unwrap() = Some(started.elapsed());
+    });
+    let dio = Dio::new();
+    let pending = dio.get(format!("http://{addr}/hang")).send();
     let closer = dio.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(200));
@@ -825,10 +859,18 @@ fn close_with_force_after_a_plain_close_still_breaks_off() {
         thread::sleep(Duration::from_millis(200));
         closer.close(true);
     });
-    let started = std::time::Instant::now();
     let e = block(pending).unwrap_err();
     assert_eq!(e.kind, DioExceptionType::ConnectionError, "{e}");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // The socket itself was closed, well before the server's 5 s watch ran out.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while closed_after.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let closed = closed_after
+        .lock()
+        .unwrap()
+        .expect("the server saw the connection close");
+    assert!(closed < Duration::from_secs(2), "closed after {closed:?}");
 }
 
 #[test]

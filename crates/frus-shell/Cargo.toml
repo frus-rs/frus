@@ -50,7 +50,7 @@ global-shortcuts = ["dep:global-hotkey"]
 # as it brings the Secret Service's D-Bus client on Linux and Security.framework's bindings on
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
-net = ["dep:ureq", "dep:async-lock", "dep:rustls"]
+net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier"]
 json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
@@ -178,7 +178,7 @@ async-lock = { version = "3", optional = true }
 ureq = { version = "3.5", optional = true }
 # The TLS stack ureq uses (feature `net`): `dio` reads a handshake error to tell a refused
 # certificate from a broken connection (milestone 872). Already in the tree; no feature added.
-rustls = { version = "0.23", optional = true, default-features = false }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
 # SQLite (feature `sqlite`): compiled from its amalgamation by `bundled`, so every platform
 # has the same version and nothing is to be installed.
 rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
@@ -196,6 +196,9 @@ sys-locale = "0.3"
 # platform's clients do (milestone 872). Android keeps the bundled roots: its verifier needs a
 # Java component and an initialisation of its own.
 ureq = { version = "3.5", optional = true, features = ["platform-verifier"] }
+# Built once by `dio` to learn whether the system trust store can be read: a Linux without a
+# CA bundle cannot, and then the bundled roots are used instead. Already in the tree (ureq).
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 # Desktop only — not Android, not iOS, not the Web: clipboard, console logger and
 # accessibility. (AccessKit exposes the semantic tree to the native screen readers —

@@ -15,7 +15,7 @@
 /// | [`Csv`](ListFormat::Csv) | `ids=1,2` |
 /// | [`Ssv`](ListFormat::Ssv) | `ids=1%202` (space separated) |
 /// | [`Tsv`](ListFormat::Tsv) | `ids=1%092` (tab separated) |
-/// | [`Pipes`](ListFormat::Pipes) | `ids=1\|2` |
+/// | [`Pipes`](ListFormat::Pipes) | `ids=1%7C2` in an address, `ids=1\|2` in a form body |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum ListFormat {
     /// Comma separated: `ids=1,2`.
@@ -24,7 +24,7 @@ pub enum ListFormat {
     Ssv,
     /// Tab separated: `ids=1%092`.
     Tsv,
-    /// Pipe separated: `ids=1|2`.
+    /// Pipe separated: `ids=1|2` (`ids=1%7C2` once in an address).
     Pipes,
     /// The name repeated, once per value: `ids=1&ids=2`. The default.
     #[default]
@@ -791,6 +791,10 @@ mod tests {
         assert_eq!(
             compose_url("https://a.com/", "keep/(this);v=1:@x", "ids[]=1"),
             "https://a.com/keep/(this);v=1:@x?ids[]=1"
+        );
+        assert_eq!(
+            compose_url("https://a.com/", "x", "ids=1|2"),
+            "https://a.com/x?ids=1%7C2"
         );
     }
 

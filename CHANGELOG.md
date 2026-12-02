@@ -28,7 +28,7 @@ any release may break.
   connection error, unknown. The engine is an `HttpClientAdapter` to swap: natively over
   ureq on the blocking pool, redirects followed one at a time so each is recorded (and
   credentials dropped when one leaves the origin), certificates checked against the system's
-  trust store (Android: bundled roots); on the web over `XMLHttpRequest`, whose limits (no
+  trust store (bundled roots on Android, and where it cannot be read); on the web over `XMLHttpRequest`, whose limits (no
   connection step, redirects hidden, no certificate hook) are documented. Paths are
   percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
 
