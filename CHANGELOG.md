@@ -33,6 +33,11 @@ any release may break.
   naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
   name. The plugin template is rewritten onto it, and the new guide
   [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
+- **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
+  closed the socket at once; on Windows a socket closed that way can be reset before the
+  client has read the answer, so a page or an API answer could arrive empty (CI's Windows job
+  failed `the_server_wants_the_token` on `ConnectionReset`). It now ends its side with a FIN
+  and reads until the client closes too, for at most a second.
 - **Plugins: named, typed calls between Rust and a plugin's native side, on every platform**
   (J863, #216). `frus::plugin::Plugin::new("battery-plugin").invoke("battery", &args).await`
   answers a `serde` type or a `PluginError` with a code, a message and details;
