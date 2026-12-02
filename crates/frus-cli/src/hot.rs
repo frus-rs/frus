@@ -208,11 +208,16 @@ pub(crate) fn engine_program_dir(target: &Path, program: &str, release: bool) ->
     engine_output(target, program, release, platform).join("app")
 }
 
+/// The root of the engine's Gradle project (the folder of its `settings.gradle`), where the
+/// plugins' compiled code and the Gradle plugin taking it in are laid out (milestone 880).
+pub(crate) fn engine_android_root(target: &Path, program: &str, release: bool) -> PathBuf {
+    engine_output(target, program, release, "android").join("app")
+}
+
 /// The Java source folder of the engine's Gradle project, which the engine creates but never
 /// writes nor empties: the plugins' Java and Kotlin go there (milestone 867).
 pub(crate) fn engine_android_java(target: &Path, program: &str, release: bool) -> PathBuf {
-    engine_output(target, program, release, "android")
-        .join("app")
+    engine_android_root(target, program, release)
         .join("app")
         .join("src")
         .join("main")
@@ -421,6 +426,9 @@ pub(crate) struct AndroidPlugins {
     /// The keep rules for a release build that shrinks the code
     /// (`plugins::hot::android_keep_rules`).
     pub keep_rules: String,
+    /// Whether a plugin ships compiled code (`jars`, `dex`), which the Gradle plugin frus
+    /// writes into the project takes in (milestone 880): the engine is told to apply it.
+    pub compiled: bool,
 }
 
 /// The SDK levels the engine's Android project is built with: the application's.
@@ -478,6 +486,17 @@ pub(crate) fn android_project_files(
     } else {
         String::new()
     };
+    // The Gradle plugin that takes in the plugins' compiled code, from the project's
+    // `buildSrc` (`plugins::hot::android_compiled`): applied only when there is some, so a run
+    // without it compiles no `buildSrc`.
+    let gradle_plugins = if plugins.compiled {
+        format!(
+            "gradle_plugins = [\"{}\"]\n",
+            crate::plugins::hot::GRADLE_PLUGIN
+        )
+    } else {
+        String::new()
+    };
     write_if_changed(
         &shadow.join("Dioxus.toml"),
         &format!(
@@ -486,7 +505,7 @@ pub(crate) fn android_project_files(
              android_manifest = \"{ANDROID_MANIFEST}\"\n{android_res}\n\
              [bundle]\nidentifier = \"{package}\"\n\n\
              [android]\nmin_sdk = {}\ntarget_sdk = {}\ncompile_sdk = {}\n\
-             proguard_rules = [\"{ANDROID_KEEP_RULES}\"]\n",
+             proguard_rules = [\"{ANDROID_KEEP_RULES}\"]\n{gradle_plugins}",
             sdk.min, sdk.target, sdk.target
         ),
     )?;
@@ -1125,6 +1144,7 @@ resources = "res"
             &AndroidPlugins {
                 merged,
                 keep_rules: "-keep class dev.frus.plugin.** { *; }\n".into(),
+                compiled: false,
             },
             AndroidSdk {
                 min: 26,
@@ -1196,6 +1216,32 @@ resources = "res"
         assert!(activity.contains("override fun onNewIntent(intent: Intent)"));
         // The application's own files of these names are never linked over the written ones.
         assert!(is_kept_out(ANDROID_MANIFEST));
+        // No plugin ships compiled code: the engine is asked for no Gradle plugin.
+        assert!(!dioxus.contains("gradle_plugins"), "{dioxus}");
+        // One does (milestone 880): the engine applies frus's, which takes it in.
+        android_project_files(
+            &shadow,
+            "com.acme.tides",
+            &shadow.join("res"),
+            &changes,
+            None,
+            &AndroidPlugins {
+                compiled: true,
+                ..AndroidPlugins::default()
+            },
+            AndroidSdk {
+                min: 26,
+                target: 35,
+            },
+        )
+        .unwrap();
+        let dioxus = std::fs::read_to_string(shadow.join("Dioxus.toml")).unwrap();
+        assert!(
+            dioxus.ends_with(
+                "proguard_rules = [\"frus-plugins.pro\"]\ngradle_plugins = [\"frus-plugins\"]\n"
+            ),
+            "{dioxus}"
+        );
         std::fs::remove_dir_all(&shadow).unwrap();
     }
 
