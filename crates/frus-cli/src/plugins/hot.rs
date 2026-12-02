@@ -12,9 +12,10 @@
 //!   ([`rustc_args`]). A patch is linked against the running program, which has them already.
 //! - **Android**: the plugins' Java and Kotlin, and frus's plugin runtime, are written into the
 //!   engine's Gradle project ([`android_sources`]), which compiles them into the package beside
-//!   its own activity; the manifest frus writes for it carries the plugins' entries. Code a
-//!   plugin ships compiled (`jars`, `dex`) has no way into that project: such a run restarts to
-//!   reload ([`android_compiled`]).
+//!   its own activity; the manifest frus writes for it carries the plugins' entries. The code a
+//!   plugin ships compiled (`jars`, `dex`, milestone 880) goes in through a Gradle plugin frus
+//!   writes into the project's `buildSrc` ([`android_compiled`]): the jars are compiled against
+//!   and packaged as the project's own libraries, the dex files packaged beside its code.
 //!
 //! A patch carries the application's Rust, never a plugin's native code: a change to it is said
 //! ([`NativeWatch`]), and `R` starts the application again with it.
@@ -262,17 +263,173 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The plugins whose Android code is shipped compiled (`jars`, `dex`), which the engine's
-/// Gradle project cannot take in: a hot-reload run on Android restarts to reload with them.
-pub(crate) fn android_compiled(plugins: &[Plugin]) -> Vec<String> {
+/// The id of the Gradle plugin frus writes into the engine's project for the plugins' compiled
+/// code, which the engine applies to its application module (`gradle_plugins` in the
+/// `Dioxus.toml` frus writes for it).
+pub(crate) const GRADLE_PLUGIN: &str = "frus-plugins";
+
+/// The folder, at the root of the engine's Gradle project, that holds the plugins' compiled
+/// code as the Gradle plugin reads it: `jars.txt` (a library per line), `dex/`, `keep.pro`.
+const COMPILED_DIR: &str = "frus-plugins";
+
+/// The first line of every file frus writes into the engine's `buildSrc`: a folder without it
+/// is not frus's, and is never taken away.
+const BUILD_SRC_MARK: &str = "// Written by `frus run` (milestone 880)";
+
+/// Whether any of `plugins` ships compiled Android code (`jars`, `dex`).
+pub(crate) fn has_compiled(plugins: &[Plugin]) -> bool {
     plugins
         .iter()
-        .filter(|p| !p.android.jars.is_empty() || !p.android.dex.is_empty())
-        .map(|p| p.name.clone())
-        .collect()
+        .any(|p| !p.android.jars.is_empty() || !p.android.dex.is_empty())
 }
 
-/// The Java and Kotlin sources of each plugin with Android code.
+/// The Gradle plugin, a precompiled Groovy script: Groovy's own plugin compiles it, with nothing
+/// to download. It reads the folder frus fills ([`COMPILED_DIR`]) each time the project is
+/// configured, so a run that changes the libraries changes no build script, and `buildSrc` is
+/// compiled once. The packaging task's dex folders are the Android Gradle plugin's, reached by
+/// its class name since `buildSrc` does not see that plugin's classes: its packager numbers
+/// every dex file it is given (`classes.dex`, `classes2.dex`, ...), the plugins' among them.
+const GRADLE_SCRIPT: &str = r#"// Written by `frus run` (milestone 880): the code the plugins ship compiled, in the
+// hot-reload engine's Android build. `frus run` writes it again at each start; do not edit it.
+def compiled = rootProject.file('frus-plugins')
+pluginManager.withPlugin('com.android.application') {
+    def libraries = new File(compiled, 'jars.txt')
+    if (libraries.isFile()) {
+        libraries.readLines('UTF-8').collect { it.trim() }.findAll { it }.each { path ->
+            dependencies.add('implementation', files(path))
+        }
+    }
+    def keep = new File(compiled, 'keep.pro')
+    if (keep.isFile()) {
+        android.buildTypes.all { it.proguardFile(keep) }
+    }
+    def dex = new File(compiled, 'dex')
+    def agp = plugins.findPlugin('com.android.application').getClass().classLoader
+    def packaging = agp.loadClass('com.android.build.gradle.tasks.PackageAndroidArtifact')
+    tasks.withType(packaging).configureEach { task -> task.dexFolders.from(dex) }
+}
+"#;
+
+/// The build script of the engine's `buildSrc`: Groovy's plugin for precompiled scripts, which
+/// Gradle carries.
+const BUILD_SRC_SCRIPT: &str = "// Written by `frus run` (milestone 880): builds the Gradle \
+plugin that takes the plugins' compiled code\n// into the hot-reload engine's Android build.\n\
+plugins {\n    id 'groovy-gradle-plugin'\n}\n";
+
+/// Lays out the code `plugins` ship compiled for the engine's Gradle project at `root` (the
+/// folder of its `settings.gradle`), before the engine builds it: the Gradle plugin in
+/// `buildSrc`, each library's code in `jars.txt` (an `.aar` is unpacked, its `classes.jar`
+/// taken, as `frus build apk` takes it), each dex file copied into `dex/`, and the keep rules a
+/// release build that shrinks the code needs for the libraries' classes (`keep.pro`). Returns
+/// the files taken in, by name. With no compiled code, what an earlier run laid out is taken
+/// away, so `buildSrc` costs nothing; a `buildSrc` frus did not write is left alone.
+pub(crate) fn android_compiled(plugins: &[Plugin], root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join(COMPILED_DIR);
+    let build_src = root.join("buildSrc");
+    let _ = std::fs::remove_dir_all(&dir);
+    if !has_compiled(plugins) {
+        let ours = std::fs::read_to_string(build_src.join("build.gradle"))
+            .is_ok_and(|text| text.starts_with(BUILD_SRC_MARK));
+        if ours {
+            let _ = std::fs::remove_dir_all(&build_src);
+        }
+        return Ok(Vec::new());
+    }
+    let dex_dir = dir.join("dex");
+    std::fs::create_dir_all(&dex_dir).map_err(|e| format!("{}: {e}", dex_dir.display()))?;
+    let mut taken = Vec::new();
+    let mut libraries = String::new();
+    let mut rules: Vec<String> = Vec::new();
+    for (index, plugin) in plugins.iter().enumerate() {
+        for jar in &plugin.android.jars {
+            let file = plugin.root.join(jar);
+            if !file.is_file() {
+                return Err(format!(
+                    "{} declares {}, which is not there",
+                    super::who(plugin),
+                    file.display()
+                ));
+            }
+            let code = super::android::classes_jar(&file, &dir.join(format!("aar{index}")))?;
+            for class in crate::android_pack::zip::names(&code)? {
+                let Some(name) = class.strip_suffix(".class") else {
+                    continue;
+                };
+                if name.starts_with("META-INF") || name.ends_with("module-info") {
+                    continue;
+                }
+                let rule = match name.rsplit_once('/') {
+                    Some((package, _)) => {
+                        format!("-keep class {}.* {{ *; }}", package.replace('/', "."))
+                    }
+                    None => "-keep class * { *; }".to_string(),
+                };
+                if !rules.contains(&rule) {
+                    rules.push(rule);
+                }
+            }
+            libraries.push_str(&code.display().to_string());
+            libraries.push('\n');
+            taken.push(file_name(&file));
+        }
+        for (n, dex) in plugin.android.dex.iter().enumerate() {
+            let file = plugin.root.join(dex);
+            if !file.is_file() {
+                return Err(format!(
+                    "{} declares {}, which is not there",
+                    super::who(plugin),
+                    file.display()
+                ));
+            }
+            // A name of its own: two plugins may each ship a `classes.dex`.
+            let to = dex_dir.join(format!("{index}-{n}-{}.dex", plugin.name));
+            std::fs::copy(&file, &to)
+                .map_err(|e| format!("could not copy {}: {e}", file.display()))?;
+            taken.push(file_name(&file));
+        }
+    }
+    let write = |path: &Path, text: &str| -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        write_if_changed(path, text)
+    };
+    write(&dir.join("jars.txt"), &libraries)?;
+    let mut keep = String::from("# Written by `frus run` (milestone 880): the classes of the plugins' libraries, reached\n# through JNI and the manifest, which a shrinking release build must keep.\n");
+    for rule in rules {
+        keep.push_str(&rule);
+        keep.push('\n');
+    }
+    write(&dir.join("keep.pro"), &keep)?;
+    // Written only when they differ: Gradle compiles `buildSrc` again when they change.
+    write(&build_src.join("build.gradle"), BUILD_SRC_SCRIPT)?;
+    write(
+        &build_src
+            .join("src")
+            .join("main")
+            .join("groovy")
+            .join(format!("{GRADLE_PLUGIN}.gradle")),
+        GRADLE_SCRIPT,
+    )?;
+    Ok(taken)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Writes `text` to `path` unless it holds it already, so its time changes only with it.
+fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The Android code of each plugin: its Java and Kotlin sources, and the libraries and dex
+/// files it ships compiled.
 pub(crate) fn android_native(plugins: &[Plugin]) -> Result<Vec<(String, Vec<PathBuf>)>, String> {
     let mut out = Vec::new();
     for plugin in plugins {
@@ -282,6 +439,9 @@ pub(crate) fn android_native(plugins: &[Plugin]) -> Result<Vec<(String, Vec<Path
             if dir.is_dir() {
                 files.extend(super::android::files_below(&dir, &["java", "kt"])?);
             }
+        }
+        for file in plugin.android.jars.iter().chain(&plugin.android.dex) {
+            files.push(plugin.root.join(file));
         }
         if !files.is_empty() {
             out.push((plugin.name.clone(), files));
@@ -295,8 +455,9 @@ pub(crate) fn android_native(plugins: &[Plugin]) -> Result<Vec<(String, Vec<Path
 /// Kotlin plugin), after emptying it: a plugin taken out leaves nothing behind. Each source
 /// keeps its path below the folder its plugin declares, which is where its package puts it.
 /// Two plugins with a source at the same path stop the run, naming both. Returns how many
-/// sources the plugins brought (the runtime's not counted): none, and the runtime is not
-/// written either.
+/// sources the plugins brought (the runtime's not counted). The runtime is written when a
+/// plugin has Android code, compiled code too (a handler in a library extends it): with none,
+/// the folder is left empty.
 pub(crate) fn android_sources(plugins: &[Plugin], java: &Path) -> Result<usize, String> {
     let _ = std::fs::remove_dir_all(java);
     std::fs::create_dir_all(java).map_err(|e| format!("{}: {e}", java.display()))?;
@@ -337,7 +498,7 @@ pub(crate) fn android_sources(plugins: &[Plugin], java: &Path) -> Result<usize, 
             }
         }
     }
-    if written.is_empty() {
+    if written.is_empty() && !has_compiled(plugins) {
         return Ok(0);
     }
     let runtime = java.join("dev").join("frus").join("plugin");
@@ -656,7 +817,7 @@ mod tests {
         assert_eq!(native.len(), 2);
         assert_eq!(native[0].0, "one");
         assert_eq!(native[0].1.len(), 2);
-        assert!(android_compiled(&plugins).is_empty());
+        assert!(!has_compiled(&plugins));
         // What a shrinking release build must keep: the runtime, the handler, every class of
         // the sources' packages.
         let rules = android_keep_rules(&plugins).unwrap();
@@ -700,23 +861,49 @@ mod tests {
         assert!(missing.contains("not there"), "{missing}");
     }
 
+    /// Milestone 880: the libraries and dex files reach the engine's Gradle project through the
+    /// Gradle plugin frus writes into its `buildSrc`, and a run without them leaves nothing.
     #[test]
-    fn compiled_android_code_is_named() {
+    fn compiled_android_code_is_laid_out_for_the_gradle_project() {
         let dir = Dir::new("compiled");
+        let one = dir.0.join("one");
+        let jar = one.join("libs/helper.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        crate::android_pack::zip::write_stored(
+            &jar,
+            &[
+                (
+                    "META-INF/MANIFEST.MF".into(),
+                    b"Manifest-Version: 1.0\n".to_vec(),
+                ),
+                ("dev/example/helper/Helper.class".into(), vec![0xca, 0xfe]),
+                (
+                    "dev/example/helper/inner/Deep.class".into(),
+                    vec![0xca, 0xfe],
+                ),
+                ("dev/example/helper/Other.class".into(), vec![0xca, 0xfe]),
+            ],
+        )
+        .unwrap();
+        write(&one.join("extra/classes.dex"), "dex\n035");
+        let two = dir.0.join("two");
+        write(&two.join("classes.dex"), "dex\n035 two");
         let plugins = [
             android_plugin(
-                &dir.0,
-                "with-jar",
+                &one,
+                "one",
                 Android {
-                    jars: vec!["libs/helper.aar".into()],
+                    jars: vec!["libs/helper.jar".into()],
+                    dex: vec!["extra/classes.dex".into()],
+                    handler: Some("dev.example.helper.Helper".into()),
                     ..Android::default()
                 },
             ),
             android_plugin(
-                &dir.0,
-                "with-dex",
+                &two,
+                "two",
                 Android {
-                    dex: vec!["extra.dex".into()],
+                    dex: vec!["classes.dex".into()],
                     ..Android::default()
                 },
             ),
@@ -729,7 +916,79 @@ mod tests {
                 },
             ),
         ];
-        assert_eq!(android_compiled(&plugins), ["with-jar", "with-dex"]);
+        assert!(has_compiled(&plugins));
+        let root = dir.0.join("dx/app/debug/android/app");
+        let taken = android_compiled(&plugins, &root).unwrap();
+        assert_eq!(taken, ["helper.jar", "classes.dex", "classes.dex"]);
+        // The libraries, one per line, as the Gradle plugin reads them.
+        let jars = std::fs::read_to_string(root.join("frus-plugins/jars.txt")).unwrap();
+        assert_eq!(jars, format!("{}\n", jar.display()));
+        // Each dex file under a name of its own.
+        let mut dex: Vec<String> = std::fs::read_dir(root.join("frus-plugins/dex"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        dex.sort();
+        assert_eq!(dex, ["0-0-one.dex", "1-0-two.dex"]);
+        // A shrinking release build keeps every package of the libraries.
+        let keep = std::fs::read_to_string(root.join("frus-plugins/keep.pro")).unwrap();
+        assert!(
+            keep.contains("-keep class dev.example.helper.* { *; }\n"),
+            "{keep}"
+        );
+        assert!(
+            keep.contains("-keep class dev.example.helper.inner.* { *; }\n"),
+            "{keep}"
+        );
+        assert_eq!(keep.matches("dev.example.helper.*").count(), 1, "{keep}");
+        assert!(!keep.contains("META-INF"), "{keep}");
+        // The Gradle plugin, and the build that compiles it with nothing to download.
+        let script = root.join("buildSrc/src/main/groovy/frus-plugins.gradle");
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(
+            text.contains("dexFolders.from(dex)") && text.contains("jars.txt"),
+            "{text}"
+        );
+        let build = std::fs::read_to_string(root.join("buildSrc/build.gradle")).unwrap();
+        assert!(build.starts_with(BUILD_SRC_MARK) && build.contains("'groovy-gradle-plugin'"));
+        // The runtime goes into the Java folder for a plugin with only compiled code: its
+        // handler extends it.
+        let java = root.join("app/src/main/java");
+        assert_eq!(android_sources(&plugins[..2], &java).unwrap(), 0);
+        assert!(java.join("dev/frus/plugin/FrusPlugin.java").is_file());
+        // The watch sees the libraries and dex files too.
+        let native = android_native(&plugins).unwrap();
+        assert_eq!(
+            native[0],
+            (
+                "one".to_string(),
+                vec![jar.clone(), one.join("extra/classes.dex")]
+            )
+        );
+
+        // A file declared and missing stops the run, naming it.
+        let lost = android_plugin(
+            &one,
+            "lost",
+            Android {
+                dex: vec!["nowhere.dex".into()],
+                ..Android::default()
+            },
+        );
+        let error = android_compiled(&[lost], &root).unwrap_err();
+        assert!(
+            error.contains("nowhere.dex") && error.contains("not there"),
+            "{error}"
+        );
+
+        // Without compiled code, nothing is left behind.
+        assert!(android_compiled(&plugins[2..], &root).unwrap().is_empty());
+        assert!(!root.join("frus-plugins").exists());
+        assert!(!root.join("buildSrc").exists());
+        // A `buildSrc` frus did not write stays.
+        write(&root.join("buildSrc/build.gradle"), "// the developer's");
+        android_compiled(&plugins[2..], &root).unwrap();
+        assert!(root.join("buildSrc/build.gradle").is_file());
     }
 
     #[test]

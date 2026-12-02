@@ -159,6 +159,15 @@ any release may break.
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
+- **Hot reload takes in the compiled Android code a plugin ships** (J880, #216). A plugin
+  with `jars` (or `.aar`s) or `dex` in its Android table turned hot reload off on Android: `frus
+  run` restarted to reload, and `--hot` was an error. That code now enters the hot-reload
+  engine's Android build through a small Gradle plugin `frus run` writes into its `buildSrc`
+  (a precompiled Groovy script, nothing to download): a library is compiled against and
+  packaged as the project's own, an `.aar`'s code taken as `frus build apk` takes it, and the
+  dex files are packaged beside the application's code. A shrinking release build keeps the
+  libraries' classes, a library or a dex file that changes is reported like the plugin's Java,
+  and a run without compiled code writes nothing.
 - **Hot reload with plugins that have a native side** (J867, #216). `frus run` patches an
   application whose plugins bring native code, instead of restarting it or asking for
   `--no-hot`. On Android the plugins' Java and Kotlin, with frus's plugin runtime, are compiled
