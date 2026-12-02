@@ -8,26 +8,15 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 868 so far, each documenting the objective, the alternatives
+> record — one per step, 869 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
 
-- **A date picker's calendar shrinks to a narrow window** (J868). Below a window of 392 the
-  `DatePickerDialog` was clamped (J866) but its calendar kept 360: the last column, the
-  forward arrow and OK ran past the panel. The panel is now as wide as its dialog, the seven
-  columns share the room down to `DATE_PICKER_MIN_DAY_WIDTH` (32, themeable with
-  `DatePickerDialogTheme::min_day_width`), the day's circle fits its column, the years' cells
-  shrink to their pill and the typed date's field takes the room.
-- **The command palette fits above the keyboard in landscape** (J868). With the keyboard up
-  on a phone on its side, the palette's list ran on under the keyboard. Content shown centred
-  can now say it gives way in height (`Widget::overlay_fits_height`); laid out again at the
-  height the window shows, the palette keeps its field and its list shrinks and scrolls in
-  what is left. Its vertical margin is given up before its list. Dialogs are unchanged.
-- **The `shader_gradient_noise` golden is portable** (J868). Its test shader hashed noise with
-  `sin`, whose precision is the driver's: a hardware GPU drew 1098 pixels of different grain
-  from the software rasteriser the goldens are blessed under. It hashes integers now, and was
-  re-blessed. No rendering changed.
+- **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
+  (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
+  start at `1.0.0`, and the application's README gives its release commands and file names
+  for that version (`git tag v1.0.0`).
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
@@ -93,6 +82,21 @@ any release may break.
   and the image stream now turn the front camera's frames by `-(sensor + display)`; the
   JPEG's orientation is computed on its own, unmirrored, and is unchanged.
 
+- **A date picker's calendar shrinks to a narrow window** (J868). Below a window of 392 the
+  `DatePickerDialog` was clamped (J866) but its calendar kept 360: the last column, the
+  forward arrow and OK ran past the panel. The panel is now as wide as its dialog, the seven
+  columns share the room down to `DATE_PICKER_MIN_DAY_WIDTH` (32, themeable with
+  `DatePickerDialogTheme::min_day_width`), the day's circle fits its column, the years' cells
+  shrink to their pill and the typed date's field takes the room.
+- **The command palette fits above the keyboard in landscape** (J868). With the keyboard up
+  on a phone on its side, the palette's list ran on under the keyboard. Content shown centred
+  can now say it gives way in height (`Widget::overlay_fits_height`); laid out again at the
+  height the window shows, the palette keeps its field and its list shrinks and scrolls in
+  what is left. Its vertical margin is given up before its list. Dialogs are unchanged.
+- **The `shader_gradient_noise` golden is portable** (J868). Its test shader hashed noise with
+  `sin`, whose precision is the driver's: a hardware GPU drew 1098 pixels of different grain
+  from the software rasteriser the goldens are blessed under. It hashes integers now, and was
+  re-blessed. No rendering changed.
 - **Plugins: a crate declares its platform side, and the build takes it in** (J862, #216). A
   crate's `[package.metadata.frus.plugin.android]` declares permissions, manifest elements
   (`manifest`, `application`; `${applicationId}` replaced), Java and Kotlin source folders, and
