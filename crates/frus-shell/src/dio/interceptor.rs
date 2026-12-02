@@ -423,7 +423,7 @@ pub enum ErrorOutcome {
     /// [`next`](ErrorInterceptorHandler::next), with this exception.
     Next(DioException),
     /// [`resolve`](ErrorInterceptorHandler::resolve), with this response.
-    Resolve(Response),
+    Resolve(Box<Response>),
     /// [`reject`](ErrorInterceptorHandler::reject), with this exception and whether the
     /// following error hooks are to be called.
     Reject(DioException, bool),
@@ -458,7 +458,7 @@ impl ResponseOutcome {
 impl ErrorOutcome {
     fn from_state(state: State) -> Self {
         match state {
-            State::Ok(Carried::Response(r), _) => ErrorOutcome::Resolve(r),
+            State::Ok(Carried::Response(r), _) => ErrorOutcome::Resolve(Box::new(r)),
             State::Ok(Carried::Options(o), _) => {
                 // An error handler never hands options on.
                 ErrorOutcome::Next(DioException::new(o))
