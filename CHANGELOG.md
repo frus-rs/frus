@@ -210,6 +210,11 @@ any release may break.
   bundle will take in. `frus::platform::android::app_class` finds a class of the package from
   any Rust thread. Swift/Objective-C compilation, web scripts and desktop files are read and
   checked; building them in is J863.
+- **A plugin's Android side in Kotlin, proven on a phone** (J883, #216). A Kotlin handler
+  extending the Java base the stubs write answered on a phone both with `frus run --no-hot`
+  (frus compiles the Kotlin and packages its standard library) and under hot reload (the
+  hot-reload build compiles it), and kept answering after a patch, in the same process. The guide
+  shows the Kotlin form whole.
 - **Hot reload takes in the compiled Android code a plugin ships** (J880, #216). A plugin
   with `jars` (or `.aar`s) or `dex` in its Android table turned hot reload off on Android: `frus
   run` restarted to reload, and `--hot` was an error. That code now enters the hot-reload

@@ -285,9 +285,52 @@ public final class BatteryAndroid extends BatteryApi {
 ```
 
 `getContext()` is the application's context, `getActivity()` the activity, and `onAttach()`
-runs once before the first call. In Kotlin, the class extends the same Java base (kept in a
-`java` folder beside the `kotlin` one) and names the nested types through it:
-`BatteryApi.Battery`.
+runs once before the first call.
+
+In Kotlin, the class extends the same Java base, which `frus plugins stubs` keeps in the `java`
+folder, beside the `kotlin` one, and names the nested types through it (`BatteryApi.Battery`);
+the table declares both folders, and the handler is the Kotlin class:
+
+```toml
+[package.metadata.frus.plugin.android]
+java = ["android/java"]
+kotlin = ["android/kotlin"]
+handler = "com.example.battery_plugin.BatteryKotlin"
+```
+
+```kotlin
+package com.example.battery_plugin
+
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import dev.frus.plugin.Answer
+import dev.frus.plugin.Emitter
+
+class BatteryKotlin : BatteryApi() {
+    override fun battery(answer: Answer<BatteryApi.Battery>) {
+        val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (status == null) {
+            answer.error("no_battery", "this device reports no battery", null)
+            return
+        }
+        val level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
+        answer.success(BatteryApi.Battery(level / 100.0, BatteryApi.BatteryState.UNKNOWN))
+    }
+
+    override fun savePower(minutes: Long, reason: String?, answer: Answer<Void>) {
+        answer.success(null)
+    }
+
+    override fun listenBatteryChanges(events: Emitter<BatteryApi.Battery>) {
+        // Register a receiver; events.success(...) from it until cancelBatteryChanges().
+    }
+}
+```
+
+`getContext()` reads as `context`. Kotlin's compiler is fetched the first time a plugin needs
+it, and its standard library is packaged with the code that uses it; under hot reload the
+hot-reload build's own Kotlin compiles it.
 
 ### iOS and macOS: Swift
 
