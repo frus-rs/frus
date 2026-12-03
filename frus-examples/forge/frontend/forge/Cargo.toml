@@ -86,3 +86,13 @@ strip = true         # symbols and debuginfo out of the shipped binary
 
 # [package.metadata.android.signing.release]
 
+
+# Written by frus: Android refuses, without asking, a permission its manifest does not name.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.VIBRATE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
