@@ -76,13 +76,18 @@ impl State for CancelState {
 
         content = match &self.status {
             CancelStatus::Done(echo) => content.child(done_card(cx, echo)),
-            CancelStatus::Failed(ApiError::Cancelled) => content.child(
-                Text::new("Cancelled — the request was stopped before it finished.")
-                    .color(theme.primary),
-            ),
-            CancelStatus::Failed(error) => content.child(
-                Text::new(format!("{}. {}", error.title(), error.message())).color(theme.error),
-            ),
+            CancelStatus::Failed(ApiError::Cancelled) => content.child(result_card(
+                cx,
+                "Request cancelled.",
+                "No answer was waited for.",
+                theme.primary,
+            )),
+            CancelStatus::Failed(error) => content.child(result_card(
+                cx,
+                error.title(),
+                "The request didn't complete.",
+                theme.error,
+            )),
             CancelStatus::Idle | CancelStatus::Running => content,
         };
 
@@ -105,15 +110,32 @@ impl State for CancelState {
 /// Shown when the request beat the Cancel button.
 fn done_card(cx: &StateContext<CancelState>, echo: &EchoResponse) -> Card {
     let theme = cx.theme();
+    result_card(
+        cx,
+        "Finished before you cancelled.",
+        &echo.url,
+        theme.primary,
+    )
+}
+
+/// A titled result card. A card (rather than a bare text) so the outcome stands out, and
+/// because it lays out reliably as the last child of the scrolling column.
+fn result_card(
+    cx: &StateContext<CancelState>,
+    title: &str,
+    detail: &str,
+    accent: frus::Color,
+) -> Card {
+    let theme = cx.theme();
     Card::new().child(
         Column::new()
             .cross_axis_alignment(Align::Start)
             .spacing(6.0)
             .child(
-                Text::new("Finished before you cancelled.")
+                Text::new(title.to_string())
                     .weight(frus::FontWeight::SemiBold)
-                    .color(theme.primary),
+                    .color(accent),
             )
-            .child(Text::new(echo.url.clone()).color(theme.muted)),
+            .child(Text::new(detail.to_string()).color(theme.muted)),
     )
 }
