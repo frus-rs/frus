@@ -184,7 +184,7 @@ file; `stream()` hands the body back a chunk at a time.
 ```rust
 use frus::dio::{Dio, FormData, MultipartFile, ProgressCallback};
 
-# async fn run(dio: Dio) -> Result<(), frus::dio::DioException> {
+# async fn run(dio: Dio) -> Result<(), Box<dyn std::error::Error>> {
 let form = FormData::new()
     .field("caption", "a photo")
     .file("image", MultipartFile::from_file("photo.jpg").await?);
@@ -242,8 +242,8 @@ use frus::dio::Dio;
 
 // Only this server's public key is accepted (the SHA-256 of its SubjectPublicKeyInfo).
 let dio = Dio::new().pin_public_keys([[
-    0x1b, 0x3a, 0x7c, 0x9d, /* … 32 bytes … */ 0x00, 0x00, 0x00, 0x00,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x1b, 0x3a, 0x7c, 0x9d, /* … the SHA-256 of the SubjectPublicKeyInfo, 32 bytes … */
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]]);
 # let _ = dio;
 ```
