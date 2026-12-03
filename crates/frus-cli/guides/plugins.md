@@ -135,15 +135,20 @@ The types are `serde` types, and each has one shape on every side:
 wire is what the other sides read. An enum's variants may carry data (`Circle(f64)`,
 `Pair(i32, String)`, `Rect { w: u16, h: u16 }`), tagged as `serde` tags them: by default
 `{"Circle": 2.5}` (a plain variant is its name, `"Point"`); with `#[serde(tag = "kind")]`
-`{"kind": "Rect", "w": 3, "h": 4}`; with `tag` and `content` `{"t": "Circle", "c": 2.5}`. In
-Java each variant is a class nested in the enum's (`Shape.Circle`, its value in `value`, a
+`{"kind": "Rect", "w": 3, "h": 4}`; with `tag` and `content` `{"t": "Circle", "c": 2.5}`;
+`#[serde(untagged)]` writes the data alone (`2.5`, `null` for a plain variant), and every side
+reads it as `serde` does: the first variant, in the order declared, whose shape takes the value.
+In Java each variant is a class nested in the enum's (`Shape.Circle`, its value in `value`, a
 tuple's in `value0`, `value1`...), in Swift a case with associated values (`.rect(w:h:)`).
 A `#[serde(flatten)]` field lends its struct's entries to the outer map, or (a map of text keys)
-takes the entries no other field does. What has no shape on the other side is an error naming
+takes the entries no other field does; a flattened enum lends its tag, or by default its one
+entry (`{"name": "a", "Level": 3}`). What has no shape on the other side is an error naming
 it, at compile time (a tuple, `i128`, a reference, a `Result`, a generic type) or when the
-stubs are written (a tuple struct, `untagged`, which no other side could tell apart, a tuple
-variant under `tag` alone, a flattened enum). The plugin's own types must be declared in its
-`src/`. A field the Rust side may leave out
+stubs are written (a tuple struct, a tuple variant under `tag` alone, a flattened untagged enum,
+which has no key of its own, two flattened enums in one map, a flattened enum beside a
+flattened map). The plugin's own types must be declared in its `src/`. An untagged enum's
+variants are told apart by their shape only: the other sides do not check an integer's width
+(`u8` against `300`) as Rust does. A field the Rust side may leave out
 (`#[serde(default)]`, `skip_serializing_if`, `skip_serializing`) reads as its type's default on
 the other sides (null, zero, empty), and is optional in TypeScript.
 

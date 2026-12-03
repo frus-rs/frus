@@ -699,7 +699,7 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
                     out,
                     "    static Object encode{m}({name} value) {{\n        if (value == null) return null;\n        java.util.LinkedHashMap<String, Object> out = new java.util.LinkedHashMap<String, Object>();"
                 );
-                put_fields(out, &s.fields, "value", "out", "        ");
+                put_fields(out, model, &s.fields, "value", "out", "        ");
                 let _ = writeln!(out, "        return out;\n    }}\n");
                 let _ = writeln!(
                     out,
@@ -747,6 +747,7 @@ pub(crate) fn wires(model: &Model, fields: &[super::types::Field]) -> Vec<String
 /// flattened struct's entries and a flattened map's into the map itself.
 fn put_fields(
     out: &mut String,
+    model: &Model,
     fields: &[super::types::Field],
     src: &str,
     map: &str,
@@ -761,6 +762,16 @@ fn put_fields(
                     "{indent}if ({value} != null) {{\n{indent}    for (java.util.Map.Entry<String, {}> frus$entry : {value}.entrySet()) {{\n{indent}        {map}.put(frus$entry.getKey(), {});\n{indent}    }}\n{indent}}}",
                     ty(inner, true),
                     encode(inner, "frus$entry.getValue()")
+                );
+            }
+            // A flattened enum of the default tagging (milestone 885): a unit variant is its
+            // name, which becomes a key holding null, as `serde` writes it.
+            (shape @ Shape::Named(name), true) if matches!(model.type_def(name), Some(TypeDef::Enum(e)) if e.tagging == super::types::Tagging::External) =>
+            {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ({value} != null) {{\n{indent}    Object frus$flat = {};\n{indent}    if (frus$flat instanceof String) {{\n{indent}        {map}.put((String) frus$flat, null);\n{indent}    }} else {{\n{indent}        for (java.util.Map.Entry<?, ?> frus$entry : dev.frus.plugin.PluginValues.map(frus$flat, \"\").entrySet()) {{\n{indent}            {map}.put((String) frus$entry.getKey(), frus$entry.getValue());\n{indent}        }}\n{indent}    }}\n{indent}}}",
+                    encode(shape, &value)
                 );
             }
             (shape, true) => {
@@ -810,8 +821,24 @@ fn take_fields(
                     it = ty(inner, true),
                 );
             }
+            (shape @ Shape::Named(enum_name), true) if matches!(model.type_def(enum_name), Some(TypeDef::Enum(e)) if e.tagging == super::types::Tagging::External) =>
+            {
+                // The entry whose key is one of the enum's variants (milestone 885), handed to
+                // its decoder as the enum alone is written: the name, or a map of one entry.
+                let Some(TypeDef::Enum(e)) = model.type_def(enum_name) else {
+                    unreachable!()
+                };
+                let names: Vec<String> = e.variants.iter().map(|v| quoted(&v.wire)).collect();
+                let _ = writeln!(
+                    out,
+                    "{indent}{{\n{indent}    Object frus$one = null;\n{indent}    for (String frus$name : java.util.Arrays.asList({})) {{\n{indent}        if ({map}.containsKey(frus$name)) {{\n{indent}            Object frus$held = {map}.get(frus$name);\n{indent}            if (frus$held == null) {{\n{indent}                frus$one = frus$name;\n{indent}            }} else {{\n{indent}                java.util.LinkedHashMap<String, Object> frus$entry = new java.util.LinkedHashMap<String, Object>();\n{indent}                frus$entry.put(frus$name, frus$held);\n{indent}                frus$one = frus$entry;\n{indent}            }}\n{indent}            break;\n{indent}        }}\n{indent}    }}\n{indent}    if (frus$one == null) {{\n{indent}        throw new IllegalArgumentException({at} + \": no key names a {enum_name}\");\n{indent}    }}\n{indent}    {target}.{name} = {};\n{indent}}}",
+                    names.join(", "),
+                    decode(shape, "frus$one", at)
+                );
+            }
             (shape, true) => {
-                // A struct's decoder ignores the entries that are not its own.
+                // A struct's decoder ignores the entries that are not its own; so does an
+                // enum's tagged with `tag`, which reads its tag (and content) from the map.
                 let _ = writeln!(out, "{indent}{target}.{name} = {};", decode(shape, map, at));
             }
             (shape, false) => {
@@ -875,12 +902,16 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
                 }
                 VariantData::Struct(fields) => {
                     let _ = writeln!(out, "            {MAP} frus$data = new {MAP}();");
-                    put_fields(out, fields, "frus$v", "frus$data", "            ");
+                    put_fields(out, model, fields, "frus$v", "frus$data", "            ");
                     "frus$data".to_string()
                 }
             }
         };
         match &e.tagging {
+            Tagging::Untagged => {
+                let held = data(out);
+                let _ = writeln!(out, "            return {held};");
+            }
             Tagging::External if v.data == VariantData::Unit => {
                 let _ = writeln!(out, "            return {wire};");
             }
@@ -915,7 +946,7 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
                 );
                 match &v.data {
                     VariantData::Struct(fields) => {
-                        put_fields(out, fields, "frus$v", "frus$out", "            ");
+                        put_fields(out, model, fields, "frus$v", "frus$out", "            ");
                     }
                     VariantData::Newtype(shape) => {
                         let _ = writeln!(
@@ -936,6 +967,11 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
         "        throw new IllegalArgumentException(\"a {name} of no variant the declaration has: \" + value.getClass().getName());\n    }}\n"
     );
 
+    // Decoding an untagged enum: each variant in turn, the first that reads the value.
+    if e.tagging == Tagging::Untagged {
+        untagged_decoder(out, model, e);
+        return;
+    }
     // Decoding: which variant, then its data.
     let _ = writeln!(
         out,
@@ -943,6 +979,8 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
     );
     let mut taken: Vec<String> = Vec::new();
     match &e.tagging {
+        // Read above, variant by variant.
+        Tagging::Untagged => unreachable!("an untagged enum has its own decoder"),
         Tagging::External => {
             let _ = writeln!(
                 out,
@@ -1035,5 +1073,79 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
     let _ = writeln!(
         out,
         "            default:\n                throw new IllegalArgumentException(at + \": no {name} \\\"\" + frus$wire + \"\\\"\");\n        }}\n    }}\n"
+    );
+}
+
+/// `decodeX` of an untagged enum (milestone 885): the variants tried in the order declared, as
+/// `serde` tries them, the first that reads the value winning: a unit variant reads null, a
+/// tuple a list of its length, a struct a map with its fields.
+fn untagged_decoder(out: &mut String, model: &Model, e: &super::types::EnumDef) {
+    use super::types::VariantData;
+    let name = &e.name;
+    const V: &str = "dev.frus.plugin.PluginValues";
+    let _ = writeln!(
+        out,
+        "    static {name} decode{name}(Object value, String at) {{"
+    );
+    for v in &e.variants {
+        let class = format!("{name}.{}", v.ident);
+        match &v.data {
+            VariantData::Unit => {
+                let _ = writeln!(
+                    out,
+                    "        if (value == null) {{\n            return new {class}();\n        }}"
+                );
+            }
+            VariantData::Newtype(shape) => {
+                let _ = writeln!(
+                    out,
+                    "        try {{\n            return new {class}({});\n        }} catch (IllegalArgumentException frus$no) {{\n        }}",
+                    decode(shape, "value", "at")
+                );
+            }
+            VariantData::Tuple(shapes) => {
+                let values: Vec<String> = shapes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, shape)| {
+                        decode(
+                            shape,
+                            &format!("frus$list.get({i})"),
+                            &format!("at + \"[{i}]\""),
+                        )
+                    })
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "        try {{\n            java.util.List<?> frus$list = {V}.list(value, at);\n            if (frus$list.size() == {}) {{\n                return new {class}({});\n            }}\n        }} catch (IllegalArgumentException frus$no) {{\n        }}",
+                    shapes.len(),
+                    values.join(", ")
+                );
+            }
+            VariantData::Struct(fields) => {
+                let _ = writeln!(
+                    out,
+                    "        try {{\n            java.util.Map<?, ?> frus$fields = {V}.map(value, at);\n            {class} frus$out = new {class}();"
+                );
+                take_fields(
+                    out,
+                    model,
+                    fields,
+                    "frus$fields",
+                    "frus$out",
+                    "at",
+                    &[],
+                    "            ",
+                );
+                let _ = writeln!(
+                    out,
+                    "            return frus$out;\n        }} catch (IllegalArgumentException frus$no) {{\n        }}"
+                );
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "        throw new IllegalArgumentException(at + \": no variant of {name} reads it\");\n    }}\n"
     );
 }

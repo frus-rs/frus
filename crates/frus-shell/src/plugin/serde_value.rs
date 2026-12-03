@@ -777,6 +777,130 @@ mod tests {
         });
     }
 
+    /// Milestone 885: what `serde` writes for an untagged enum and for enums flattened into a
+    /// struct — the forms `frus-cli`'s
+    /// `the_java_stub_reads_untagged_and_flattened_enums_as_serde_does` sends and expects back.
+    #[test]
+    fn untagged_and_flattened_enums_have_the_forms_the_other_sides_read() {
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        #[serde(untagged)]
+        enum Reading {
+            Nothing,
+            Number(f64),
+            Word(String),
+            Pair(i32, i32),
+            Point {
+                x: f64,
+                #[serde(default)]
+                label: Option<String>,
+            },
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        enum Mode {
+            Off,
+            Level(u8),
+            Range(u8, u8),
+            Named { n: String },
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        #[serde(tag = "kind")]
+        enum Kind {
+            A,
+            B { b: u8 },
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        struct Setting {
+            name: String,
+            #[serde(flatten)]
+            mode: Mode,
+        }
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        struct Tagged {
+            id: u8,
+            #[serde(flatten)]
+            kind: Kind,
+        }
+        let s = |text: &str| Value::from(text);
+        let forms: Vec<(Value, Value)> = vec![
+            (to_value(&Reading::Nothing).unwrap(), Value::Null),
+            (to_value(&Reading::Number(2.5)).unwrap(), Value::Float(2.5)),
+            (to_value(&Reading::Word("w".into())).unwrap(), s("w")),
+            (
+                to_value(&Reading::Pair(1, 2)).unwrap(),
+                Value::List(vec![Value::Int(1), Value::Int(2)]),
+            ),
+            (
+                to_value(&Reading::Point {
+                    x: 1.5,
+                    label: None,
+                })
+                .unwrap(),
+                Value::map([("x", Value::Float(1.5)), ("label", Value::Null)]),
+            ),
+            (
+                to_value(&Setting {
+                    name: "a".into(),
+                    mode: Mode::Off,
+                })
+                .unwrap(),
+                Value::map([("name", s("a")), ("Off", Value::Null)]),
+            ),
+            (
+                to_value(&Setting {
+                    name: "a".into(),
+                    mode: Mode::Range(1, 2),
+                })
+                .unwrap(),
+                Value::map([
+                    ("name", s("a")),
+                    ("Range", Value::List(vec![Value::Int(1), Value::Int(2)])),
+                ]),
+            ),
+            (
+                to_value(&Tagged {
+                    id: 1,
+                    kind: Kind::B { b: 2 },
+                })
+                .unwrap(),
+                Value::map([
+                    ("id", Value::Int(1)),
+                    ("kind", s("B")),
+                    ("b", Value::Int(2)),
+                ]),
+            ),
+        ];
+        for (written, form) in forms {
+            assert_eq!(written, form);
+        }
+        // Read back as `serde` reads them: the first untagged variant that takes the value.
+        assert_eq!(
+            from_value::<Reading>(Value::Int(3)).unwrap(),
+            Reading::Number(3.0)
+        );
+        assert_eq!(
+            from_value::<Reading>(Value::map([("x", Value::Float(1.5))])).unwrap(),
+            Reading::Point {
+                x: 1.5,
+                label: None
+            }
+        );
+        assert!(from_value::<Reading>(Value::Bool(true)).is_err());
+        round_trip(Reading::Nothing);
+        round_trip(Reading::Pair(1, 2));
+        round_trip(Setting {
+            name: "a".into(),
+            mode: Mode::Off,
+        });
+        round_trip(Setting {
+            name: "a".into(),
+            mode: Mode::Named { n: "x".into() },
+        });
+        round_trip(Tagged {
+            id: 1,
+            kind: Kind::A,
+        });
+    }
+
     #[test]
     fn a_struct_is_a_map_keyed_by_field_names() {
         let value = to_value(&Battery {

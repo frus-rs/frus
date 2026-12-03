@@ -517,7 +517,7 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
                     .iter()
                     .map(|f| format!("value.{}", ident(&f.ident)))
                     .collect();
-                let body = build_dict(&s.fields, &values, "map", &[], "        ");
+                let body = build_dict(model, &s.fields, &values, "map", &[], "        ");
                 let _ = writeln!(
                     out,
                     "    static func frusEncode{m}(_ value: {name}) -> Any {{\n{body}        return map\n    }}\n"
@@ -558,6 +558,7 @@ fn converters(out: &mut String, model: &Model, shape: &Shape) {
 /// Swift expression of each field: a literal (`extra` entries first, a tag), then the entries of
 /// the flattened fields merged in, which make it a `var`.
 fn build_dict(
+    model: &Model,
     fields: &[super::types::Field],
     values: &[String],
     dict: &str,
@@ -598,6 +599,16 @@ fn build_dict(
                     out,
                     "{indent}for (key, item) in {value} {{\n{indent}    {dict}[key] = {}\n{indent}}}",
                     encode(inner, "item")
+                );
+            }
+            // A flattened enum of the default tagging (milestone 885): a unit variant is its
+            // name, which becomes a key holding null, as `serde` writes it.
+            shape @ Shape::Named(name) if is_external_enum(model, name) => {
+                let _ = writeln!(
+                    out,
+                    "{indent}let frusFlat{camel} = {}\n{indent}if let name = frusFlat{camel} as? String {{\n{indent}    {dict}[name] = NSNull()\n{indent}}} else {{\n{indent}    for (key, item) in (frusFlat{camel} as? [String: Any]) ?? [:] {{\n{indent}        {dict}[key] = item\n{indent}    }}\n{indent}}}",
+                    encode(shape, value),
+                    camel = upper_camel(&f.ident)
                 );
             }
             shape => {
@@ -642,7 +653,23 @@ fn decode_args(
                 );
                 rest
             }
-            // A struct's decoder ignores the entries that are not its own.
+            // A flattened enum of the default tagging (milestone 885): the entry whose key is
+            // one of its variants, handed to its decoder as the enum alone is written.
+            (shape @ Shape::Named(name), true) if is_external_enum(model, name) => {
+                let Some(TypeDef::Enum(e)) = model.type_def(name) else {
+                    unreachable!()
+                };
+                let names: Vec<String> = e.variants.iter().map(|v| quoted(&v.wire)).collect();
+                let one = format!("frusOne{}", upper_camel(&f.ident));
+                let _ = writeln!(
+                    prelude,
+                    "{indent}var {one}Found: Any? = nil\n{indent}for name in [{}] where {map}[name] != nil {{\n{indent}    let held = {map}[name]\n{indent}    {one}Found = FrusPluginValues.isNull(held) ? name : [name: held as Any] as [String: Any]\n{indent}    break\n{indent}}}\n{indent}guard let {one} = {one}Found else {{\n{indent}    throw FrusPluginMismatch(description: \"\\({at}): no key names a {name}\")\n{indent}}}",
+                    names.join(", ")
+                );
+                decode(shape, &one, at)
+            }
+            // A struct's decoder ignores the entries that are not its own; so does an enum's
+            // tagged with `tag`, which reads its tag (and content) from the map.
             (shape, true) => decode(shape, map, at),
             (shape, false) => {
                 let read = decode(
@@ -713,12 +740,23 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
                     format!("[{}] as [Any]", items.join(", "))
                 }
                 VariantData::Struct(fields) => {
-                    out.push_str(&build_dict(fields, &bound, "data", &[], "            "));
+                    out.push_str(&build_dict(
+                        model,
+                        fields,
+                        &bound,
+                        "data",
+                        &[],
+                        "            ",
+                    ));
                     "data".to_string()
                 }
             }
         };
         match &e.tagging {
+            Tagging::Untagged => {
+                let held = data(out);
+                let _ = writeln!(out, "            return {held}");
+            }
             Tagging::External if v.data == VariantData::Unit => {
                 let _ = writeln!(out, "            return {wire}");
             }
@@ -746,6 +784,7 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
             Tagging::Internal { tag } => match &v.data {
                 VariantData::Struct(fields) => {
                     out.push_str(&build_dict(
+                        model,
                         fields,
                         &bound,
                         "data",
@@ -774,6 +813,11 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
     }
     let _ = writeln!(out, "        }}\n    }}\n");
 
+    // Decoding an untagged enum: each variant in turn, the first that reads the value.
+    if e.tagging == Tagging::Untagged {
+        untagged_decoder(out, model, e);
+        return;
+    }
     // Decoding: which variant, then its data.
     let _ = writeln!(
         out,
@@ -781,6 +825,8 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
     );
     let mut taken: Vec<String> = Vec::new();
     match &e.tagging {
+        // Read above, variant by variant.
+        Tagging::Untagged => unreachable!("an untagged enum has its own decoder"),
         Tagging::External => {
             let _ = writeln!(
                 out,
@@ -873,5 +919,85 @@ fn data_converters(out: &mut String, model: &Model, e: &super::types::EnumDef) {
     let _ = writeln!(
         out,
         "        default:\n            _ = data\n            throw FrusPluginMismatch(description: \"\\(at): no {name} \\\"\\(wire)\\\"\")\n        }}\n    }}\n"
+    );
+}
+
+/// Whether `name` is an enum of the plugin's tagged the default way (its flattened form needs
+/// its own merge and lookup, milestone 885).
+fn is_external_enum(model: &Model, name: &str) -> bool {
+    matches!(model.type_def(name), Some(TypeDef::Enum(e)) if e.tagging == super::types::Tagging::External)
+}
+
+/// `frusDecodeX` of an untagged enum (milestone 885): the variants tried in the order declared,
+/// as `serde` tries them, the first that reads the value winning.
+fn untagged_decoder(out: &mut String, model: &Model, e: &super::types::EnumDef) {
+    use super::types::VariantData;
+    let name = &e.name;
+    let case = |v: &super::types::Variant| ident(&lower_camel_variant(&v.ident));
+    let _ = writeln!(
+        out,
+        "    static func frusDecode{name}(_ value: Any?, _ at: String) throws -> {name} {{"
+    );
+    for v in &e.variants {
+        let built = format!("{name}.{}", case(v));
+        match &v.data {
+            VariantData::Unit => {
+                let _ = writeln!(
+                    out,
+                    "        if FrusPluginValues.isNull(value) {{\n            return {built}\n        }}"
+                );
+            }
+            VariantData::Newtype(shape) => {
+                let _ = writeln!(
+                    out,
+                    "        if let read = try? {built}({}) {{\n            return read\n        }}",
+                    decode(shape, "value", "at")
+                );
+            }
+            VariantData::Tuple(shapes) => {
+                let values: Vec<String> = shapes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| decode(s, &format!("list[{i}]"), &format!("at + \"[{i}]\"")))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "        if let list = value as? [Any], list.count == {}, let read = try? {built}({}) {{\n            return read\n        }}",
+                    shapes.len(),
+                    values.join(", ")
+                );
+            }
+            VariantData::Struct(fields) => {
+                let mut prelude = String::new();
+                let args = decode_args(
+                    model,
+                    fields,
+                    "fields",
+                    "at",
+                    &[],
+                    "                ",
+                    &mut prelude,
+                );
+                let body = if args.is_empty() {
+                    format!("_ = fields\n                return {built}")
+                } else {
+                    format!(
+                        "return try {built}(\n{}\n                )",
+                        args.iter()
+                            .map(|a| format!("                    {a}"))
+                            .collect::<Vec<_>>()
+                            .join(",\n")
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    "        if let read = try? ({{ () throws -> {name} in\n                let fields = try FrusPluginValues.map(value, at)\n{prelude}                {body}\n            }})() {{\n            return read\n        }}"
+                );
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "        throw FrusPluginMismatch(description: \"\\(at): no variant of {name} reads it\")\n    }}\n"
     );
 }

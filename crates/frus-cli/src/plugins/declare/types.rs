@@ -6,9 +6,10 @@
 //! its own entries to that map. An enum of plain variants is the name of its variant; an enum
 //! whose variants carry data (milestone 881) is written as `serde` tags it: by default a map of
 //! one entry, the variant's name to its data; with `tag`, the name beside the fields in one
-//! map; with `tag` and `content`, the name and the data under those two keys. `rename`,
+//! map; with `tag` and `content`, the name and the data under those two keys; `untagged`
+//! (milestone 885), the data alone, read back by the first variant that takes it. `rename`,
 //! `rename_all` and `rename_all_fields` are followed; what the other sides cannot follow
-//! (`untagged`, `transparent`, a custom serializer...) is refused by name.
+//! (`transparent`, a custom serializer...) is refused by name.
 
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -99,6 +100,10 @@ pub(crate) enum Tagging {
     /// `#[serde(tag = "t", content = "c")]`: the name under `tag`, the data under `content`
     /// (absent for a unit variant).
     Adjacent { tag: String, content: String },
+    /// `#[serde(untagged)]` (milestone 885): the variant's data alone (null for a unit
+    /// variant); read back by trying each variant in the order declared, the first that reads
+    /// the value winning, as `serde` does.
+    Untagged,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +137,7 @@ struct Serde {
     rename_all_fields: Option<String>,
     tag: Option<String>,
     content: Option<String>,
+    untagged: bool,
     with: Option<String>,
     skip: bool,
     flatten: bool,
@@ -141,10 +147,6 @@ struct Serde {
 /// The `serde` attributes that change a value's shape beyond what the other sides follow:
 /// refused, each with why.
 const SHAPE_CHANGING: &[(&str, &str)] = &[
-    (
-        "untagged",
-        "the other sides could not tell its variants apart; tag it (`tag = \"type\"`)",
-    ),
     ("transparent", "write the inner value's type instead"),
     ("from", "a conversion the other sides cannot run"),
     ("into", "a conversion the other sides cannot run"),
@@ -207,6 +209,7 @@ fn read_serde(attrs: &[Attribute], what: &str) -> Result<Serde, Error> {
                     serde.with = Some(text.value());
                 }
                 "skip" => serde.skip = true,
+                "untagged" => serde.untagged = true,
                 "flatten" => serde.flatten = true,
                 // Left out of the map Rust writes, sometimes or always: the other sides read
                 // the type's default then.
@@ -331,8 +334,9 @@ fn read_fields(
             return Err(Error::new(
                 field.ty.span(),
                 format!(
-                    "{what}: `flatten` takes a struct of the plugin's, whose fields join this \
-                     one's, or a map of text keys, which takes the entries no field does"
+                    "{what}: `flatten` takes a struct or an enum of the plugin's, whose entries \
+                     join this one's, or a map of text keys, which takes the entries no field \
+                     does"
                 ),
             ));
         }
@@ -425,7 +429,14 @@ pub(crate) fn read_enum(item: &ItemEnum) -> Result<TypeDef, Error> {
         ));
     }
     let container = read_serde(&item.attrs, &format!("`{name}`"))?;
+    if container.untagged && (container.tag.is_some() || container.content.is_some()) {
+        return Err(Error::new(
+            item.span(),
+            format!("`{name}`: `untagged` writes no tag; leave out `tag` and `content`"),
+        ));
+    }
     let tagging = match (&container.tag, &container.content) {
+        (None, None) if container.untagged => Tagging::Untagged,
         (None, None) => Tagging::External,
         (Some(tag), None) => Tagging::Internal { tag: tag.clone() },
         (Some(tag), Some(content)) => {
@@ -459,6 +470,15 @@ pub(crate) fn read_enum(item: &ItemEnum) -> Result<TypeDef, Error> {
             return Err(Error::new(
                 variant.span(),
                 format!("{what}: `flatten` goes on a field"),
+            ));
+        }
+        if attrs.untagged {
+            return Err(Error::new(
+                variant.span(),
+                format!(
+                    "{what}: an untagged variant among tagged ones is not followed by the other \
+                     sides; make the whole enum `untagged`, or tag this variant too"
+                ),
             ));
         }
         let data = match &variant.fields {
@@ -666,6 +686,20 @@ mod tests {
         assert!(!e.is_plain());
     }
 
+    /// Milestone 885: an untagged enum is read with its variants in order.
+    #[test]
+    fn an_untagged_enum_is_read() {
+        let TypeDef::Enum(e) =
+            one(r#"#[serde(untagged)] enum V { Nothing, Number(f64), Pair(i32, i32) }"#).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(e.tagging, Tagging::Untagged);
+        assert!(!e.is_plain());
+        let names: Vec<&str> = e.variants.iter().map(|v| v.ident.as_str()).collect();
+        assert_eq!(names, ["Nothing", "Number", "Pair"]);
+    }
+
     #[test]
     fn a_flattened_field_is_read() {
         let TypeDef::Struct(s) = one(r#"struct Page { title: String,
@@ -682,8 +716,12 @@ mod tests {
     fn what_the_other_sides_cannot_follow_is_named() {
         for (source, wanted) in [
             (
-                r#"#[serde(untagged)] enum E { A(u8), B(String) }"#,
-                "could not tell its variants apart",
+                r#"#[serde(untagged, tag = "t")] enum E { A(u8) }"#,
+                "`untagged` writes no tag",
+            ),
+            (
+                r#"enum E { A(u8), #[serde(untagged)] B(String) }"#,
+                "an untagged variant among tagged ones",
             ),
             (
                 r#"#[serde(tag = "type")] enum E { A(u8, u8) }"#,

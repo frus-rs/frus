@@ -157,14 +157,23 @@ fn a_mistake_is_named_with_its_place() {
             "#[frus::plugin] pub trait A { async fn f(); }\n#[frus::plugin] pub trait B { async fn g(); }",
             "two plugin declarations, `A`",
         ),
-        // Milestone 881: variants carry data, but some forms have no reading on the other sides.
+        // Milestones 881 and 885: variants carry data and enums flatten, but some forms have
+        // no reading on the other sides.
         (
-            "#[frus::plugin] pub trait A { async fn f() -> E; }\n#[serde(untagged)] pub enum E { X { a: u8 } }",
-            "could not tell its variants apart",
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] e: E }\n#[serde(untagged)] pub enum E { X { a: u8 } }",
+            "`S::e`: `E` is untagged, so it has no key of its own",
         ),
         (
-            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] e: E }\npub enum E { X(u8) }",
-            "`S::e`: `E` is an enum",
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] e: E, #[serde(flatten)] k: K }\npub enum E { X(u8) }\n#[serde(tag = \"t\")] pub enum K { Y }",
+            "`S` flattens two enums (E, K)",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] e: E, #[serde(flatten)] m: std::collections::HashMap<String, u8> }\npub enum E { X(u8) }",
+            "`S` flattens the enum `E` and a map",
+        ),
+        (
+            "#[frus::plugin] pub trait A { async fn f() -> S; }\npub struct S { #[serde(flatten)] i: I, #[serde(flatten)] m: std::collections::HashMap<String, u8> }\npub struct I { #[serde(flatten)] e: E }\npub enum E { X(u8) }",
+            "`S` flattens the enum `E` and a map",
         ),
         (
             "#[frus::plugin] pub trait A { async fn f() -> E; }\n#[serde(tag = \"t\")] pub enum E { X(K) }\npub enum K { A }",
@@ -1205,6 +1214,292 @@ final class ShapesApple: NSObject {
         .arg(dir.0.join("Registry.swift"))
         .arg(dir.0.join("Shapes.swift"))
         .arg(dir.0.join("ShapesApple.swift"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        stub.text
+    );
+}
+
+/// Milestone 885: untagged enums, and enums flattened into a struct.
+const UNTAGGED: &str = r#"
+use serde::{Deserialize, Serialize};
+
+/// Any of several shapes, told apart by what they hold.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Reading {
+    Nothing,
+    Number(f64),
+    Word(String),
+    Pair(i32, i32),
+    Point { x: f64, #[serde(default)] label: Option<String> },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Mode {
+    Off,
+    Level(u8),
+    Range(u8, u8),
+    Named { n: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum Kind {
+    A,
+    B { b: u8 },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Setting {
+    pub name: String,
+    #[serde(flatten)]
+    pub mode: Mode,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Tagged {
+    pub id: u8,
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+#[frus::plugin]
+pub trait Untagged {
+    async fn echo_reading(reading: Reading) -> Reading;
+    async fn echo_setting(setting: Setting) -> Setting;
+    async fn echo_tagged(tagged: Tagged) -> Tagged;
+}
+"#;
+
+fn untagged_plugin(root: &Path) -> Plugin {
+    Plugin {
+        name: "untagged".into(),
+        version: "0.1.0".into(),
+        root: root.to_path_buf(),
+        android: Android {
+            java: vec!["android/java".into()],
+            handler: Some("com.acme.untagged.UntaggedAndroid".into()),
+            ..Android::default()
+        },
+        apple: Apple {
+            swift: vec!["apple".into()],
+            handler: Some("UntaggedApple".into()),
+            ..Apple::default()
+        },
+        web: Web {
+            scripts: vec!["web/untagged.js".into()],
+            handler: Some("UntaggedWeb".into()),
+        },
+        ..Plugin::default()
+    }
+}
+
+#[test]
+fn untagged_and_flattened_enums_reach_every_side() {
+    let dir = Crate::new("untagged", &[("src/lib.rs", UNTAGGED)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let stubs = stubs(&untagged_plugin(&dir.0), &model).unwrap();
+    let java = &stubs[0].text;
+    for wanted in [
+        "public abstract static class Reading {",
+        "public static final class Point extends Reading {",
+        "if (value == null) {\n            return new Reading.Nothing();",
+        "throw new IllegalArgumentException(at + \": no variant of Reading reads it\");",
+        "if (frus$flat instanceof String) {",
+        "for (String frus$name : java.util.Arrays.asList(\"Off\", \"Level\", \"Range\", \"Named\")) {",
+        "out.kind = decodeKind(map, at);",
+    ] {
+        assert!(java.contains(wanted), "{wanted}\n---\n{java}");
+    }
+    let swift = &stubs[1].text;
+    for wanted in [
+        "case point(x: Double, label: String?)",
+        "if FrusPluginValues.isNull(value) {\n            return Reading.nothing",
+        "if let read = try? Reading.number(FrusPluginValues.double(value, at)) {",
+        "if let list = value as? [Any], list.count == 2, let read = try? Reading.pair(",
+        "if let name = frusFlatMode as? String {",
+        "guard let frusOneMode = frusOneModeFound else {",
+    ] {
+        assert!(swift.contains(wanted), "{wanted}\n---\n{swift}");
+    }
+    let ts = &stubs[2].text;
+    for wanted in [
+        "    | null\n",
+        "    | number\n",
+        "    | [number, number]\n",
+        "    | { x: number; label?: string | null };\n",
+        "  type Setting = ({ name: string } & ({ Off: null } | { Level: number } | { Range: [number, number] } | { Named: { n: string } }));\n",
+        "  type Tagged = ({ id: number } & Kind);\n",
+    ] {
+        assert!(ts.contains(wanted), "{wanted}\n---\n{ts}");
+    }
+}
+
+/// The Java stub of [`UNTAGGED`] compiled and run: each value arrives as `serde` writes it
+/// (pinned by `frus-shell`'s codec tests), is read as the variant `serde` would read it, and is
+/// answered back as it came.
+#[test]
+fn the_java_stub_reads_untagged_and_flattened_enums_as_serde_does() {
+    if !tool("javac") || !tool("java") {
+        return;
+    }
+    let dir = Crate::new("java-untagged", &[("src/lib.rs", UNTAGGED)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let stub = stubs(&untagged_plugin(&dir.0), &model).unwrap().remove(0);
+    let src = dir.0.join("java");
+    let write = |path: &str, text: &str| {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    java_world(&src);
+    write("com/acme/untagged/Untagged.java", &stub.text);
+    write(
+        "com/acme/untagged/UntaggedAndroid.java",
+        r#"package com.acme.untagged;
+import dev.frus.plugin.Answer;
+public final class UntaggedAndroid extends Untagged {
+    @Override public void echoReading(Reading reading, Answer<Reading> answer) {
+        System.out.println("got " + reading);
+        answer.success(reading);
+    }
+    @Override public void echoSetting(Setting setting, Answer<Setting> answer) {
+        System.out.println("got " + setting.name + " " + setting.mode);
+        answer.success(setting);
+    }
+    @Override public void echoTagged(Tagged tagged, Answer<Tagged> answer) {
+        System.out.println("got " + tagged.id + " " + tagged.kind);
+        answer.success(tagged);
+    }
+}
+"#,
+    );
+    write(
+        "dev/frus/plugin/Drive.java",
+        r#"package dev.frus.plugin;
+import java.util.*;
+public final class Drive {
+    static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+    static int n = 0;
+    static void call(com.acme.untagged.UntaggedAndroid p, String method, String arg, Object value) {
+        n++;
+        p.onCall(new PluginCall(method, map(arg, value)), new PluginResult(n));
+    }
+    public static void main(String[] a) {
+        com.acme.untagged.UntaggedAndroid p = new com.acme.untagged.UntaggedAndroid();
+        call(p, "echo_reading", "reading", null);
+        call(p, "echo_reading", "reading", 2.5);
+        call(p, "echo_reading", "reading", 3L);
+        call(p, "echo_reading", "reading", "w");
+        call(p, "echo_reading", "reading", Arrays.asList(1L, 2L));
+        call(p, "echo_reading", "reading", map("x", 1.5, "label", "here"));
+        call(p, "echo_reading", "reading", map("x", 1.5));
+        call(p, "echo_reading", "reading", true);
+        call(p, "echo_setting", "setting", map("name", "a", "Off", null));
+        call(p, "echo_setting", "setting", map("name", "a", "Level", 3L));
+        call(p, "echo_setting", "setting", map("name", "a", "Range", Arrays.asList(1L, 2L)));
+        call(p, "echo_setting", "setting", map("name", "a", "Named", map("n", "x")));
+        call(p, "echo_setting", "setting", map("name", "a"));
+        call(p, "echo_tagged", "tagged", map("id", 1L, "kind", "A"));
+        call(p, "echo_tagged", "tagged", map("id", 1L, "kind", "B", "b", 2L));
+    }
+}
+"#,
+    );
+    let classes = dir.0.join("classes");
+    let compiled = javac(&src, &classes);
+    assert!(
+        compiled.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&compiled.stderr),
+        stub.text
+    );
+    let ran = Command::new("java")
+        .arg("-cp")
+        .arg(&classes)
+        .arg("dev.frus.plugin.Drive")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    assert!(
+        ran.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    for line in [
+        "got Reading.Nothing\nreply 1 true null",
+        "got Reading.Number(2.5)\nreply 2 true 2.5",
+        "got Reading.Number(3.0)\nreply 3 true 3.0",
+        "got Reading.Word(w)\nreply 4 true w",
+        "got Reading.Pair(1, 2)\nreply 5 true [1, 2]",
+        "got Reading.Point {x=1.5, label=here}\nreply 6 true {x=1.5, label=here}",
+        "got Reading.Point {x=1.5, label=null}\nreply 7 true {x=1.5, label=null}",
+        "reply 8 false {code=codec, message=the argument `reading` of `echo_reading`: no variant of Reading reads it",
+        "got a Mode.Off\nreply 9 true {name=a, Off=null}",
+        "got a Mode.Level(3)\nreply 10 true {name=a, Level=3}",
+        "got a Mode.Range(1, 2)\nreply 11 true {name=a, Range=[1, 2]}",
+        "got a Mode.Named {n=x}\nreply 12 true {name=a, Named={n=x}}",
+        "reply 13 false {code=codec, message=the argument `setting` of `echo_setting`: no key names a Mode",
+        "got 1 Kind.A\nreply 14 true {id=1, kind=A}",
+        "got 1 Kind.B {b=2}\nreply 15 true {id=1, kind=B, b=2}",
+    ] {
+        assert!(out.contains(line), "{line}\n---\n{out}");
+    }
+}
+
+/// On a Mac, the Swift stub of [`UNTAGGED`] type-checks with a handler (CI's macOS job).
+#[test]
+fn on_a_mac_the_swift_stub_of_untagged_enums_type_checks() {
+    if Command::new("xcrun").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = Crate::new("swift-untagged", &[("src/lib.rs", UNTAGGED)]);
+    let model = read(&dir.0).unwrap().unwrap();
+    let stub = stubs(&untagged_plugin(&dir.0), &model).unwrap().remove(1);
+    std::fs::write(dir.0.join("Runtime.swift"), crate::plugins::swift::RUNTIME).unwrap();
+    std::fs::write(
+        dir.0.join("Registry.swift"),
+        crate::plugins::swift::registry(&[("untagged".into(), "UntaggedApple".into(), true)]),
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("Untagged.swift"), &stub.text).unwrap();
+    std::fs::write(
+        dir.0.join("UntaggedApple.swift"),
+        r#"import Foundation
+final class UntaggedApple: NSObject {
+    func echoReading(reading: Reading, answer: FrusAnswer<Reading>) {
+        switch reading {
+        case .point(let x, _):
+            answer.success(.point(x: x, label: "seen"))
+        default:
+            answer.success(reading)
+        }
+    }
+    func echoSetting(setting: Setting, answer: FrusAnswer<Setting>) {
+        answer.success(Setting(name: setting.name, mode: .range(1, 2)))
+    }
+    func echoTagged(tagged: Tagged, answer: FrusAnswer<Tagged>) {
+        answer.success(Tagged(id: tagged.id, kind: .b(b: 2)))
+    }
+}
+"#,
+    )
+    .unwrap();
+    let checked = Command::new("xcrun")
+        .args(["swiftc", "-typecheck", "-module-name", "FrusPlugins"])
+        .arg(dir.0.join("Runtime.swift"))
+        .arg(dir.0.join("Registry.swift"))
+        .arg(dir.0.join("Untagged.swift"))
+        .arg(dir.0.join("UntaggedApple.swift"))
         .output()
         .unwrap();
     assert!(

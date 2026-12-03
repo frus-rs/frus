@@ -103,6 +103,17 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
                         _ => None,
                     })
                     .collect();
+                // A struct flattening an enum (milestone 885), itself or through a struct it
+                // flattens, is an intersection with the enum's union: a type, not an interface.
+                if flattens_enum(model, &s.fields, 0) {
+                    let _ = writeln!(
+                        out,
+                        "  type {} = {};\n",
+                        s.name,
+                        object_type(model, &[], &s.fields)
+                    );
+                    continue;
+                }
                 if parents.is_empty() {
                     let _ = writeln!(out, "  interface {} {{", s.name);
                 } else {
@@ -146,7 +157,7 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
                 for (i, v) in e.variants.iter().enumerate() {
                     jsdoc(&mut out, &v.docs, "    ");
                     let end = if i + 1 == e.variants.len() { ";" } else { "" };
-                    let _ = writeln!(out, "    | {}{end}", variant_type(&e.tagging, v));
+                    let _ = writeln!(out, "    | {}{end}", variant_type(model, &e.tagging, v));
                 }
                 out.push('\n');
             }
@@ -236,12 +247,12 @@ pub(crate) fn generate(model: &Model, handler: &str) -> String {
 
 /// The object type of `fields` as the wire has them (`{ a: number; b?: string }`), `first`
 /// entries before them (a tag), a flattened struct's keys and a flattened map's joined to it.
-fn object_type(first: &[String], fields: &[super::types::Field]) -> String {
+fn object_type(model: &Model, first: &[String], fields: &[super::types::Field]) -> String {
     let mut entries: Vec<String> = first.to_vec();
     let mut joined = Vec::new();
     for f in fields {
         match (&f.shape, f.flatten) {
-            (Shape::Named(name), true) => joined.push(name.clone()),
+            (Shape::Named(name), true) => joined.push(flattened(model, name)),
             (_, true) => joined.push("{ [key: string]: unknown }".to_string()),
             (shape, false) => entries.push(format!(
                 "{}{}: {}",
@@ -264,7 +275,11 @@ fn object_type(first: &[String], fields: &[super::types::Field]) -> String {
 }
 
 /// One variant of an enum whose variants carry data (milestone 881), as the wire has it.
-fn variant_type(tagging: &super::types::Tagging, v: &super::types::Variant) -> String {
+fn variant_type(
+    model: &Model,
+    tagging: &super::types::Tagging,
+    v: &super::types::Variant,
+) -> String {
     use super::types::{Tagging, VariantData};
     let wire = quoted(&v.wire);
     let data = || match &v.data {
@@ -273,9 +288,10 @@ fn variant_type(tagging: &super::types::Tagging, v: &super::types::Variant) -> S
         VariantData::Tuple(shapes) => {
             format!("[{}]", shapes.iter().map(ty).collect::<Vec<_>>().join(", "))
         }
-        VariantData::Struct(fields) => object_type(&[], fields),
+        VariantData::Struct(fields) => object_type(model, &[], fields),
     };
     match tagging {
+        Tagging::Untagged => data(),
         Tagging::External if v.data == VariantData::Unit => wire,
         Tagging::External => format!("{{ {}: {} }}", key(&v.wire), data()),
         Tagging::Adjacent { tag, .. } if v.data == VariantData::Unit => {
@@ -287,10 +303,47 @@ fn variant_type(tagging: &super::types::Tagging, v: &super::types::Variant) -> S
         Tagging::Internal { tag } => {
             let first = [format!("{}: {wire}", key(tag))];
             match &v.data {
-                VariantData::Struct(fields) => object_type(&first, fields),
+                VariantData::Struct(fields) => object_type(model, &first, fields),
                 VariantData::Newtype(shape) => format!("({{ {} }} & {})", first[0], ty(shape)),
                 _ => format!("{{ {} }}", first[0]),
             }
         }
+    }
+}
+
+/// Whether `fields` flatten an enum, themselves or through a struct they flatten.
+fn flattens_enum(model: &Model, fields: &[super::types::Field], depth: usize) -> bool {
+    fields.iter().filter(|f| f.flatten).any(|f| match &f.shape {
+        Shape::Named(name) => match model.type_def(name) {
+            Some(TypeDef::Enum(_)) => true,
+            Some(TypeDef::Struct(s)) if depth < 16 => flattens_enum(model, &s.fields, depth + 1),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// The type `name` lends to a map that flattens it: a struct its own; an enum tagged the default
+/// way (milestone 885) its variants as entries of the map, a unit variant's holding null; an enum
+/// tagged with `tag` its own forms, which are maps already.
+fn flattened(model: &Model, name: &str) -> String {
+    use super::types::{Tagging, VariantData};
+    match model.type_def(name) {
+        Some(TypeDef::Enum(e)) if e.tagging == Tagging::External => {
+            let forms: Vec<String> = e
+                .variants
+                .iter()
+                .map(|v| match &v.data {
+                    VariantData::Unit => format!("{{ {}: null }}", key(&v.wire)),
+                    _ => variant_type(model, &e.tagging, v),
+                })
+                .collect();
+            if forms.is_empty() {
+                "never".to_string()
+            } else {
+                format!("({})", forms.join(" | "))
+            }
+        }
+        _ => name.to_string(),
     }
 }
