@@ -79,6 +79,7 @@ mod browser_adapter;
 mod cancel;
 mod data;
 mod exception;
+mod formdata;
 mod headers;
 mod interceptor;
 #[cfg(not(web))]
@@ -87,12 +88,14 @@ mod log_interceptor;
 mod options;
 mod params;
 mod response;
+mod transformer;
 
 use std::future::IntoFuture;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use cancel::{or_cancel, Raced};
+use response::ResponseBodyKind;
 
 pub use adapter::{DioFuture, HttpClientAdapter, MaybeSend, MaybeSendSync, RequestBody};
 #[cfg(web)]
@@ -100,6 +103,7 @@ pub use browser_adapter::BrowserHttpClientAdapter;
 pub use cancel::{CancelToken, WhenCancel};
 pub use data::{RequestData, ResponseData};
 pub use exception::{DioException, DioExceptionType};
+pub use formdata::{FormData, MultipartFile};
 pub use headers::Headers;
 pub use interceptor::{
     ErrorInterceptorHandler, ErrorOutcome, HandlerOutcome, ImplyContentTypeInterceptor,
@@ -110,9 +114,12 @@ pub use interceptor::{
 #[cfg(not(web))]
 pub use io_adapter::IoHttpClientAdapter;
 pub use log_interceptor::LogInterceptor;
-pub use options::{BaseOptions, Extra, Options, RequestOptions, ResponseType, ValidateStatus};
+pub use options::{
+    BaseOptions, Extra, Options, ProgressCallback, RequestOptions, ResponseType, ValidateStatus,
+};
 pub use params::{ListFormat, ParamValue, Parameters};
-pub use response::{RedirectRecord, Response, ResponseBody};
+pub use response::{ByteStream, RedirectRecord, Response, ResponseBody};
+pub use transformer::{BackgroundTransformer, SyncTransformer, Transformer};
 
 /// The engine a new [`Dio`] uses: `IoHttpClientAdapter` natively,
 /// `BrowserHttpClientAdapter` on the web.
@@ -146,6 +153,9 @@ pub struct Dio {
     pub interceptors: Interceptors,
     /// The engine requests go through.
     pub http_client_adapter: Arc<dyn HttpClientAdapter>,
+    /// How a request's body is encoded and a response's body decoded (see [`Transformer`]).
+    /// A [`BackgroundTransformer`] by default, which moves JSON off the calling thread.
+    pub transformer: Arc<dyn Transformer>,
     closed: Arc<AtomicBool>,
 }
 
@@ -191,6 +201,7 @@ impl Dio {
             options,
             interceptors: Interceptors::new(),
             http_client_adapter: default_adapter(),
+            transformer: Arc::new(BackgroundTransformer::new()),
             closed: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -242,37 +253,60 @@ impl Dio {
         request_options: RequestOptions,
     ) -> DioFuture<Result<Response, DioException>> {
         let adapter = self.http_client_adapter.clone();
+        let transformer = self.transformer.clone();
         let interceptors = self.interceptors.clone();
         let closed = self.is_closed();
         Box::pin(async move {
             if closed {
                 return Err(closed_error(request_options));
             }
-            perform(&interceptors, adapter, request_options)
+            let answer = perform(&interceptors, adapter, transformer.clone(), request_options)
                 .await?
-                .into_dynamic()
+                .buffered()
+                .await?;
+            answer.into_dynamic(&transformer).await
         })
     }
 }
 
-/// What a request's flow ends with: the bare answer when no interceptor had to see it
-/// (its body still bytes, made straight into the type asked for), or the response the
-/// interceptors handed on.
+/// What a request's flow ends with: the bare answer when no interceptor had to see it (its
+/// body still the raw bytes, or a stream), or the response the interceptors handed on (its
+/// body already a dynamic [`ResponseData`]).
 enum Answer {
     Raw(Raw),
     Dynamic(Response),
+    Stream(StreamOutcome),
 }
 
 impl Answer {
-    fn into_dynamic(self) -> Result<Response, DioException> {
+    /// Collapses a streamed answer into bytes: the whole body is read into memory. Only the
+    /// buffered finishers (`send`, `text`, `bytes`, `json`) call it; `stream` and `download`
+    /// keep the stream.
+    async fn buffered(self) -> Result<Answer, DioException> {
         match self {
-            Answer::Raw(raw) => raw.into_dynamic(),
-            Answer::Dynamic(response) => Ok(response),
+            Answer::Stream(outcome) => outcome.into_raw().await.map(Answer::Raw),
+            other => Ok(other),
         }
     }
 
-    /// The response's data made into a `T`: by `decode` from the bytes, or by `convert`
-    /// from what the interceptors handed on.
+    /// The dynamic response: the raw bytes decoded through the `transformer` (off the calling
+    /// thread for a large JSON body), or the one the interceptors handed on.
+    async fn into_dynamic(
+        self,
+        transformer: &Arc<dyn Transformer>,
+    ) -> Result<Response, DioException> {
+        match self {
+            Answer::Raw(raw) => raw.into_dynamic(transformer).await,
+            Answer::Dynamic(response) => Ok(response),
+            // `buffered` runs before `into_dynamic`, so a stream never reaches here.
+            Answer::Stream(_) => unreachable!("a stream must be buffered before into_dynamic"),
+        }
+    }
+
+    /// The body made into a `T`: by `decode` straight from the bytes when no interceptor
+    /// rewrote the body (the common path — no `serde_json::Value` round-trip, so a `i128` or
+    /// a very large integer keeps its precision), or by `convert` from the dynamic value an
+    /// interceptor handed on.
     fn into_typed<T>(
         self,
         decode: impl FnOnce(Vec<u8>) -> Result<Option<T>, String>,
@@ -288,6 +322,7 @@ impl Answer {
                 };
                 Ok(response.with_data(data))
             }
+            Answer::Stream(_) => unreachable!("a stream must be buffered before into_typed"),
         }
     }
 }
@@ -297,19 +332,47 @@ impl Answer {
 async fn perform(
     interceptors: &Interceptors,
     adapter: Arc<dyn HttpClientAdapter>,
+    transformer: Arc<dyn Transformer>,
     mut request_options: RequestOptions,
 ) -> Result<Answer, DioException> {
     if let Some(imply) = interceptors.only_defaults() {
         if imply {
             data::imply_content_type(&mut request_options);
         }
-        return dispatch(adapter, request_options).await.map(Answer::Raw);
+        return dispatch(adapter, transformer, request_options).await;
     }
-    interceptor::run(interceptors, request_options, move |options| async move {
-        dispatch(adapter, options).await?.into_dynamic()
+    // With interceptors a streamed response is not buffered for the response hooks; its
+    // stream is stashed and paired with the metadata response the hooks handed on.
+    let stash: Arc<std::sync::Mutex<Option<ByteStream>>> = Arc::default();
+    let stash2 = stash.clone();
+    let response = interceptor::run(interceptors, request_options, move |options| {
+        let adapter = adapter.clone();
+        let transformer = transformer.clone();
+        let stash = stash2.clone();
+        async move {
+            match dispatch(adapter, transformer.clone(), options).await? {
+                // The response hooks need a dynamic value, so the body is decoded here.
+                Answer::Raw(raw) => raw.into_dynamic(&transformer).await,
+                Answer::Dynamic(response) => Ok(response),
+                Answer::Stream(StreamOutcome { response, stream }) => {
+                    // Only an accepted stream reaches here (a refused one is an `Err` from
+                    // `dispatch`); stash the body and hand on the metadata.
+                    *stash.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream);
+                    Ok(response.with_data(None))
+                }
+            }
+        }
     })
-    .await
-    .map(Answer::Dynamic)
+    .await;
+    if let Some(stream) = stash.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        // The engine streamed: pair the stream with the (hook-adjusted) metadata response.
+        let response = response?;
+        return Ok(Answer::Stream(StreamOutcome {
+            response: response.with_data(None),
+            stream,
+        }));
+    }
+    response.map(Answer::Dynamic)
 }
 
 /// A request being put together: what [`Dio::get`] and the others return.
@@ -327,6 +390,9 @@ pub struct DioRequest {
     query_parameters: Option<Parameters>,
     options: Option<Options>,
     cancel_token: Option<CancelToken>,
+    on_send_progress: Option<ProgressCallback>,
+    on_receive_progress: Option<ProgressCallback>,
+    delete_on_error: bool,
     deferred: Option<String>,
 }
 
@@ -353,6 +419,9 @@ impl DioRequest {
             query_parameters: None,
             options: None,
             cancel_token: None,
+            on_send_progress: None,
+            on_receive_progress: None,
+            delete_on_error: true,
             deferred: None,
         }
     }
@@ -361,6 +430,27 @@ impl DioRequest {
     /// the [`options`](DioRequest::options). One token may be given to many requests.
     pub fn cancel_token(mut self, token: &CancelToken) -> Self {
         self.cancel_token = Some(token.clone());
+        self
+    }
+
+    /// Told as the request's body is sent, `count` bytes of `total` so far (`total` `-1`
+    /// when unknown). See [`ProgressCallback`].
+    pub fn on_send_progress(mut self, callback: impl Into<ProgressCallback>) -> Self {
+        self.on_send_progress = Some(callback.into());
+        self
+    }
+
+    /// Told as the response's body is received, `count` bytes of `total` so far (`total`
+    /// `-1` when unknown). See [`ProgressCallback`].
+    pub fn on_receive_progress(mut self, callback: impl Into<ProgressCallback>) -> Self {
+        self.on_receive_progress = Some(callback.into());
+        self
+    }
+
+    /// Whether a failed or cancelled [`download`](DioRequest::download) deletes the partial
+    /// file. `true` by default.
+    pub fn delete_on_error(mut self, delete: bool) -> Self {
+        self.delete_on_error = delete;
         self
     }
 
@@ -420,6 +510,12 @@ impl DioRequest {
         if self.cancel_token.is_some() {
             options.cancel_token = self.cancel_token.clone();
         }
+        if self.on_send_progress.is_some() {
+            options.on_send_progress = self.on_send_progress.clone();
+        }
+        if self.on_receive_progress.is_some() {
+            options.on_receive_progress = self.on_receive_progress.clone();
+        }
         options.compose(
             &self.dio.options,
             self.path.clone(),
@@ -428,41 +524,65 @@ impl DioRequest {
         )
     }
 
-    fn start(self, response_type: Option<ResponseType>) -> DioFuture<Result<Answer, DioException>> {
+    fn prepare(self, response_type: Option<ResponseType>) -> Prepared {
         let request_options = self.compose(response_type);
-        let closed = self.dio.is_closed();
-        let adapter = self.dio.http_client_adapter;
-        let interceptors = self.dio.interceptors;
         let deferred = self.deferred;
+        let dio = self.dio;
+        let closed = dio.is_closed();
+        Prepared {
+            request_options,
+            adapter: dio.http_client_adapter,
+            transformer: dio.transformer,
+            interceptors: dio.interceptors,
+            closed,
+            deferred,
+        }
+    }
+
+    /// Runs the request up to an [`Answer`] (any streamed body buffered), handing back the
+    /// transformer the finisher needs to decode a dynamic answer.
+    #[allow(clippy::type_complexity)]
+    fn start_buffered(
+        self,
+        response_type: Option<ResponseType>,
+    ) -> DioFuture<Result<(Answer, Arc<dyn Transformer>), DioException>> {
+        let Prepared {
+            request_options,
+            adapter,
+            transformer,
+            interceptors,
+            closed,
+            deferred,
+        } = self.prepare(response_type);
         Box::pin(async move {
-            // A request already cancelled does not start: no interceptor sees it.
-            let token = request_options.cancel_token.as_ref();
-            if let Some(error) = token.and_then(|t| t.error_for(&request_options)) {
+            if let Some(error) = early_error(&request_options, closed, &deferred) {
                 return Err(error);
             }
-            if closed {
-                return Err(closed_error(request_options));
-            }
-            if let Some(error) = deferred {
-                return Err(DioException::unknown(request_options, error));
-            }
-            perform(&interceptors, adapter, request_options).await
+            let answer = perform(&interceptors, adapter, transformer.clone(), request_options)
+                .await?
+                .buffered()
+                .await?;
+            Ok((answer, transformer))
         })
     }
 
     /// Sends the request: the [`Response`]'s data is what the
     /// [`ResponseType`] makes of the body. The same as awaiting the request.
     pub fn send(self) -> DioFuture<Result<Response, DioException>> {
-        let answer = self.start(None);
-        Box::pin(async move { answer.await?.into_dynamic() })
+        let started = self.start_buffered(None);
+        Box::pin(async move {
+            let (answer, transformer) = started.await?;
+            answer.into_dynamic(&transformer).await
+        })
     }
 
     /// Sends the request and reads the body as **text** (UTF-8, an invalid sequence
     /// becoming `U+FFFD`), whatever its content type.
     pub fn text(self) -> DioFuture<Result<Response<String>, DioException>> {
-        let answer = self.start(Some(ResponseType::Plain));
+        let started = self.start_buffered(Some(ResponseType::Plain));
         Box::pin(async move {
-            answer.await?.into_typed(
+            let (answer, _) = started.await?;
+            answer.into_typed(
                 |bytes| Ok(Some(data::lossy(bytes))),
                 |data| {
                     Ok(Some(match data {
@@ -478,9 +598,10 @@ impl DioRequest {
 
     /// Sends the request and keeps the body as **bytes**.
     pub fn bytes(self) -> DioFuture<Result<Response<Vec<u8>>, DioException>> {
-        let answer = self.start(Some(ResponseType::Bytes));
+        let started = self.start_buffered(Some(ResponseType::Bytes));
         Box::pin(async move {
-            answer.await?.into_typed(
+            let (answer, _) = started.await?;
+            answer.into_typed(
                 |bytes| Ok(Some(bytes)),
                 |data| {
                     Ok(Some(match data {
@@ -492,6 +613,93 @@ impl DioRequest {
                 },
             )
         })
+    }
+
+    /// Sends the request and returns its body as a [`ByteStream`] to pull a chunk at a time,
+    /// instead of reading it into memory (sets [`ResponseType::Stream`]). The response's
+    /// `data` is the stream.
+    ///
+    /// A refused status is a [`BadResponse`](DioExceptionType::BadResponse), as for a
+    /// buffered request. Cancelling the request, or dropping the stream, closes the
+    /// connection.
+    pub fn stream(self) -> DioFuture<Result<Response<ByteStream>, DioException>> {
+        let Prepared {
+            request_options,
+            adapter,
+            transformer,
+            interceptors,
+            closed,
+            deferred,
+        } = self.prepare(Some(ResponseType::Stream));
+        Box::pin(async move {
+            if let Some(error) = early_error(&request_options, closed, &deferred) {
+                return Err(error);
+            }
+            match perform(&interceptors, adapter, transformer.clone(), request_options).await? {
+                Answer::Stream(StreamOutcome { response, stream }) => {
+                    Ok(response.with_data(Some(stream)))
+                }
+                // An engine that buffered a stream request anyway: hand the bytes back as
+                // one chunk.
+                other => {
+                    let response = other.into_dynamic(&transformer).await?;
+                    let bytes = match &response.data {
+                        Some(ResponseData::Bytes(b)) => b.clone(),
+                        Some(ResponseData::Text(t)) => t.clone().into_bytes(),
+                        #[cfg(feature = "json")]
+                        Some(ResponseData::Json(v)) => v.to_string().into_bytes(),
+                        None => Vec::new(),
+                    };
+                    Ok(response.with_data(Some(ByteStream::from_bytes(bytes))))
+                }
+            }
+        })
+    }
+
+    /// Sends the request and writes its body to the file at `path`, reporting receive
+    /// progress (see [`on_receive_progress`](DioRequest::on_receive_progress)) without
+    /// holding the whole body in memory. The returned [`Response`] has no `data` (the body
+    /// went to the file).
+    ///
+    /// The body is streamed into a `<path>.fruspart` sibling and **moved onto `path` only
+    /// once it is whole**, so a failed or cancelled download never truncates a file already
+    /// at `path` (an improvement over Dio, which writes `path` directly). On a failure or a
+    /// cancellation the partial sibling is deleted unless
+    /// [`delete_on_error(false)`](DioRequest::delete_on_error), which keeps it at
+    /// `<path>.fruspart`.
+    ///
+    /// On the web there is no file path to write to: this fails, and the body should be read
+    /// with [`bytes`](DioRequest::bytes) or [`stream`](DioRequest::stream) and saved by the
+    /// page.
+    pub fn download(
+        self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> DioFuture<Result<Response<()>, DioException>> {
+        let path = path.into();
+        #[cfg(web)]
+        {
+            let _ = &path;
+            let options = self.compose(Some(ResponseType::Stream));
+            Box::pin(async move {
+                Err(DioException::unknown(
+                    options,
+                    "downloading to a file path is not available in the browser; read the body \
+                     with bytes() or stream() and save it from the page",
+                ))
+            })
+        }
+        #[cfg(not(web))]
+        {
+            let delete_on_error = self.delete_on_error;
+            let stream = self.stream();
+            Box::pin(async move {
+                let mut response = stream.await?;
+                let request_options = response.request_options.clone();
+                let body = response.data.take().expect("stream() gives a body");
+                download_to_file(&path, body, delete_on_error, request_options).await?;
+                Ok(response.with_data(None))
+            })
+        }
     }
 
     /// Sends the request and reads the body as **JSON** into a `T` (the `json` feature),
@@ -522,13 +730,125 @@ impl DioRequest {
     pub fn json<T: serde::de::DeserializeOwned + 'static>(
         self,
     ) -> DioFuture<Result<Response<T>, DioException>> {
-        let answer = self.start(Some(ResponseType::Json));
+        let started = self.start_buffered(Some(ResponseType::Json));
         Box::pin(async move {
-            answer
-                .await?
-                .into_typed(decode_json::<T>, convert_json::<T>)
+            let (answer, _) = started.await?;
+            // The common path parses the bytes straight into `T` (no `Value` round-trip);
+            // only when an interceptor handed on a dynamic value is it converted.
+            answer.into_typed(decode_json::<T>, convert_json::<T>)
         })
     }
+}
+
+/// Everything a request needs to run, moved out of the builder.
+struct Prepared {
+    request_options: RequestOptions,
+    adapter: Arc<dyn HttpClientAdapter>,
+    transformer: Arc<dyn Transformer>,
+    interceptors: Interceptors,
+    closed: bool,
+    deferred: Option<String>,
+}
+
+/// The error a request fails with before it starts, if any: an already cancelled token, a
+/// closed client, or a body that could not be prepared.
+fn early_error(
+    options: &RequestOptions,
+    closed: bool,
+    deferred: &Option<String>,
+) -> Option<DioException> {
+    // A request already cancelled does not start: no interceptor sees it.
+    if let Some(error) = options
+        .cancel_token
+        .as_ref()
+        .and_then(|t| t.error_for(options))
+    {
+        return Some(error);
+    }
+    if closed {
+        return Some(closed_error(options.clone()));
+    }
+    deferred
+        .as_ref()
+        .map(|error| DioException::unknown(options.clone(), error.clone()))
+}
+
+/// The sibling file a download streams into before it is finished: `<name>.fruspart`. A
+/// pre-existing target at `path` is never touched until the download succeeds.
+#[cfg(not(web))]
+fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".fruspart");
+    path.with_file_name(name)
+}
+
+/// Streams `body` into a `<path>.fruspart` sibling and moves it onto `path` only once it is
+/// whole, so a failed or cancelled download never truncates a pre-existing file at `path`.
+/// On a failure or a cancellation the partial sibling is deleted when `delete_on_error`, and
+/// kept at `<path>.fruspart` otherwise. Native only.
+#[cfg(not(web))]
+async fn download_to_file(
+    path: &std::path::Path,
+    mut body: ByteStream,
+    delete_on_error: bool,
+    options: RequestOptions,
+) -> Result<(), DioException> {
+    use std::io::Write;
+
+    let temp = partial_path(path);
+    // On a failure or a cancellation: drop the partial sibling when asked; `path` is never
+    // touched before the final rename.
+    let fail = |error: DioException| -> DioException {
+        if delete_on_error {
+            let _ = std::fs::remove_file(&temp);
+        }
+        error
+    };
+    let token = options.cancel_token.clone();
+    let unknown = |e: std::io::Error, what: &str| {
+        DioException::unknown(
+            options.clone(),
+            format!("cannot {what} {}: {e}", temp.display()),
+        )
+    };
+    let file = std::fs::File::create(&temp).map_err(|e| unknown(e, "create"))?;
+    let mut writer = std::io::BufWriter::new(file);
+    loop {
+        match or_cancel(body.next(), token.clone()).await {
+            Raced::Done(Some(Ok(chunk))) => {
+                if let Err(e) = writer.write_all(&chunk) {
+                    return Err(fail(unknown(e, "write")));
+                }
+            }
+            Raced::Done(Some(Err(e))) => return Err(fail(e)),
+            Raced::Done(None) => break,
+            Raced::Cancelled => {
+                return Err(fail(
+                    token
+                        .and_then(|t| t.error_for(&options))
+                        .unwrap_or_else(|| DioException::request_cancelled(options.clone(), "")),
+                ));
+            }
+        }
+    }
+    if let Err(e) = writer.flush() {
+        return Err(fail(unknown(e, "finish writing")));
+    }
+    drop(writer); // close the handle before moving it (Windows will not rename an open file)
+    std::fs::rename(&temp, path).map_err(|e| {
+        fail(DioException::unknown(
+            options.clone(),
+            format!(
+                "cannot move {} onto {}: {e}",
+                temp.display(),
+                path.display()
+            ),
+        ))
+    })?;
+    Ok(())
 }
 
 #[cfg(feature = "json")]
@@ -562,59 +882,84 @@ impl IntoFuture for DioRequest {
     }
 }
 
-/// A response whose body is not made into data yet, and whether its status passed.
+/// A response whose body is still the raw bytes (no interceptor saw it), and whether its
+/// status passed. The bytes are decoded once, at the finisher, so a typed answer is parsed
+/// straight into its type.
 struct Raw {
     response: Response<()>,
-    body: Option<Vec<u8>>,
+    bytes: Option<Vec<u8>>,
     accepted: bool,
 }
 
 impl Raw {
-    /// The body made into a [`ResponseData`], or the [`BadResponse`](DioExceptionType::BadResponse)
-    /// for a refused status.
-    fn into_dynamic(self) -> Result<Response, DioException> {
-        let Raw {
-            response,
-            body,
-            accepted,
-        } = self;
-        let data = match body {
-            // A refused status stays a bad response even when its body is not what its
-            // content type says (an error page sent as JSON): the body is kept as text.
-            Some(bytes) if !accepted => refused_data(bytes, &response),
-            Some(bytes) => data::decode_dynamic(
-                bytes,
-                response.request_options.response_type,
-                &response.headers,
-            )
-            .map_err(|e| DioException::unknown(response.request_options.clone(), e))?,
-            None => None,
-        };
-        let response = response.with_data(data);
-        if accepted {
-            Ok(response)
-        } else {
-            Err(bad_response(response))
-        }
+    /// The body refused by its status, as a [`ResponseData`]: what a
+    /// [`BadResponse`](DioExceptionType::BadResponse) carries.
+    fn refused(self) -> DioException {
+        let data = self.bytes.and_then(|b| refused_data(b, &self.response));
+        bad_response(self.response.with_data(data))
     }
 
-    /// The body made into a `T` by `decode`; a refused status still carries the body as a
-    /// [`ResponseData`].
+    /// The bytes decoded through the `transformer` (off the calling thread for a large JSON
+    /// body), or the [`BadResponse`](DioExceptionType::BadResponse) for a refused status.
+    async fn into_dynamic(
+        self,
+        transformer: &Arc<dyn Transformer>,
+    ) -> Result<Response, DioException> {
+        if !self.accepted {
+            return Err(self.refused());
+        }
+        let data = match self.bytes {
+            Some(bytes) => {
+                transformer
+                    .transform_response(
+                        &self.response.request_options,
+                        &self.response.headers,
+                        bytes,
+                    )
+                    .await?
+            }
+            None => None,
+        };
+        Ok(self.response.with_data(data))
+    }
+
+    /// The bytes made straight into a `T` by `decode` (no `ResponseData` round-trip); a
+    /// refused status is a bad response carrying the body.
     fn into_typed<T>(
         self,
         decode: impl FnOnce(Vec<u8>) -> Result<Option<T>, String>,
     ) -> Result<Response<T>, DioException> {
         if !self.accepted {
-            let Raw { response, body, .. } = self;
-            let data = body.and_then(|bytes| refused_data(bytes, &response));
-            return Err(bad_response(response.with_data(data)));
+            return Err(self.refused());
         }
-        let data = match self.body {
-            Some(bytes) => decode(bytes)
-                .map_err(|e| DioException::unknown(self.response.request_options.clone(), e))?,
+        let request_options = self.response.request_options.clone();
+        let data = match self.bytes {
+            Some(bytes) => decode(bytes).map_err(|e| DioException::unknown(request_options, e))?,
             None => None,
         };
         Ok(self.response.with_data(data))
+    }
+}
+
+/// A streamed response: the metadata and the body to pull a chunk at a time. Only an
+/// accepted status reaches here; a refused one is a [`BadResponse`](DioExceptionType::BadResponse)
+/// built in [`dispatch`].
+struct StreamOutcome {
+    response: Response<()>,
+    stream: ByteStream,
+}
+
+impl StreamOutcome {
+    /// Reads the whole stream into memory as the raw bytes: the buffered fallback for a
+    /// streamed answer a buffered finisher asked for.
+    async fn into_raw(self) -> Result<Raw, DioException> {
+        let StreamOutcome { response, stream } = self;
+        let bytes = stream.collect().await?;
+        Ok(Raw {
+            response,
+            bytes: Some(bytes),
+            accepted: true,
+        })
     }
 }
 
@@ -646,12 +991,14 @@ fn bad_response(response: Response) -> DioException {
     DioException::bad_response(status, response.request_options.clone(), response)
 }
 
-/// Encodes the body, hands the request to the engine and checks the status. A
-/// cancellation stops waiting for the engine, whatever the engine does about it.
+/// Encodes the body, hands the request to the engine, checks the status and decodes the
+/// body (unless it was asked for as a stream). A cancellation stops waiting for the engine,
+/// whatever the engine does about it.
 async fn dispatch(
     adapter: Arc<dyn HttpClientAdapter>,
+    transformer: Arc<dyn Transformer>,
     request_options: RequestOptions,
-) -> Result<Raw, DioException> {
+) -> Result<Answer, DioException> {
     if !is_token(&request_options.method) {
         let method = request_options.method.clone();
         return Err(DioException::unknown(
@@ -659,10 +1006,9 @@ async fn dispatch(
             format!("{method:?} is not a valid HTTP method"),
         ));
     }
-    let body = data::transform_request(&request_options)
-        .map_err(|e| DioException::unknown(request_options.clone(), e))?;
+    let body = transformer.transform_request(&request_options).await?;
     let token = request_options.cancel_token.clone();
-    let fetch = adapter.fetch(request_options.clone(), body.map(RequestBody::from_bytes));
+    let fetch = adapter.fetch(request_options.clone(), body);
     let response_body = match or_cancel(fetch, token.clone()).await {
         Raced::Done(result) => result?,
         Raced::Cancelled => {
@@ -674,12 +1020,27 @@ async fn dispatch(
     let status = response_body.status_code;
     let accepted = request_options.validate_status.call(status);
     let keep = accepted || request_options.receive_data_when_status_error;
-    let (response, bytes) = response_body.into_parts(request_options);
-    Ok(Raw {
-        response,
-        body: keep.then_some(bytes),
-        accepted,
-    })
+    let (response, body) = response_body.into_parts(request_options);
+    match body {
+        ResponseBodyKind::Stream(stream) if accepted => {
+            Ok(Answer::Stream(StreamOutcome { response, stream }))
+        }
+        ResponseBodyKind::Stream(stream) => {
+            // A refused streamed status: read the body so the error can carry it.
+            let bytes = stream.collect().await.unwrap_or_default();
+            let data = keep.then(|| refused_data(bytes, &response)).flatten();
+            Err(bad_response(response.with_data(data)))
+        }
+        ResponseBodyKind::Bytes(bytes) => {
+            // The body is left as raw bytes; the finisher decodes it once (a typed answer
+            // straight into its type, a dynamic one through the transformer).
+            Ok(Answer::Raw(Raw {
+                response,
+                bytes: keep.then_some(bytes),
+                accepted,
+            }))
+        }
+    }
 }
 
 /// Whether `method` is an HTTP token: letters, digits and ``!#$%&'*+-.^_`|~``.

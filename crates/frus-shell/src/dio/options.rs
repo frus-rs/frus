@@ -30,6 +30,11 @@ pub enum ResponseType {
     Plain,
     /// **Bytes**: the body as it came.
     Bytes,
+    /// **Stream**: the body is not read into memory; it is delivered as a stream of byte
+    /// chunks the caller pulls. Set by [`DioRequest::stream`](super::DioRequest::stream) and
+    /// used by [`DioRequest::download`](super::DioRequest::download). See
+    /// [`ByteStream`](super::ByteStream).
+    Stream,
 }
 
 /// Decides whether a status code is a success. One that is not makes the request fail
@@ -75,6 +80,59 @@ impl fmt::Debug for ValidateStatus {
 }
 
 impl<F: Fn(u16) -> bool + Send + Sync + 'static> From<F> for ValidateStatus {
+    fn from(f: F) -> Self {
+        Self::new(f)
+    }
+}
+
+/// The type a [`ProgressCallback`] holds: `Send + Sync` natively (a request's options cross
+/// to the blocking pool), nothing of the sort on the web.
+#[cfg(not(web))]
+type ProgressFn = dyn Fn(u64, i64) + Send + Sync;
+/// The type a [`ProgressCallback`] holds.
+#[cfg(web)]
+type ProgressFn = dyn Fn(u64, i64);
+
+/// Told how a request's body is sent, or a response's body received: `count` bytes so far
+/// out of `total`, with `total` being `-1` when it is not known (no `Content-Length`).
+///
+/// Give one with [`DioRequest::on_send_progress`](super::DioRequest::on_send_progress) or
+/// [`DioRequest::on_receive_progress`](super::DioRequest::on_receive_progress). `count`
+/// never goes backwards and, when `total` is known, reaches it.
+///
+/// ```
+/// use frus_shell::dio::ProgressCallback;
+///
+/// let progress = ProgressCallback::new(|count, total| {
+///     if total > 0 {
+///         println!("{}%", count * 100 / total as u64);
+///     }
+/// });
+/// progress.call(50, 100);
+/// ```
+#[derive(Clone)]
+pub struct ProgressCallback(Arc<ProgressFn>);
+
+impl ProgressCallback {
+    /// A callback made of `f`. `total` is `-1` when the length is unknown.
+    pub fn new(f: impl Fn(u64, i64) + super::adapter::MaybeSendSync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    /// Tells the callback that `count` bytes of `total` have passed (`total` `-1` for
+    /// unknown).
+    pub fn call(&self, count: u64, total: i64) {
+        (self.0)(count, total)
+    }
+}
+
+impl fmt::Debug for ProgressCallback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProgressCallback(..)")
+    }
+}
+
+impl<F: Fn(u64, i64) + super::adapter::MaybeSendSync + 'static> From<F> for ProgressCallback {
     fn from(f: F) -> Self {
         Self::new(f)
     }
@@ -404,6 +462,10 @@ pub struct Options {
     /// The token that cancels this request (see [`CancelToken`]).
     /// [`DioRequest::cancel_token`](super::DioRequest::cancel_token) wins over this one.
     pub cancel_token: Option<CancelToken>,
+    /// Told as the request's body is sent (see [`ProgressCallback`]).
+    pub on_send_progress: Option<ProgressCallback>,
+    /// Told as the response's body is received (see [`ProgressCallback`]).
+    pub on_receive_progress: Option<ProgressCallback>,
 }
 
 impl Options {
@@ -475,6 +537,15 @@ impl Options {
         self
     }
 
+    opt_setter!(
+        /// Sets [`on_send_progress`](Options::on_send_progress).
+        on_send_progress: ProgressCallback
+    );
+    opt_setter!(
+        /// Sets [`on_receive_progress`](Options::on_receive_progress).
+        on_receive_progress: ProgressCallback
+    );
+
     /// Adds the header `name: value` to this request's headers.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
@@ -541,6 +612,8 @@ impl Options {
             extra,
             list_format: self.list_format.unwrap_or(base.list_format),
             cancel_token: self.cancel_token.clone(),
+            on_send_progress: self.on_send_progress.clone(),
+            on_receive_progress: self.on_receive_progress.clone(),
         }
     }
 }
@@ -602,6 +675,11 @@ pub struct RequestOptions {
     /// ([`HttpClientAdapter`](super::HttpClientAdapter)) should break the request off when
     /// it is cancelled; the client stops waiting for the engine either way.
     pub cancel_token: Option<CancelToken>,
+    /// Told as the request's body is sent (see [`ProgressCallback`]). The engine calls it.
+    pub on_send_progress: Option<ProgressCallback>,
+    /// Told as the response's body is received (see [`ProgressCallback`]). The engine calls
+    /// it.
+    pub on_receive_progress: Option<ProgressCallback>,
 }
 
 impl Default for RequestOptions {
@@ -717,6 +795,15 @@ impl RequestOptions {
         self.cancel_token = Some(token.clone());
         self
     }
+
+    opt_setter!(
+        /// Sets [`on_send_progress`](RequestOptions::on_send_progress).
+        on_send_progress: ProgressCallback
+    );
+    opt_setter!(
+        /// Sets [`on_receive_progress`](RequestOptions::on_receive_progress).
+        on_receive_progress: ProgressCallback
+    );
 
     /// Adds the header `name: value`.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

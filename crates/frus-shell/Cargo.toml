@@ -350,6 +350,8 @@ web-sys = { version = "0.3", features = [
     "XmlHttpRequestEventTarget",
     "XmlHttpRequestResponseType",
     "XmlHttpRequestUpload",
+    # Upload and download progress for `dio` (milestone 874): `loaded`/`total`.
+    "ProgressEvent",
     # The page's notifications (milestone 704): `SystemNotification` on the Web.
     "Notification",
     "NotificationOptions",
