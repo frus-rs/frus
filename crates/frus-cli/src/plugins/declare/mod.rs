@@ -202,41 +202,97 @@ pub(crate) fn read(root: &Path) -> Result<Option<Model>, String> {
     Ok(Some(model))
 }
 
-/// What can be checked only once every type is known (milestone 881): a field marked
+/// What can be checked only once every type is known (milestones 881 and 885). A field marked
 /// `flatten`, and the value of a variant of an enum tagged with `tag` alone, are written as maps
-/// merged into another, so a type of the plugin's there must be a struct; and the map that
-/// takes the entries no field does must be the outer struct's own.
+/// merged into another. A struct there lends its fields; an enum (milestone 885) its tag, or
+/// for the default tagging its one entry, the variant's name to its data. An untagged enum has
+/// no key of its own to merge, so it cannot be flattened, and a variant tagged with `tag` alone
+/// holds a struct. The map that takes the entries no field does must be the outer struct's own,
+/// and cannot share the outer map with an enum, whose keys it would take; two flattened enums
+/// would share it with each other.
 fn resolved(types: &[TypeDef]) -> Result<(), String> {
     let kind = |name: &str| types.iter().find(|t| t.name() == name);
     let struct_named = |name: &str, what: &str| -> Result<&types::StructDef, String> {
         match kind(name) {
             Some(TypeDef::Struct(s)) => Ok(s),
             _ => Err(format!(
-                "{what}: `{name}` is an enum, whose entries cannot be merged into a map; \
-                 flatten a struct"
+                "{what}: `{name}` is an enum: what an enum tagged with `tag` alone holds is \
+                 written beside the tag, so it must be a struct"
             )),
         }
     };
-    for def in types {
-        match def {
-            TypeDef::Struct(s) => {
-                for f in s.fields.iter().filter(|f| f.flatten) {
-                    if let Shape::Named(name) = &f.shape {
-                        let inner = struct_named(name, &format!("`{}::{}`", s.name, f.ident))?;
-                        if inner
-                            .fields
-                            .iter()
-                            .any(|g| g.flatten && matches!(g.shape, Shape::Map(_)))
-                        {
-                            return Err(format!(
-                                "`{}::{}`: `{name}` flattens a map, which takes the entries no \
-                                 field does: only the outer struct can have one",
-                                s.name, f.ident
-                            ));
-                        }
+    // The flattened enums a struct's map holds, its flattened structs' included.
+    fn enums_in<'a>(
+        types: &'a [TypeDef],
+        fields: &'a [types::Field],
+        out: &mut Vec<&'a str>,
+        depth: usize,
+    ) {
+        for f in fields.iter().filter(|f| f.flatten) {
+            if let Shape::Named(name) = &f.shape {
+                match types.iter().find(|t| t.name() == name) {
+                    Some(TypeDef::Enum(e)) => out.push(&e.name),
+                    Some(TypeDef::Struct(s)) if depth < 16 => {
+                        enums_in(types, &s.fields, out, depth + 1)
                     }
+                    _ => {}
                 }
             }
+        }
+    }
+    let check = |owner: &str, fields: &[types::Field]| -> Result<(), String> {
+        for f in fields.iter().filter(|f| f.flatten) {
+            let what = format!("`{owner}::{}`", f.ident);
+            let Shape::Named(name) = &f.shape else {
+                continue;
+            };
+            match kind(name) {
+                Some(TypeDef::Struct(inner)) => {
+                    if inner
+                        .fields
+                        .iter()
+                        .any(|g| g.flatten && matches!(g.shape, Shape::Map(_)))
+                    {
+                        return Err(format!(
+                            "{what}: `{name}` flattens a map, which takes the entries no \
+                             field does: only the outer struct can have one"
+                        ));
+                    }
+                }
+                Some(TypeDef::Enum(e)) if e.tagging == types::Tagging::Untagged => {
+                    return Err(format!(
+                        "{what}: `{name}` is untagged, so it has no key of its own to merge \
+                         into the map; tag it (`tag = \"type\"`) or do not flatten it"
+                    ))
+                }
+                _ => {}
+            }
+        }
+        let mut enums = Vec::new();
+        enums_in(types, fields, &mut enums, 0);
+        if enums.len() > 1 {
+            return Err(format!(
+                "`{owner}` flattens two enums ({}): their keys would share one map, and the \
+                 other sides could not tell whose each is",
+                enums.join(", ")
+            ));
+        }
+        if let Some(e) = enums.first() {
+            if fields
+                .iter()
+                .any(|f| f.flatten && matches!(f.shape, Shape::Map(_)))
+            {
+                return Err(format!(
+                    "`{owner}` flattens the enum `{e}` and a map: the map would take the enum's \
+                     keys"
+                ));
+            }
+        }
+        Ok(())
+    };
+    for def in types {
+        match def {
+            TypeDef::Struct(s) => check(&s.name, &s.fields)?,
             TypeDef::Enum(e) => {
                 for v in &e.variants {
                     let what = format!("`{}::{}`", e.name, v.ident);
@@ -248,14 +304,7 @@ fn resolved(types: &[TypeDef]) -> Result<(), String> {
                         struct_named(name, &what)?;
                     }
                     if let types::VariantData::Struct(fields) = &v.data {
-                        for f in fields.iter().filter(|f| f.flatten) {
-                            if let Shape::Named(name) = &f.shape {
-                                struct_named(
-                                    name,
-                                    &format!("`{}::{}::{}`", e.name, v.ident, f.ident),
-                                )?;
-                            }
-                        }
+                        check(&format!("{}::{}", e.name, v.ident), fields)?;
                     }
                 }
             }

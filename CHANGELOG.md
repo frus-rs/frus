@@ -95,6 +95,14 @@ any release may break.
   naming it. `Call::arg`, `Plugin::invoke_with` and `frus::plugin::args` carry arguments by
   name. The plugin template is rewritten onto it, and the new guide
   [Plugins: write, test and publish one](docs/guide/plugins.md) tells the whole story.
+- **A plugin's types may be untagged enums, and enums flattened into a struct** (J885, #216).
+  `#[serde(untagged)]` was refused; it now maps to every side, which writes a variant's data
+  alone and reads a value as `serde` does: the first variant, in the order declared, whose shape
+  takes it. An enum marked `flatten` lends its entries to the struct's map: its tag, or by
+  default its one entry (`{"name": "a", "Level": 3}`, a unit variant `{"name": "a", "Off":
+  null}`), found again by its key. TypeScript gets the exact unions and intersections. A
+  flattened untagged enum, two flattened enums in one map, and a flattened enum beside a
+  flattened map are refused with the reason.
 - **A plugin's stubs follow its declaration by themselves** (J882, #216). After a change to a
   `#[frus::plugin]` declaration, `frus plugins stubs` had to be run by hand; `frus build` and
   `frus run` only warned. They now write the stubs again themselves, for every plugin whose
