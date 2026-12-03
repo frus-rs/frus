@@ -1560,14 +1560,32 @@ fn truncating_server(claimed: usize, actually: usize) -> String {
     base
 }
 
+/// The `<path>.fruspart` sibling a download streams into.
+fn partial_of(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap().to_os_string();
+    name.push(".fruspart");
+    path.with_file_name(name)
+}
+
 #[test]
 fn a_mid_stream_failure_deletes_the_partial_download() {
     let base = truncating_server(80_000, 20_000);
     let dio = Dio::with_options(BaseOptions::new().base_url(base));
     let path = temp_path("dl_fail");
+    // A pre-existing file at the target must survive a failed download untouched.
+    std::fs::write(&path, b"ORIGINAL").unwrap();
     let e = block(dio.get("f").download(&path)).unwrap_err();
     assert_ne!(e.kind, DioExceptionType::BadResponse);
-    assert!(!path.exists(), "the partial file was not deleted");
+    assert!(
+        !partial_of(&path).exists(),
+        "the partial sibling was not deleted"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"ORIGINAL",
+        "the target was clobbered"
+    );
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -1576,12 +1594,18 @@ fn delete_on_error_off_keeps_the_partial_download() {
     let dio = Dio::with_options(BaseOptions::new().base_url(base));
     let path = temp_path("dl_keep");
     let _ = block(dio.get("f").delete_on_error(false).download(&path)).unwrap_err();
+    // The target was never created; the partial is kept at <path>.fruspart.
     assert!(
-        path.exists(),
-        "the partial file was deleted though the flag was off"
+        !path.exists(),
+        "the target should not exist after a failure"
     );
-    assert_eq!(std::fs::read(&path).unwrap().len(), 20_000);
-    let _ = std::fs::remove_file(&path);
+    let partial = partial_of(&path);
+    assert!(
+        partial.exists(),
+        "the partial sibling was deleted though the flag was off"
+    );
+    assert_eq!(std::fs::read(&partial).unwrap().len(), 20_000);
+    let _ = std::fs::remove_file(&partial);
 }
 
 /// A server that sends the headers and a first slice, then holds the connection open,
@@ -1738,8 +1762,10 @@ fn a_transformer_runs_the_decode_off_the_calling_thread() {
     dio.transformer = Arc::new(ThreadRecordingTransformer {
         thread: thread.clone(),
     });
-    let response = block(dio.get("x").text()).unwrap();
-    assert_eq!(response.data.as_deref(), Some("payload"));
+    // A plain (dynamic) await goes through transform_response; the typed finishers decode the
+    // bytes directly (that fast path is tested separately).
+    let response = block(dio.get("x")).unwrap();
+    assert_eq!(text(&response.data), "payload");
     let decoded_on = thread.lock().unwrap().expect("the transformer ran");
     assert_ne!(decoded_on, std::thread::current().id());
 }
@@ -1810,5 +1836,111 @@ fn cancelling_a_download_deletes_the_partial_file() {
     assert!(
         closed_after.lock().unwrap().is_some(),
         "the server saw no close"
+    );
+}
+
+// --- J874 review fixes (round 2) ---------------------------------------------------------
+
+#[cfg(feature = "json")]
+#[test]
+fn json_typed_decode_keeps_big_integer_precision() {
+    // i128::MAX is beyond serde_json::Value's i64/u64, so a Value round-trip would lose or
+    // reject it; the typed path parses the bytes straight into i128.
+    let big = i128::MAX;
+    let (base, _) = serve(move |_| {
+        Reply::new(200, format!("{big}")).header("Content-Type", "application/json")
+    });
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let r = block(dio.get("n").json::<i128>()).unwrap();
+    assert_eq!(r.data, Some(i128::MAX));
+}
+
+/// Server 1 answers `/start` with a 307 to `/final` and echoes the body at `/final`.
+fn resend_server() -> (String, Log) {
+    serve(|seen| match seen.target.as_str() {
+        "/start" => Reply::new(307, "").header("Location", "/final"),
+        "/final" => {
+            Reply::new(200, seen.body.clone()).header("Content-Type", "application/octet-stream")
+        }
+        _ => Reply::new(404, ""),
+    })
+}
+
+#[test]
+fn a_body_with_progress_survives_a_307_redirect() {
+    let (base, log) = resend_server();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let sent = Arc::new(Mutex::new((0u64, 0i64)));
+    let s = sent.clone();
+    let body = vec![b'B'; 5000];
+    // A 307 keeps the method and body; with a send-progress callback the in-memory body must
+    // still be re-sendable on the second hop.
+    let r = block(
+        dio.get("start")
+            .data(body.clone())
+            .on_send_progress(move |c, t| *s.lock().unwrap() = (c, t))
+            .bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.data.unwrap(),
+        body,
+        "the body was not re-sent whole after the redirect"
+    );
+    let log = log.lock().unwrap();
+    assert_eq!(
+        log.len(),
+        2,
+        "both the 307 and the followed request should carry the body"
+    );
+    assert_eq!(log[0].body, body);
+    assert_eq!(log[1].body, body);
+    assert_eq!(sent.lock().unwrap().0, 5000);
+}
+
+#[test]
+fn cancelling_a_streamed_request_spares_a_reused_connection() {
+    // Server 2 streams slowly and holds; server 1 redirects to it (handing its own connection
+    // back to the pool) and also answers quickly. A streams through the redirect onto server
+    // 2's connection; B reuses server 1's handed-back connection. Cancelling A must shut only
+    // A's streaming connection, not the one B took (the J873 ownership rule, for streams).
+    let (slow_base, _closed) = slow_stream_server(1_000_000, 20_000);
+    let redirect_to = format!("{slow_base}slowstream");
+    let (base, _log) = serve(move |seen| match seen.target.as_str() {
+        "/redirect" => Reply::new(302, "").header("Location", &redirect_to),
+        _ => Reply::new(200, "quick").header("Content-Type", "text/plain"),
+    });
+    let dio = Dio::with_options(
+        BaseOptions::new()
+            .base_url(base)
+            .connect_timeout(Duration::from_secs(4)),
+    );
+    let token = CancelToken::new();
+    let a_dio = dio.clone();
+    let a_token = token.clone();
+    let a = thread::spawn(move || {
+        let Ok(resp) = block(a_dio.get("redirect").cancel_token(&a_token).stream()) else {
+            return;
+        };
+        let Some(mut stream) = resp.data else { return };
+        let _first = block(stream.next()); // hold the streaming connection
+        let _ = block(stream.next()); // blocks until the cancel shuts it
+    });
+    thread::sleep(Duration::from_millis(400));
+    // B reuses server 1's pooled connection while A is streaming on server 2's.
+    let b = block(dio.get("quick").text());
+    thread::sleep(Duration::from_millis(100));
+    token.cancel("only A");
+    let _ = a.join();
+    assert_eq!(
+        b.expect("B must survive A's stream cancellation")
+            .data
+            .as_deref(),
+        Some("quick")
+    );
+    // The client is still usable after the cancelled stream.
+    assert_eq!(
+        block(dio.get("quick").text()).unwrap().data.as_deref(),
+        Some("quick")
     );
 }

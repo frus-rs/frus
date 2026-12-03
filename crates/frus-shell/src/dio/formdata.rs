@@ -104,7 +104,10 @@ impl MultipartFile {
     /// A file read from `path` on disk, streamed as the request is sent rather than held in
     /// memory. The filename defaults to the path's last component. Native only.
     ///
-    /// The file's length is read now; its contents are read as the request is sent.
+    /// The file's **length is read now** (for the `Content-Length`) and its contents are read
+    /// as the request is sent: if the file is resized between the two, the length sent will
+    /// not match the bytes and the send fails or is truncated. Build the form just before
+    /// sending it, over a file nothing else is writing.
     #[cfg(not(web))]
     pub async fn from_file(path: impl Into<std::path::PathBuf>) -> io::Result<Self> {
         let path = path.into();
@@ -342,22 +345,31 @@ fn file_header(boundary: &str, name: &str, file: &MultipartFile) -> String {
     if let Some(filename) = &file.filename {
         head.push_str(&format!("; filename=\"{}\"", header_escape(filename)));
     }
-    head.push_str(&format!("\r\nContent-Type: {}\r\n", file.content_type));
+    head.push_str(&format!(
+        "\r\nContent-Type: {}\r\n",
+        no_crlf(&file.content_type)
+    ));
     for (hname, values) in file.headers.iter() {
         for value in values {
-            head.push_str(&format!("{hname}: {value}\r\n"));
+            head.push_str(&format!("{}: {}\r\n", no_crlf(hname), no_crlf(value)));
         }
     }
     head.push_str("\r\n");
     head
 }
 
-/// Escapes a name or filename for a header value: CR, LF and `"` percent-encoded, the rest
-/// (unicode included) left as it is, as a browser does.
+/// Escapes a name or filename for a quoted header parameter: CR, LF and `"` percent-encoded,
+/// the rest (unicode included) left as it is, as a browser does.
 fn header_escape(s: &str) -> String {
     s.replace('\r', "%0D")
         .replace('\n', "%0A")
         .replace('"', "%22")
+}
+
+/// Strips CR and LF from an unquoted header value (a content type or a custom header), so it
+/// cannot inject a line break and forge further MIME headers.
+fn no_crlf(s: &str) -> String {
+    s.replace('\r', "%0D").replace('\n', "%0A")
 }
 
 /// A random boundary unlikely to appear in any body.
@@ -499,6 +511,22 @@ mod tests {
         assert!(form.into_bytes().is_ok());
         // The clone shares the one-shot stream, now consumed.
         assert!(clone.into_bytes().is_err());
+    }
+
+    #[test]
+    fn crlf_in_a_content_type_or_header_cannot_inject() {
+        let form = FormData::new().file(
+            "f",
+            MultipartFile::from_bytes(b"x".to_vec())
+                .content_type("image/png\r\nX-Injected: ct")
+                .header("X-Note", "a\r\nX-Injected: hdr"),
+        );
+        let text = String::from_utf8(form.into_bytes().unwrap()).unwrap();
+        // The injected header names never appear on a line of their own.
+        assert!(!text.contains("\r\nX-Injected:"));
+        // The CRLF was percent-encoded in place instead.
+        assert!(text.contains("Content-Type: image/png%0D%0AX-Injected: ct\r\n"));
+        assert!(text.contains("X-Note: a%0D%0AX-Injected: hdr\r\n"));
     }
 
     #[test]

@@ -374,6 +374,23 @@ impl Drop for Current {
     }
 }
 
+/// Sets this thread's tracker for one chunk read and restores the previous one on drop
+/// (even on a panic), **without** finishing it: a streamed body's connection must stay the
+/// request's own between chunks, so it is finished only when the stream ends.
+struct CurrentScope(Option<Arc<Tracker>>);
+
+impl CurrentScope {
+    fn enter(tracker: Option<Arc<Tracker>>) -> CurrentScope {
+        CurrentScope(set_current(tracker))
+    }
+}
+
+impl Drop for CurrentScope {
+    fn drop(&mut self) {
+        set_current(self.0.take());
+    }
+}
+
 /// Sets this thread's tracker; the previous one.
 #[inline(never)]
 fn set_current(tracker: Option<Arc<Tracker>>) -> Option<Arc<Tracker>> {
@@ -550,8 +567,9 @@ struct StreamStart {
     total: i64,
 }
 
-/// The body to send, prepared once so a redirect that keeps the body can send it again
-/// (bytes) while a one-shot stream is sent at most once.
+/// The body to send, prepared once so a redirect that keeps the body can send it again: an
+/// in-memory body is kept as bytes and re-sent (progress reads a fresh counting reader over
+/// them each time), while a one-shot stream is sent at most once.
 enum SendData {
     None,
     Bytes(Vec<u8>),
@@ -562,12 +580,12 @@ enum SendData {
 }
 
 impl SendData {
-    /// Prepares `body` for sending. An in-memory body with no send-progress callback keeps
-    /// its bytes (they can be sent again on a redirect); anything else is a reader.
-    fn new(body: Option<RequestBody>, has_send_progress: bool) -> std::io::Result<Self> {
+    /// Prepares `body` for sending: an in-memory body as re-sendable bytes, a stream as a
+    /// one-shot reader.
+    fn new(body: Option<RequestBody>) -> std::io::Result<Self> {
         match body {
             None => Ok(SendData::None),
-            Some(body) if body.as_bytes().is_some() && !has_send_progress => {
+            Some(body) if body.as_bytes().is_some() => {
                 Ok(SendData::Bytes(body.into_bytes().expect("bytes body")))
             }
             Some(body) => {
@@ -596,8 +614,8 @@ fn run(
     if !options.persistent_connection && !headers.contains("connection") {
         headers.set("Connection", "close");
     }
-    let mut send = SendData::new(body, on_send.is_some())
-        .map_err(|e| DioException::unknown(options.clone(), e.to_string()))?;
+    let mut send =
+        SendData::new(body).map_err(|e| DioException::unknown(options.clone(), e.to_string()))?;
     let mut redirects: Vec<RedirectRecord> = Vec::new();
     loop {
         let (status, response_headers, response_body) = exchange(
@@ -721,8 +739,26 @@ fn exchange(
             let request = builder.body(()).map_err(malformed)?;
             agent.run(configure(agent, options, request))
         }
-        SendData::Bytes(bytes) => {
+        SendData::Bytes(bytes) if on_send.is_none() => {
             let request = builder.body(bytes.as_slice()).map_err(malformed)?;
+            agent.run(configure(agent, options, request))
+        }
+        SendData::Bytes(bytes) => {
+            // Progress over an in-memory body: a fresh counting reader over a clone of the
+            // retained bytes, so a redirect that keeps the body can send it again.
+            let len = bytes.len() as u64;
+            if !headers.contains(Headers::CONTENT_LENGTH_HEADER) {
+                builder = builder.header(Headers::CONTENT_LENGTH_HEADER, len.to_string());
+            }
+            let reader: Box<dyn std::io::Read + Send> = Box::new(CountingReader {
+                inner: Box::new(std::io::Cursor::new(bytes.clone())),
+                sent: 0,
+                total: len as i64,
+                on_send: on_send.expect("on_send is some").clone(),
+            });
+            let request = builder
+                .body(ureq::SendBody::from_owned_reader(reader))
+                .map_err(malformed)?;
             agent.run(configure(agent, options, request))
         }
         SendData::Reader { reader, len } => {
@@ -819,15 +855,16 @@ impl ChunkSource for NativeChunks {
             let tracker = me.tracker.clone();
             let (reader, result): (Box<dyn std::io::Read + Send>, std::io::Result<Vec<u8>>) =
                 blocking::unblock(move || {
-                    // Own the connection on this pool thread so a cancellation reaches it.
-                    set_current(tracker);
+                    // Own the connection on this pool thread so a cancellation reaches it;
+                    // the guard restores the previous tracker even if the read panics, and
+                    // does not finish this one (the stream is still going).
+                    let _scope = CurrentScope::enter(tracker);
                     let mut reader = reader;
                     let mut buf = vec![0u8; CHUNK];
                     let read = reader.read(&mut buf).map(|n| {
                         buf.truncate(n);
                         buf
                     });
-                    set_current(None);
                     (reader, read)
                 })
                 .await;

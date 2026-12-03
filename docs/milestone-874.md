@@ -60,23 +60,31 @@ Dropping the stream drops the reader and closes the connection. The tracker is *
 at the end of the header exchange for a streamed response (as it is for a buffered one), or a
 cancellation during streaming would find nothing to shut.
 
-**`download` streams to a file.** It sets `ResponseType::Stream` internally, then writes each
-chunk to a `BufWriter`, racing each read against the token so a cancellation stops promptly. A
-failure or a cancellation deletes the partial file when `delete_on_error` (the default, Dio's);
-`delete_on_error(false)` keeps it. The returned `Response` has no data (the body went to the
-file). On the web there is no path to write to, so `download` fails with a clear message
-pointing at `bytes()`/`stream()` — what Dio-web does.
+**`download` streams to a file, safely.** It sets `ResponseType::Stream` internally, then
+writes each chunk to a `BufWriter`, racing each read against the token so a cancellation stops
+promptly. **An improvement over Dio:** the body is streamed into a `<path>.fruspart` sibling
+and moved onto `path` with a single atomic `rename` only once it is whole, so a failed or
+cancelled download never truncates a file already at `path` (Dio writes `path` directly and so
+destroys a pre-existing file on a mid-transfer failure). A failure or a cancellation deletes
+the partial sibling when `delete_on_error` (the default, Dio's) and keeps it at `<path>.fruspart`
+otherwise. The returned `Response` has no data. On the web there is no path to write to, so
+`download` fails with a clear message pointing at `bytes()`/`stream()` — what Dio-web does.
 
 **Transformers plug in at the dispatch's decode.** A `Transformer` has `transform_request`
 (encode the body) and `transform_response` (decode the body into `ResponseData`). The default
 `BackgroundTransformer` moves the JSON encode and, for a response over a length threshold, the
 JSON parse onto a worker thread (`blocking::unblock`) natively, and runs in place on the web,
-where there is no worker thread; `SyncTransformer` always runs in place. Because the decode now
-always produces a `ResponseData` first, the typed finishers convert from it — `.json::<T>()`
-parses the bytes into a dynamic value (off the UI thread) and then converts that into `T`, as
-873 noted it would. A refused status's body, and a streamed body, do not go through the
-transformer (the first is kept as text for the error, the second is never read into memory).
-The default behaviour is unchanged, so 872/873's tests still pass.
+where there is no worker thread; `SyncTransformer` always runs in place. A refused status's body, and a streamed body, do not go through the transformer (the first is
+kept as text for the error, the second is never read into memory). The default behaviour is
+unchanged, so 872/873's tests still pass.
+
+**The typed finishers keep a direct-from-bytes fast path.** When no interceptor rewrote the
+body (the common case), `.json::<T>()` parses the bytes **straight into `T`** with
+`serde_json::from_slice`, with no `serde_json::Value` round-trip — so it is not 2–3× the
+memory and time of the old path, and a `i128` or a very large integer keeps its precision
+(a `Value` holds integers as `i64`/`u64`/`f64`). The dynamic value path (and its off-thread
+JSON parse) is taken only for a plain awaited response and when an interceptor actually handed
+on a `ResponseData`. The bytes are decoded once, at the finisher, never twice.
 
 **Nested-map query parameters.** `ParamValue` gained a `Map(Parameters)` variant, so a
 parameter may be a nested map written with brackets (`a[b]=c`, to any depth; `a%5Bb%5D=c` in a
