@@ -51,6 +51,7 @@ the three ways to keep state, `async` work, and how to run on a phone. Then the 
 | [DevTools](devtools.md) | The live widget tree, each frame's cost, slow animations and the log, in the browser; the protocol behind it |
 | [AI agents](mcp.md) | `frus mcp`: an MCP server through which a coding agent runs, inspects and drives the application |
 | [Build modes, flavors and releases](build-variants.md) | Debug, profile and release; flavors; values given at build time; the version; App Bundles, one APK per processor, installers; signing |
+| [Hardening a build](hardening.md) | Hiding a shipped binary's URLs, links and paths from `strings`, `grep` and unzip; `obfuscated!` and `#[obfuscate_strings]`; the per-build key; stripping symbols; what it protects and what it does not |
 | [Structuring an application](../app-structure.md) | Where each part of a growing application goes |
 | [How a frame is made](rendering.md) | For contributors: the crates, one frame from event to pixels, when frames are drawn, where the time goes, the GPU backends |
 

@@ -128,6 +128,18 @@ any release may break.
   `windows` 0.62, the version `webview2-com` is built on, under another name. The share
   window's file list now goes through `IIterable::from_marshaled`, as 0.101 requires for
   interfaces not known to be thread-safe.
+- **Hiding a build's strings from passive inspection** (J876). `frus::obfuscated!("…")` encrypts
+  a string literal when the application compiles and decrypts it once at first use (evaluating to
+  a `&'static str`), so `strings`, `grep` or unzipping the release binary — the `.so`, the desktop
+  executable or the `.wasm` — shows only random bytes where a URL, link or path was.
+  `#[frus::obfuscate_strings]` does the same for every literal in a module, function or `impl`,
+  leaving `format!` templates, `const` initializers, attribute contents and macro bodies alone;
+  `frus::plain!` keeps a single literal visible. The key is per-build (set `FRUS_OBFUSCATION_SEED`
+  to pin it for a reproducible build) and split across the output. This is obfuscation, not
+  secrecy — the key is in the binary, so a debugger or a proxy still recovers the value; keep real
+  secrets on a server and pin its certificate. The generated template's release profile already
+  strips the symbol names. See the new "Hardening a build" guide.
+
 - **A centred panel fits the window it is shown in** (J866). On a phone 423 wide the
   `CommandPalette` was 560 wide and lost 68 off each side: a width of the content's own
   outranked the overlay's "nothing wider than the window" clamp, which only offered the room.
