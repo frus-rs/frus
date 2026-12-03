@@ -77,6 +77,7 @@ mod adapter;
 #[cfg(web)]
 mod browser_adapter;
 mod cancel;
+mod cookie;
 mod data;
 mod exception;
 mod formdata;
@@ -88,6 +89,7 @@ mod log_interceptor;
 mod options;
 mod params;
 mod response;
+mod tls;
 mod transformer;
 
 use std::future::IntoFuture;
@@ -101,6 +103,9 @@ pub use adapter::{DioFuture, HttpClientAdapter, MaybeSend, MaybeSendSync, Reques
 #[cfg(web)]
 pub use browser_adapter::BrowserHttpClientAdapter;
 pub use cancel::{CancelToken, WhenCancel};
+pub use cookie::{
+    cookie_manager, Cookie, CookieJar, CookieManager, DefaultCookieJar, PersistCookieJar, SameSite,
+};
 pub use data::{RequestData, ResponseData};
 pub use exception::{DioException, DioExceptionType};
 pub use formdata::{FormData, MultipartFile};
@@ -119,6 +124,7 @@ pub use options::{
 };
 pub use params::{ListFormat, ParamValue, Parameters};
 pub use response::{ByteStream, RedirectRecord, Response, ResponseBody};
+pub use tls::{public_key_der, sha256, BadCertificateCallback, CertificateVerification, Pin};
 pub use transformer::{BackgroundTransformer, SyncTransformer, Transformer};
 
 /// The engine a new [`Dio`] uses: `IoHttpClientAdapter` natively,
@@ -156,6 +162,10 @@ pub struct Dio {
     /// How a request's body is encoded and a response's body decoded (see [`Transformer`]).
     /// A [`BackgroundTransformer`] by default, which moves JSON off the calling thread.
     pub transformer: Arc<dyn Transformer>,
+    /// How the native engine checks a server's certificate: the pins and the
+    /// bad-certificate hook (see [`pin_certificates`](Dio::pin_certificates) and
+    /// [`on_bad_certificate`](Dio::on_bad_certificate)). Ignored on the web.
+    verification: CertificateVerification,
     closed: Arc<AtomicBool>,
 }
 
@@ -202,7 +212,89 @@ impl Dio {
             interceptors: Interceptors::new(),
             http_client_adapter: default_adapter(),
             transformer: Arc::new(BackgroundTransformer::new()),
+            verification: CertificateVerification::new(),
             closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Makes requests succeed **only** against the certificates whose DER bytes are given:
+    /// a proxy that presents another certificate, even one a real authority signed, is
+    /// refused with a [`BadCertificate`](DioExceptionType::BadCertificate). The strong
+    /// defence against a man-in-the-middle proxy; it needs no system trust store and works
+    /// on every native platform.
+    ///
+    /// Calling it again adds more pins. See also
+    /// [`pin_public_keys`](Dio::pin_public_keys). **On the web** the browser owns
+    /// certificates and this is ignored.
+    pub fn pin_certificates(mut self, certificates: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        self.verification = self
+            .verification
+            .with_pins(certificates.into_iter().map(Pin::CertificateDer));
+        self.apply_verification();
+        self
+    }
+
+    /// Makes requests succeed only against a certificate whose SHA-256 fingerprint is one
+    /// of `fingerprints` (what `openssl x509 -fingerprint -sha256` prints, as 32 bytes).
+    /// **Ignored on the web.**
+    pub fn pin_certificate_fingerprints(
+        mut self,
+        fingerprints: impl IntoIterator<Item = [u8; 32]>,
+    ) -> Self {
+        self.verification = self
+            .verification
+            .with_pins(fingerprints.into_iter().map(Pin::CertificateSha256));
+        self.apply_verification();
+        self
+    }
+
+    /// Makes requests succeed only against a server whose public key (the SHA-256 of its
+    /// `SubjectPublicKeyInfo`, the HPKP-style pin) is one of `keys`. A public-key pin
+    /// survives a certificate renewal that keeps the key. **Ignored on the web.**
+    pub fn pin_public_keys(mut self, keys: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        self.verification = self
+            .verification
+            .with_pins(keys.into_iter().map(Pin::PublicKeySha256));
+        self.apply_verification();
+        self
+    }
+
+    /// Asks `callback` about a certificate the system trust store refused, before the
+    /// request fails: it is given the certificate's DER bytes and the host, and returns
+    /// `true` to accept it (a self-signed certificate on a development server). Dio's
+    /// `badCertificateCallback`. **Ignored on the web**, where the browser owns
+    /// certificates.
+    pub fn on_bad_certificate(mut self, callback: impl Into<BadCertificateCallback>) -> Self {
+        self.verification = self.verification.with_bad_certificate(callback);
+        self.apply_verification();
+        self
+    }
+
+    /// Sets the whole [`CertificateVerification`] (its pins and hook) at once, replacing
+    /// what was set. **Ignored on the web.**
+    pub fn certificate_verification(mut self, verification: CertificateVerification) -> Self {
+        self.verification = verification;
+        self.apply_verification();
+        self
+    }
+
+    /// Rebuilds the native engine to honour the current certificate verification. On the
+    /// web the browser owns certificates, so this only warns that the setting has no
+    /// effect.
+    fn apply_verification(&mut self) {
+        #[cfg(not(web))]
+        {
+            self.http_client_adapter =
+                Arc::new(IoHttpClientAdapter::with_verification(&self.verification));
+        }
+        #[cfg(web)]
+        {
+            if !self.verification.is_default() {
+                log::warn!(
+                    "dio: certificate pinning and the bad-certificate hook are not available \
+                     on the web; the browser manages certificates"
+                );
+            }
         }
     }
 

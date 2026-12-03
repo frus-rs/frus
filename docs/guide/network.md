@@ -70,6 +70,208 @@ server said no), or `Decode` (the answer was not what the type expects). An appl
 usually turns it into its own error once, with a message for the person, rather than in every
 screen — `frus-examples/http/src/common/api.rs` does exactly that.
 
+## The full client: `Dio`
+
+`Request` is the shortcut. When an application talks to an API it configures once — a base
+address, an authorization header, timeouts, cookies, retries — it uses `Dio`, a client that
+carries all of that and tells you precisely what went wrong. It is the same `net`/`json`
+features, in `frus::dio`, on every platform.
+
+```rust
+use std::time::Duration;
+use frus::dio::{BaseOptions, Dio, DioExceptionType, Options};
+
+let dio = Dio::with_options(
+    BaseOptions::new()
+        .base_url("https://api.example.com/v1/")
+        .connect_timeout(Duration::from_secs(5))
+        .receive_timeout(Duration::from_secs(10))
+        .header("Accept", "application/json"),
+);
+
+# async fn run(dio: Dio) -> Result<(), frus::dio::DioException> {
+// A GET with query parameters; `response.data` is JSON, text or bytes.
+let response = dio.get("users").query("page", 2).await?;
+
+// A typed answer: parsed straight into your type.
+#[derive(serde::Deserialize)]
+struct User { name: String }
+let user = dio.get("users/1").json::<User>().await?;
+if let Some(user) = user.data { println!("{}", user.name); }
+
+// Every failure says what kind it is.
+match dio.get("slow").await {
+    Err(e) if e.kind == DioExceptionType::ReceiveTimeout => println!("too slow"),
+    Err(e) => println!("{e}"),
+    Ok(_) => {}
+}
+# Ok(()) }
+```
+
+`dio.get/post/put/patch/delete/head/query(path)` return a request you add `.data(..)`,
+`.query(..)`, `.query_parameters(..)` and `.options(Options::new()…)` to, then **await** (for a
+`Response<ResponseData>`) or finish with `.text()`, `.bytes()`, `.json::<T>()`, `.stream()` or
+`.download(path)`. `Options` overrides the client's `BaseOptions` for one request; `validate_status`
+decides which status codes are a success (`200..300` by default — a `404` you handle yourself is
+`.options(Options::new().validate_status(|s| s < 500))`). `dio.fetch(request_options)` sends a
+request whose options are already merged, which is what an interceptor retrying a request calls.
+
+### Interceptors
+
+An interceptor sees every request before it is sent, every response, and every error, and may
+change them, answer in the server's place, or retry. Add one to `dio.interceptors`.
+
+```rust
+use frus::dio::{Dio, InterceptorsWrapper, LogInterceptor};
+
+let mut dio = Dio::new();
+// Sign every request.
+dio.interceptors.push(InterceptorsWrapper::new().on_request(|mut options, handler| {
+    options.headers.set("Authorization", "Bearer secret");
+    handler.next(options);
+}));
+// Log requests, responses and errors to the console (debug builds).
+dio.interceptors.push(LogInterceptor::new());
+```
+
+Each hook (`on_request`, `on_response`, `on_error`) is given a handler and decides what happens
+next by calling it once: `next` (carry on), `resolve` (end with this response) or `reject` (fail
+with this exception). A hook may **wait** before calling its handler — refresh a token, read a
+cache — because it returns a future (`on_request_async`, and `?` turns any error into a
+`DioException`). **`QueuedInterceptor`** runs a hook's calls one at a time, so an expired token is
+refreshed once for the many requests waiting on it:
+
+```rust
+use frus::dio::{Dio, QueuedInterceptorsWrapper};
+
+# fn make(dio: &mut Dio) {
+dio.interceptors.push(QueuedInterceptorsWrapper::new().on_error_async(|error, handler| {
+    Box::pin(async move {
+        if error.response.as_ref().and_then(|r| r.status_code) == Some(401) {
+            // refresh_token().await; retry the request…
+        }
+        handler.next(error);
+        Ok(())
+    })
+}));
+# }
+```
+
+### Cancelling a request
+
+A `CancelToken` given to any number of requests stops them wherever they are — not started,
+waiting on an interceptor, or under way (natively the connection is shut and the blocking thread
+freed; on the web the request is aborted).
+
+```rust
+use frus::dio::{CancelToken, Dio};
+
+# async fn run(dio: Dio) -> Result<(), frus::dio::DioException> {
+let token = CancelToken::new();
+let request = dio.get("https://api.example.com/feed").cancel_token(&token);
+// token.cancel("left the page") from anywhere stops it.
+let _feed = request.await?;
+# Ok(()) }
+```
+
+### Forms, files, progress, downloads and streams
+
+`FormData` sends fields and files as `multipart/form-data`; a disk file is streamed as it is
+sent, never held whole in memory. `on_send_progress`/`on_receive_progress` are told how many
+bytes of how many have passed (`-1` total when unknown). `download(path)` streams the body to a
+file; `stream()` hands the body back a chunk at a time.
+
+```rust
+use frus::dio::{Dio, FormData, MultipartFile, ProgressCallback};
+
+# async fn run(dio: Dio) -> Result<(), frus::dio::DioException> {
+let form = FormData::new()
+    .field("caption", "a photo")
+    .file("image", MultipartFile::from_file("photo.jpg").await?);
+let _uploaded = dio
+    .post("https://api.example.com/upload")
+    .data(form)
+    .on_send_progress(ProgressCallback::new(|sent, total| {
+        if total > 0 { println!("{}%", sent * 100 / total as u64); }
+    }))
+    .await?;
+
+// Download to a file, reporting progress; a failed or cancelled download leaves no file.
+dio.get("https://example.com/big.zip")
+    .on_receive_progress(ProgressCallback::new(|got, total| { let _ = (got, total); }))
+    .download("big.zip")
+    .await?;
+
+// Or pull the body a chunk at a time.
+let response = dio.get("https://example.com/big").stream().await?;
+let mut stream = response.data.unwrap();
+while let Some(chunk) = stream.next().await { let _ = chunk?; }
+# Ok(()) }
+```
+
+A **transformer** encodes a request's body and decodes a response's; the default
+`BackgroundTransformer` moves a large JSON parse off the calling thread so the interface never
+stalls on it, and `dio.transformer` can be replaced with one of your own.
+
+### Cookies
+
+A `cookie_manager` interceptor sends a request's cookies and stores a response's, following the
+domain, path, `Secure` and expiry rules a browser does. `DefaultCookieJar` keeps them in memory;
+`PersistCookieJar` writes them to the application's data folder so they survive a restart.
+
+```rust
+use std::sync::Arc;
+use frus::dio::{cookie_manager, Dio, PersistCookieJar};
+
+let mut dio = Dio::new();
+dio.interceptors.push(cookie_manager(Arc::new(PersistCookieJar::new())));
+// A server's Set-Cookie is stored and sent back to the hosts it belongs to, on its own.
+```
+
+**On the web the browser keeps the cookies itself** (a request is made with credentials): a jar
+there stays empty and is not needed. Cookie management is a native feature.
+
+### Pinning a certificate, and the bad-certificate hook
+
+A pinned client succeeds **only** against a certificate — or a public key — you named, so a
+proxy that presents another certificate, even one a real authority signed, is refused. This is
+the strong defence against a man-in-the-middle proxy, and it needs no system trust store.
+
+```rust
+use frus::dio::Dio;
+
+// Only this server's public key is accepted (the SHA-256 of its SubjectPublicKeyInfo).
+let dio = Dio::new().pin_public_keys([[
+    0x1b, 0x3a, 0x7c, 0x9d, /* … 32 bytes … */ 0x00, 0x00, 0x00, 0x00,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]]);
+# let _ = dio;
+```
+
+`pin_certificates([der])` pins exact certificate bytes, `pin_certificate_fingerprints([sha256])`
+a certificate's SHA-256, `pin_public_keys([sha256])` a public key. `on_bad_certificate(|cert, host|
+…)` is asked about a certificate the system trust store refused and may accept it (a self-signed
+certificate on a development server) — when no pin is set.
+
+Pinning and the hook raise the cost of intercepting your traffic; they are not secrecy. A real
+secret belongs on the server, not in the app. **On the web the browser owns certificates**, so
+pinning and the hook are not available there and setting them is ignored.
+
+### Honest web limits
+
+The browser keeps some things to itself, and the native and web engines differ where it cannot
+be helped — all documented on the types:
+
+- **No connection-step timeout** on the web the way it is native; the browser cannot tell
+  connecting from waiting, so a server slow to answer a request without a body is a connection
+  timeout in the browser and a receive timeout natively.
+- **Redirects are followed and hidden** by the browser (`redirects` stays empty, no per-hop
+  record and so no redirect-cookie capture).
+- **Cookies are the browser's** (a jar stays empty; the `Cookie` header is forbidden).
+- **No certificate control**: pinning and the bad-certificate hook are ignored.
+- **`download(path)` has no file** to write to; read the body with `bytes()` or `stream()` and
+  save it from the page.
+
 ## Data a screen needs to show itself
 
 `use_future(key, make)` starts the work the first time the screen is built, and again whenever
