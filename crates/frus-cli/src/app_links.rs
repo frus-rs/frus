@@ -211,11 +211,23 @@ pub(crate) fn finish_package(
         .arg("-I")
         .arg(&jar);
     let android = "package.metadata.android";
-    if let Some(res) = manifest_value(&cargo_toml, android, "resources") {
-        package.arg("-S").arg(project.root.join(res));
+    // The resources: the application's, then those of the Android libraries the plugins ship
+    // (milestone 884), which the application's override (`aapt` takes the first of a name).
+    let app_res =
+        manifest_value(&cargo_toml, android, "resources").map(|res| project.root.join(res));
+    let app_assets = manifest_value(&cargo_toml, android, "assets").map(|a| project.root.join(a));
+    let libraries_aar = crate::plugins::aar::of(plugins)?;
+    let mut res_dirs: Vec<PathBuf> = app_res.iter().cloned().collect();
+    let library_res: Vec<PathBuf> = libraries_aar.iter().filter_map(|(_, a)| a.res()).collect();
+    res_dirs.extend(library_res.iter().cloned());
+    for res in &res_dirs {
+        package.arg("-S").arg(res);
     }
-    if let Some(assets) = manifest_value(&cargo_toml, android, "assets") {
-        package.arg("-A").arg(project.root.join(assets));
+    if !library_res.is_empty() {
+        package.arg("--auto-add-overlay");
+    }
+    if let Some(assets) = &app_assets {
+        package.arg("-A").arg(assets);
     }
     // The libraries, under the same paths cargo-apk put them at (`lib/<abi>/…`), from a folder
     // that holds only them; compressed as cargo-apk compresses them (milestone 801 measured it:
@@ -252,6 +264,98 @@ pub(crate) fn finish_package(
             code.push((dex_name(code.len() + 1), dex));
         }
     }
+    // The Android libraries' own (milestone 884): their `R` classes, made from the ids this
+    // link gives (a first pass of `aapt` writes them, with the same inputs); their native
+    // libraries for the processors packaged; their assets, under the application's.
+    let mut taken = crate::plugins::aar::Taken::default();
+    if !library_res.is_empty() {
+        let gen = dir.join("frus-libraries-r");
+        let _ = std::fs::remove_dir_all(&gen);
+        std::fs::create_dir_all(&gen).map_err(|e| e.to_string())?;
+        let mut packages: Vec<String> = Vec::new();
+        for (_, library) in &libraries_aar {
+            if !packages.contains(&library.package) {
+                packages.push(library.package.clone());
+            }
+        }
+        let mut r_pass = Command::new(&aapt);
+        r_pass
+            .args(["package", "-f", "-m", "-J"])
+            .arg(&gen)
+            .arg("-M")
+            .arg(&patched_path)
+            .arg("-I")
+            .arg(&jar);
+        for res in &res_dirs {
+            r_pass.arg("-S").arg(res);
+        }
+        r_pass
+            .arg("--auto-add-overlay")
+            .arg("--extra-packages")
+            .arg(packages.join(":"));
+        tool(&mut r_pass)?;
+        let tools = crate::plugins::android::Tools::find(
+            project.android_target_sdk,
+            project.android_min_sdk,
+        )?;
+        let dex = crate::plugins::aar::r_dex(&gen, &packages, &tools, &gen.join("build"))?;
+        let name = dex_name(code.len() + 1);
+        code.push((name.clone(), dex));
+        taken.r_dex = Some(name);
+        taken.packages = packages;
+        taken.res = library_res.clone();
+    }
+    let abis: Vec<String> = libraries
+        .iter()
+        .filter_map(|l| {
+            l.strip_prefix("lib/")?
+                .split('/')
+                .next()
+                .map(str::to_string)
+        })
+        .fold(Vec::new(), |mut all, abi| {
+            if !all.contains(&abi) {
+                all.push(abi);
+            }
+            all
+        });
+    let library_assets = dir.join("frus-libraries-assets");
+    let _ = std::fs::remove_dir_all(&library_assets);
+    for (from, library) in &libraries_aar {
+        for abi in &abis {
+            for native in library.native(abi) {
+                let name = native.file_name().unwrap_or_default().to_owned();
+                if libraries
+                    .iter()
+                    .any(|l| l.ends_with(&format!("/{}", name.to_string_lossy())))
+                {
+                    return Err(format!(
+                        "{from} ships {}, which the application's package already holds",
+                        name.to_string_lossy()
+                    ));
+                }
+                for base in [&raw, &dir.to_path_buf()] {
+                    let to = base.join("lib").join(abi).join(&name);
+                    std::fs::create_dir_all(to.parent().unwrap_or(base))
+                        .map_err(|e| e.to_string())?;
+                    std::fs::copy(&native, &to)
+                        .map_err(|e| format!("{}: {e}", native.display()))?;
+                }
+            }
+        }
+        if let Some(assets) = library.assets() {
+            copy_new(
+                &assets,
+                &library_assets.join("assets"),
+                app_assets.as_deref(),
+            )?;
+        }
+    }
+    if library_assets.join("assets").is_dir() {
+        copy_new(&library_assets.join("assets"), &raw.join("assets"), None)?;
+        taken.assets = Some(library_assets.join("assets"));
+    }
+    taken.write(dir)?;
     for (name, bytes) in &code {
         std::fs::write(raw.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
     }
@@ -287,6 +391,27 @@ pub(crate) fn finish_package(
     let _ = std::fs::remove_dir_all(&patched_dir);
     let _ = std::fs::remove_file(dir.join("frus-relinked.apk.tmp.idsig"));
     Ok(true)
+}
+
+/// Copies the files below `from` into `to`, keeping their paths, except those `under` (the
+/// application's assets) already has: the application's win.
+fn copy_new(from: &Path, to: &Path, under: Option<&Path>) -> Result<(), String> {
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            copy_new(
+                &path,
+                &to.join(&name),
+                under.map(|u| u.join(&name)).as_deref(),
+            )?;
+        } else if !under.is_some_and(|u| u.join(&name).exists()) && !to.join(&name).exists() {
+            std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+            std::fs::copy(&path, to.join(&name)).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// The name of a package's `n`th dex file: `classes.dex`, `classes2.dex`, ...

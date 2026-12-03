@@ -47,7 +47,7 @@ impl Level {
     }
 }
 
-const MANIFEST_TAGS: &[&str] = &[
+pub(crate) const MANIFEST_TAGS: &[&str] = &[
     "uses-permission",
     "uses-permission-sdk-23",
     "uses-feature",
@@ -60,7 +60,7 @@ const MANIFEST_TAGS: &[&str] = &[
     "supports-gl-texture",
 ];
 
-const APPLICATION_TAGS: &[&str] = &[
+pub(crate) const APPLICATION_TAGS: &[&str] = &[
     "activity",
     "activity-alias",
     "service",
@@ -233,8 +233,28 @@ pub(crate) fn merge(plugins: &[Plugin], app_id: &str) -> Result<Merged, String> 
                     plugin,
                 )
             }));
-        for new in declared {
+        let mut declared: Vec<Result<Entry, String>> = declared.collect();
+        // The manifests of the Android libraries it ships (milestone 884), after its own
+        // declarations: what the plugin or the application declares of the same element wins.
+        let first_library = declared.len();
+        for jar in a.jars.iter().filter(|j| super::aar::is_aar(j)) {
+            let library = super::aar::open(&plugin.root.join(jar))?;
+            let (top, application) = library.declarations()?;
+            declared.extend(
+                top.iter()
+                    .map(|raw| entry(raw, Level::Manifest, app_id, plugin)),
+            );
+            declared.extend(
+                application
+                    .iter()
+                    .map(|raw| entry(raw, Level::Application, app_id, plugin)),
+            );
+        }
+        for (index, new) in declared.into_iter().enumerate() {
             let new = new?;
+            if index >= first_library && merged.entries.iter().any(|old| old.same_element(&new)) {
+                continue;
+            }
             let Some(at) = merged.entries.iter().position(|old| old.same_element(&new)) else {
                 merged.entries.push(new);
                 continue;
@@ -438,7 +458,7 @@ impl Tools {
         Ok(tools)
     }
 
-    fn jdk(&self, name: &str) -> PathBuf {
+    pub(crate) fn jdk(&self, name: &str) -> PathBuf {
         self.java_home.join("bin").join(if cfg!(windows) {
             format!("{name}.exe")
         } else {
@@ -519,9 +539,10 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
         let a = &plugin.android;
         let mut classpath = vec![tools.android_jar.clone(), runtime.classes.clone()];
         for jar in &a.jars {
-            let jar = classes_jar(&plugin.root.join(jar), &work.join(format!("aar{index}")))?;
-            classpath.push(jar.clone());
-            programs.push(jar);
+            for jar in code_jars(&plugin.root.join(jar))? {
+                classpath.push(jar.clone());
+                programs.push(jar);
+            }
         }
         dex_inputs.extend(a.dex.iter().map(|d| plugin.root.join(d)));
         let mut java: Vec<PathBuf> = Vec::new();
@@ -716,27 +737,13 @@ fn runtime_classes(tools: &Tools, work: &Path) -> Result<Runtime, String> {
     Ok(Runtime { classes, jar })
 }
 
-/// An `.aar`'s `classes.jar`, unpacked into `dir`; a `.jar` as it is.
-pub(crate) fn classes_jar(file: &Path, dir: &Path) -> Result<PathBuf, String> {
-    if file.extension().is_none_or(|e| e != "aar") {
-        return Ok(file.to_path_buf());
+/// The code of a library a plugin ships: a `.jar` as it is; an `.aar`'s `classes.jar` and the
+/// jars it carries in `libs/` (milestone 884).
+pub(crate) fn code_jars(file: &Path) -> Result<Vec<PathBuf>, String> {
+    if !super::aar::is_aar(file) {
+        return Ok(vec![file.to_path_buf()]);
     }
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let unpacked = dir.join(&stem);
-    // The system's unpacker takes a zip by its extension.
-    let copy = dir.join(format!("{stem}.zip"));
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::copy(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
-    crate::setup::extract(&copy, &unpacked)?;
-    let jar = unpacked.join("classes.jar");
-    if jar.is_file() {
-        Ok(jar)
-    } else {
-        Err(format!("{} has no classes.jar", file.display()))
-    }
+    Ok(super::aar::open(file)?.jars())
 }
 
 /// The dex files in `dir`, in the order the package numbers them.
@@ -842,7 +849,7 @@ fn argfile(file: &Path, paths: &[PathBuf]) -> Result<std::ffi::OsString, String>
     Ok(arg)
 }
 
-fn run(command: &mut Command, what: &str) -> Result<(), String> {
+pub(crate) fn run(command: &mut Command, what: &str) -> Result<(), String> {
     let output = command
         .stdin(std::process::Stdio::null())
         .output()
@@ -878,6 +885,54 @@ mod tests {
         let mut app = plugin("app", manifest, application, permissions);
         app.is_app = true;
         app
+    }
+
+    /// Milestone 884: an Android library's manifest joins the plugin's declarations, its class
+    /// names made whole, after what the plugin and the application declare themselves.
+    #[test]
+    fn a_library_s_manifest_is_merged_with_the_plugin_s() {
+        let dir = std::env::temp_dir().join(format!("frus-aar-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::super::aar::tests::make(
+            &dir.join("libs/scan.aar"),
+            &[(
+                "AndroidManifest.xml",
+                super::super::aar::tests::MANIFEST.as_bytes(),
+            )],
+        );
+        let mut scan = plugin(
+            "scan",
+            &[],
+            // The plugin declares the provider itself: its own wins over the library's.
+            &[
+                r#"<provider android:name="com.acme.scan.Files" android:authorities="${applicationId}.files" android:exported="false"/>"#,
+            ],
+            &[],
+        );
+        scan.root = dir.clone();
+        scan.android.jars = vec!["libs/scan.aar".into()];
+        let merged = merge(&[scan], "com.acme.app").unwrap();
+        let xml: Vec<&str> = merged.entries.iter().map(|e| e.xml.as_str()).collect();
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        for wanted in [
+            "android.permission.CAMERA",
+            "android.hardware.camera",
+            r#"android:name="com.acme.scan.ScanActivity""#,
+            r#"android:name="com.acme.scan.Uploader""#,
+            "com.acme.app.files",
+        ] {
+            assert!(xml.iter().any(|x| x.contains(wanted)), "{wanted}: {xml:#?}");
+        }
+        // The library's own provider, with its `${applicationId}.scan`, yielded to the plugin's.
+        assert!(
+            !xml.iter().any(|x| x.contains("com.acme.app.scan")),
+            "{xml:#?}"
+        );
+        // `tools:node="remove"`: left out.
+        assert!(!xml.iter().any(|x| x.contains("INTERNET")), "{xml:#?}");
+        let applied = apply(WRITTEN, &merged).unwrap();
+        assert!(applied.contains("com.acme.scan.ScanActivity"), "{applied}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const WRITTEN: &str = r#"<?xml version="1.0" encoding="utf-8"?>

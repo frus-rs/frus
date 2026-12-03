@@ -79,6 +79,14 @@ any release may break.
   field does. `rename_all_fields` is followed. `untagged`, which no other side could tell
   apart, stays refused with the fix named. Plain enums and structs give the same stubs as
   before.
+- **A plugin's Android library (`.aar`) is taken whole** (J884, #216). frus took an `.aar`'s
+  `classes.jar` and nothing else, so a library that read one of its strings, opened its assets,
+  showed its own screen or loaded its native code failed at run time. Now its jars (`libs/*.jar`
+  too), its resources (under the application's, with the `R` class its code reads made for
+  them), its manifest's entries (activities, services, receivers, providers, permissions, their
+  class names made whole; the plugin's and the application's own declarations win), its assets
+  and its native libraries reach every package: `frus run`, `frus build apk`, a flavor,
+  `--split-per-abi`, the App Bundle, and hot reload, where Gradle takes the `.aar` whole.
 - **A plugin declared once** (J864, #216). `#[frus::plugin] pub trait BatteryApi { async fn
   battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
   application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an

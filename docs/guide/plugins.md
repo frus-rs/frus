@@ -230,7 +230,14 @@ naming the crate.
 - **Android**: the Java and Kotlin are compiled into the package when the application is
   built, with the JDK frus installs if the machine has none (Kotlin's compiler is fetched the
   first time a plugin needs it): nobody needs Gradle or Android Studio. The manifest entries
-  are merged into the application's.
+  are merged into the application's. An Android library in `jars` (an `.aar`) is taken whole:
+  its code (`classes.jar` and its `libs/*.jar`), its resources, under the application's, with
+  the `R` class its code reads made for them, its manifest's entries (its activities, services,
+  receivers, providers and permissions, their class names made whole; what the plugin or the
+  application declares of the same element wins), its assets and its native libraries for the
+  processors packaged. The libraries it depends on are not fetched: ship them too. Under hot
+  reload the library goes to the hot-reload build's Gradle whole, which makes its `R` class from
+  the `R.txt` it carries: every library a Gradle build makes has one, one made by hand needs it.
 - **iOS and macOS**: the Swift, Objective-C and frameworks are compiled on a Mac, with Xcode's
   command-line tools, into one library linked into the program; the `Info.plist` keys and the
   entitlements are merged into the bundle's. frus builds macOS programs today; the iOS build
