@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use super::adapter::RequestBody;
+use super::formdata::FormData;
 use super::headers::Headers;
 use super::options::{RequestOptions, ResponseType};
 use super::params::Parameters;
@@ -20,19 +22,21 @@ use super::params::Parameters;
 /// | [`Json`](RequestData::Json) (`json` feature) | `application/json` | JSON; an object becomes `a=1&b=2` under `application/x-www-form-urlencoded` |
 /// | [`Form`](RequestData::Form) | `application/x-www-form-urlencoded` | `a=1&b=2`; a JSON object under a JSON content type |
 /// | [`Bytes`](RequestData::Bytes) | none | the bytes, as they are |
+/// | [`Multipart`](RequestData::Multipart) | `multipart/form-data; boundary=…` | the fields and files, each in its own part |
 ///
 /// Text is taken for JSON because that is what text sent to an API usually is; give
 /// another content type (`text/plain`, [`Headers::TEXT_PLAIN_CONTENT_TYPE`]) to say
 /// otherwise.
 ///
 /// ```
-/// use frus_shell::dio::{Parameters, RequestData};
+/// use frus_shell::dio::{FormData, Parameters, RequestData};
 ///
 /// let text: RequestData = "hello".into();
 /// let bytes: RequestData = vec![0u8, 1, 2].into();
 /// let form: RequestData = Parameters::from([("name", "Ada"), ("lang", "rust")]).into();
+/// let multipart: RequestData = FormData::new().field("name", "Ada").into();
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum RequestData {
     /// Text, sent as it is.
@@ -43,8 +47,10 @@ pub enum RequestData {
     /// `Serialize` value.
     #[cfg(feature = "json")]
     Json(serde_json::Value),
-    /// Form fields.
+    /// Form fields, sent as `application/x-www-form-urlencoded`.
     Form(Parameters),
+    /// Fields and files, sent as `multipart/form-data` (see [`FormData`]).
+    Multipart(FormData),
 }
 
 #[cfg(feature = "json")]
@@ -89,6 +95,12 @@ impl From<&[u8]> for RequestData {
 impl From<Parameters> for RequestData {
     fn from(v: Parameters) -> Self {
         RequestData::Form(v)
+    }
+}
+
+impl From<FormData> for RequestData {
+    fn from(v: FormData) -> Self {
+        RequestData::Multipart(v)
     }
 }
 
@@ -169,7 +181,21 @@ pub(crate) fn is_json_mime(content_type: Option<&str>) -> bool {
 }
 
 /// The content type implied by the request's data when it names none.
+///
+/// A [`Multipart`](RequestData::Multipart) body is special: its content type always carries
+/// the form's own boundary, so it is set even over a plain `multipart/form-data` the caller
+/// gave (which would have no boundary).
 pub(crate) fn imply_content_type(options: &mut RequestOptions) {
+    if let Some(RequestData::Multipart(form)) = &options.data {
+        let has_boundary = options
+            .content_type()
+            .is_some_and(|ct| ct.contains("boundary="));
+        if !has_boundary {
+            let ct = form.content_type();
+            options.set_content_type(Some(&ct));
+        }
+        return;
+    }
     if options.content_type().is_some() {
         return;
     }
@@ -178,18 +204,43 @@ pub(crate) fn imply_content_type(options: &mut RequestOptions) {
         #[cfg(feature = "json")]
         Some(RequestData::Json(_)) => Some(Headers::JSON_CONTENT_TYPE),
         Some(RequestData::Form(_)) => Some(Headers::FORM_URL_ENCODED_CONTENT_TYPE),
-        Some(RequestData::Bytes(_)) | None => None,
+        Some(RequestData::Bytes(_)) | Some(RequestData::Multipart(_)) | None => None,
     };
     if implied.is_some() {
         options.set_content_type(implied);
     }
 }
 
-/// The body's bytes, encoded as the data and the content type say.
+/// The request's body as what the engine sends: bytes for the ordinary data, and a stream
+/// (natively) or buffered bytes (web) for a [`Multipart`](RequestData::Multipart) form.
+pub(crate) fn encode_body(options: &RequestOptions) -> Result<Option<RequestBody>, String> {
+    if let Some(RequestData::Multipart(form)) = &options.data {
+        let form = form.clone();
+        #[cfg(not(web))]
+        {
+            return Ok(Some(form.into_request_body()));
+        }
+        #[cfg(web)]
+        {
+            let bytes = form
+                .into_bytes()
+                .map_err(|e| format!("the multipart form could not be built: {e}"))?;
+            return Ok(Some(RequestBody::from_bytes(bytes)));
+        }
+    }
+    Ok(transform_request(options)?.map(RequestBody::from_bytes))
+}
+
+/// The body's bytes, encoded as the data and the content type say. A
+/// [`Multipart`](RequestData::Multipart) body is not handled here (see
+/// [`encode_body`]); it never reaches this function.
 pub(crate) fn transform_request(options: &RequestOptions) -> Result<Option<Vec<u8>>, String> {
     let json = is_json_mime(options.content_type());
     Ok(match &options.data {
         None => None,
+        Some(RequestData::Multipart(_)) => {
+            return Err("a multipart form is encoded by encode_body, not transform_request".into())
+        }
         Some(RequestData::Bytes(b)) => Some(b.clone()),
         Some(RequestData::Text(t)) => Some(t.clone().into_bytes()),
         Some(RequestData::Form(p)) => Some(if json {

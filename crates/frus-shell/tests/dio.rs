@@ -1405,3 +1405,410 @@ fn a_refused_status_with_a_broken_json_body_is_a_bad_response() {
         }
     }
 }
+
+// --- FormData, progress, download, streams, transformers (milestone 874) -------------------
+
+use std::time::Instant;
+
+use frus_shell::dio::{
+    BackgroundTransformer, FormData, ListFormat, MultipartFile, SyncTransformer, Transformer,
+};
+
+/// A fresh temporary path that is cleaned up by the test.
+fn temp_path(tag: &str) -> std::path::PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!("frus_dio_{tag}_{}_{n}.bin", std::process::id()))
+}
+
+/// A server that answers every request with `body`.
+fn serves(body: Vec<u8>) -> (String, Log) {
+    serve(move |_| Reply::new(200, body.clone()).header("Content-Type", "application/octet-stream"))
+}
+
+#[test]
+fn multipart_round_trips_fields_and_files() {
+    let (base, log) = serve(|seen| Reply::new(200, format!("got {}", seen.body.len())));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let binary = vec![0u8, 1, 2, 255, 254, 7, 8];
+    let form = FormData::new()
+        .field("title", "Sunset")
+        .field("tag", "Z\u{00fc}rich")
+        .file(
+            "photo",
+            MultipartFile::from_bytes(binary.clone())
+                .filename("na\u{00ef}ve.png")
+                .content_type("image/png")
+                .header("X-Part", "1"),
+        )
+        .file(
+            "note",
+            MultipartFile::from_string("hello").filename("a.txt"),
+        );
+    let response = block(dio.post("upload").data(form)).unwrap();
+    assert_eq!(response.status_code, Some(200));
+
+    let seen = log.lock().unwrap()[0].clone();
+    let ct = seen.header("content-type").unwrap();
+    assert!(ct.starts_with("multipart/form-data; boundary="), "{ct}");
+    let boundary = ct.split("boundary=").nth(1).unwrap();
+    let text = String::from_utf8_lossy(&seen.body);
+    assert_eq!(
+        seen.header("content-length")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap(),
+        seen.body.len()
+    );
+    assert!(text.contains(&format!("--{boundary}\r\n")));
+    assert!(text.contains("Content-Disposition: form-data; name=\"title\"\r\n\r\nSunset\r\n"));
+    assert!(text.contains("name=\"tag\"\r\n\r\nZ\u{00fc}rich\r\n"));
+    assert!(text.contains("filename=\"na\u{00ef}ve.png\""));
+    assert!(text.contains("Content-Type: image/png"));
+    assert!(text.contains("X-Part: 1"));
+    assert!(text.ends_with(&format!("--{boundary}--\r\n")));
+    // The binary bytes went through unaltered, and the boundary did not collide with them.
+    assert!(seen
+        .body
+        .windows(binary.len())
+        .any(|w| w == binary.as_slice()));
+}
+
+#[test]
+fn multipart_streams_a_file_from_disk() {
+    let path = temp_path("upload_src");
+    let data: Vec<u8> = (0..5000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let (base, log) = serve(|seen| Reply::new(200, format!("{}", seen.body.len())));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let file = block(MultipartFile::from_file(&path)).unwrap();
+    assert_eq!(file.length(), data.len() as u64);
+    let form = FormData::new().field("k", "v").file("f", file);
+    block(dio.post("x").data(form)).unwrap();
+    let seen = log.lock().unwrap()[0].clone();
+    assert!(seen.body.windows(data.len()).any(|w| w == data.as_slice()));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn send_and_receive_progress_are_monotonic_and_reach_total() {
+    let (base, _) = serves(vec![b'y'; 40_000]);
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let sent = Arc::new(Mutex::new(Vec::<(u64, i64)>::new()));
+    let recv = Arc::new(Mutex::new(Vec::<(u64, i64)>::new()));
+    let s = sent.clone();
+    let r = recv.clone();
+    block(
+        dio.post("x")
+            .data(vec![b'a'; 50_000])
+            .on_send_progress(move |c, t| s.lock().unwrap().push((c, t)))
+            .on_receive_progress(move |c, t| r.lock().unwrap().push((c, t)))
+            .bytes(),
+    )
+    .unwrap();
+
+    let sent = sent.lock().unwrap();
+    assert!(!sent.is_empty());
+    assert!(sent.windows(2).all(|w| w[0].0 <= w[1].0), "{sent:?}");
+    assert_eq!(sent.last().unwrap(), &(50_000, 50_000));
+
+    let recv = recv.lock().unwrap();
+    assert!(!recv.is_empty());
+    assert!(recv.windows(2).all(|w| w[0].0 <= w[1].0), "{recv:?}");
+    assert_eq!(recv.last().unwrap(), &(40_000, 40_000));
+}
+
+#[test]
+fn download_writes_the_body_and_reports_progress() {
+    let data = vec![b'z'; 40_000];
+    let (base, _) = serves(data.clone());
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let path = temp_path("dl");
+    let recv = Arc::new(Mutex::new(Vec::<(u64, i64)>::new()));
+    let r = recv.clone();
+    let response = block(
+        dio.get("f")
+            .on_receive_progress(move |c, t| r.lock().unwrap().push((c, t)))
+            .download(&path),
+    )
+    .unwrap();
+    assert_eq!(response.status_code, Some(200));
+    assert!(response.data.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    assert_eq!(recv.lock().unwrap().last().unwrap(), &(40_000, 40_000));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A server that promises `claimed` bytes but sends only `actually`, then closes.
+fn truncating_server(claimed: usize, actually: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if read_request(&mut reader).is_none() {
+                continue;
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {claimed}\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&vec![b'p'; actually]);
+            let _ = stream.flush();
+            // Drop the connection before the promised length: the client's read fails.
+        }
+    });
+    base
+}
+
+#[test]
+fn a_mid_stream_failure_deletes_the_partial_download() {
+    let base = truncating_server(80_000, 20_000);
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let path = temp_path("dl_fail");
+    let e = block(dio.get("f").download(&path)).unwrap_err();
+    assert_ne!(e.kind, DioExceptionType::BadResponse);
+    assert!(!path.exists(), "the partial file was not deleted");
+}
+
+#[test]
+fn delete_on_error_off_keeps_the_partial_download() {
+    let base = truncating_server(80_000, 20_000);
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let path = temp_path("dl_keep");
+    let _ = block(dio.get("f").delete_on_error(false).download(&path)).unwrap_err();
+    assert!(
+        path.exists(),
+        "the partial file was deleted though the flag was off"
+    );
+    assert_eq!(std::fs::read(&path).unwrap().len(), 20_000);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A server that sends the headers and a first slice, then holds the connection open,
+/// recording when the client closes it.
+fn slow_stream_server(claimed: usize, first: usize) -> (String, Arc<Mutex<Option<Duration>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let closed_after: Arc<Mutex<Option<Duration>>> = Arc::default();
+    let closed2 = closed_after.clone();
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        if read_request(&mut reader).is_none() {
+            return;
+        }
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {claimed}\r\n\r\n");
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&vec![b's'; first]);
+        let _ = stream.flush();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let started = Instant::now();
+        let mut buf = [0u8; 64];
+        while started.elapsed() < Duration::from_secs(5) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+        *closed2.lock().unwrap() = Some(started.elapsed());
+    });
+    (base, closed_after)
+}
+
+#[test]
+fn stream_yields_the_body_in_chunks() {
+    let data = vec![b'c'; 40_000];
+    let (base, _) = serves(data.clone());
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let response = block(dio.get("f").stream()).unwrap();
+    assert_eq!(response.status_code, Some(200));
+    let mut stream = response.data.unwrap();
+    let (got, chunks) = block(async move {
+        let mut got = Vec::new();
+        let mut chunks = 0usize;
+        while let Some(chunk) = stream.next().await {
+            got.extend_from_slice(&chunk.unwrap());
+            chunks += 1;
+        }
+        (got, chunks)
+    });
+    assert_eq!(got, data);
+    assert!(chunks >= 2, "a 40 KB body came in {chunks} chunk(s)");
+}
+
+#[test]
+fn a_refused_status_fails_a_stream_request() {
+    let (base, _) = serve(|_| Reply::new(404, "nope"));
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let e = block(dio.get("missing").stream()).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadResponse);
+    assert_eq!(e.response.as_ref().and_then(|r| r.status_code), Some(404));
+}
+
+#[test]
+fn cancelling_a_stream_shuts_its_connection() {
+    let (base, closed_after) = slow_stream_server(200_000, 20_000);
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let token = CancelToken::new();
+    let response = block(dio.get("f").cancel_token(&token).stream()).unwrap();
+    let mut stream = response.data.unwrap();
+    let first = block(stream.next()).expect("a first chunk").unwrap();
+    assert!(!first.is_empty());
+    token.cancel("left the page");
+    // The connection is shut: draining now returns at most the bytes already received (not
+    // the server's full 200 KB, which it is holding back), then ends rather than blocking.
+    let mut read = first.len();
+    let mut ended = None;
+    for _ in 0..64 {
+        match block(stream.next()) {
+            Some(Ok(chunk)) => read += chunk.len(),
+            other => {
+                ended = Some(other);
+                break;
+            }
+        }
+    }
+    assert!(ended.is_some(), "the cancelled stream did not end");
+    assert!(
+        read <= 20_000,
+        "the stream kept reading past the shut connection ({read} bytes)"
+    );
+    drop(stream);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while closed_after.lock().unwrap().is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let closed = closed_after
+        .lock()
+        .unwrap()
+        .expect("the server saw the connection close");
+    assert!(closed < Duration::from_secs(2), "closed after {closed:?}");
+}
+
+/// A transformer that decodes the response body on a worker thread, recording which.
+struct ThreadRecordingTransformer {
+    thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+}
+
+impl Transformer for ThreadRecordingTransformer {
+    fn transform_request(
+        &self,
+        _options: &RequestOptions,
+    ) -> DioFuture<Result<Option<RequestBody>, DioException>> {
+        // The test sends no body.
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn transform_response(
+        &self,
+        _options: &RequestOptions,
+        _headers: &Headers,
+        bytes: Vec<u8>,
+    ) -> DioFuture<Result<Option<ResponseData>, DioException>> {
+        let thread = self.thread.clone();
+        Box::pin(async move {
+            let handle = std::thread::spawn(move || {
+                (
+                    std::thread::current().id(),
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                )
+            });
+            let (id, text) = handle.join().unwrap();
+            *thread.lock().unwrap() = Some(id);
+            Ok(Some(ResponseData::Text(text)))
+        })
+    }
+}
+
+#[test]
+fn a_transformer_runs_the_decode_off_the_calling_thread() {
+    let (base, _) = serve(|_| Reply::new(200, "payload").header("Content-Type", "text/plain"));
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let thread = Arc::new(Mutex::new(None));
+    dio.transformer = Arc::new(ThreadRecordingTransformer {
+        thread: thread.clone(),
+    });
+    let response = block(dio.get("x").text()).unwrap();
+    assert_eq!(response.data.as_deref(), Some("payload"));
+    let decoded_on = thread.lock().unwrap().expect("the transformer ran");
+    assert_ne!(decoded_on, std::thread::current().id());
+}
+
+#[test]
+fn the_transformer_is_pluggable_and_the_default_matches() {
+    let (base, _) = serve(|_| Reply::new(200, "hi there").header("Content-Type", "text/plain"));
+    for transformer in [
+        Arc::new(SyncTransformer::new()) as Arc<dyn Transformer>,
+        Arc::new(BackgroundTransformer::new()) as Arc<dyn Transformer>,
+    ] {
+        let mut dio = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+        dio.transformer = transformer;
+        let r = block(dio.get("x").text()).unwrap();
+        assert_eq!(r.data.as_deref(), Some("hi there"));
+    }
+}
+
+#[test]
+fn list_formats_and_nested_maps_reach_the_server() {
+    let (base, log) = echo();
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+
+    block(
+        dio.get("a")
+            .options(Options::new().list_format(ListFormat::Csv))
+            .query("ids", vec!["1", "2"])
+            .text(),
+    )
+    .unwrap();
+    block(
+        dio.get("b")
+            .query_parameters(
+                Parameters::new().with("filter", Parameters::new().with("city", "Paris")),
+            )
+            .text(),
+    )
+    .unwrap();
+
+    let log = log.lock().unwrap();
+    assert!(log[0].target.contains("ids=1,2"), "{}", log[0].target);
+    assert!(
+        log[1].target.contains("filter[city]=Paris"),
+        "{}",
+        log[1].target
+    );
+}
+
+#[test]
+fn cancelling_a_download_deletes_the_partial_file() {
+    let (base, closed_after) = slow_stream_server(200_000, 20_000);
+    let dio = Dio::with_options(BaseOptions::new().base_url(base));
+    let token = CancelToken::new();
+    let path = temp_path("dl_cancel");
+    let canceller = token.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        canceller.cancel("left the page");
+    });
+    let e = block(dio.get("f").cancel_token(&token).download(&path)).unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::Cancel, "{e}");
+    assert!(!path.exists(), "a cancelled download left its partial file");
+    // The connection was shut: the server saw it close.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while closed_after.lock().unwrap().is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        closed_after.lock().unwrap().is_some(),
+        "the server saw no close"
+    );
+}

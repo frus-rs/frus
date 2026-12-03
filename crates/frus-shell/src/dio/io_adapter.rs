@@ -14,12 +14,14 @@ use ureq::unversioned::transport::{
 };
 
 use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
-use super::cancel::{or_cancel, Raced};
+use super::cancel::{or_cancel, Listener, Raced};
 use super::exception::DioException;
 use super::headers::Headers;
-use super::options::{positive, RequestOptions};
+use super::options::{positive, ProgressCallback, RequestOptions, ResponseType};
 use super::params::{origin, resolve_location};
-use super::response::{reason_phrase, RedirectRecord, ResponseBody};
+use super::response::{
+    reason_phrase, ByteStream, ChunkSource, NextChunk, RedirectRecord, ResponseBody,
+};
 
 /// The native engine (desktop, Android, iOS): a blocking HTTP/1.1 client with TLS, run on
 /// the blocking pool so that a request never holds one of the executor's workers.
@@ -166,29 +168,87 @@ impl HttpClientAdapter for IoHttpClientAdapter {
             }
             // A cancellation shuts down the connection the exchange is using.
             let tracker = token.as_ref().map(|_| Arc::new(Tracker::new()));
-            let _listener = token
+            // The listener fires on cancel; for a streamed body it is moved into the stream
+            // so it lives as long as the chunks are pulled.
+            let mut listener = token
                 .as_ref()
                 .zip(tracker.clone())
                 .and_then(|(t, tracker)| t.on_cancel(move || tracker.cancel()));
-            let body = body.and_then(RequestBody::into_bytes);
+            let streaming = options.response_type == ResponseType::Stream;
+            let on_send = options.on_send_progress.clone();
+            // The receive callback is used by the stream itself when streaming, by `run`
+            // otherwise.
+            let on_receive = options.on_receive_progress.clone();
+            let on_receive_run = if streaming { None } else { on_receive.clone() };
             let broken_off = options.clone();
+            let tracker_run = tracker.clone();
             let exchange = blocking::unblock(move || {
-                let _current = Current::enter(tracker);
-                run(&agent, options, body)
+                if streaming {
+                    // Keep the tracker owning the connection, but do not finish it here: the
+                    // stream owns it and finishes it when the body ends or is dropped.
+                    set_current(tracker_run.clone());
+                    let out = run(&agent, options, body, true, on_send, on_receive_run);
+                    if out.is_err() {
+                        if let Some(t) = &tracker_run {
+                            t.finish();
+                        }
+                    }
+                    set_current(None);
+                    out
+                } else {
+                    let _current = Current::enter(tracker_run);
+                    run(&agent, options, body, false, on_send, on_receive_run)
+                }
             });
-            let forced = async {
+            let forced_fut = async {
                 forced.wait().await;
                 Err(DioException::connection_error(
                     broken_off.clone(),
                     "the client was closed with force while the request was under way",
                 ))
             };
-            let raced = or_cancel(futures_lite::future::or(exchange, forced), token.clone()).await;
-            match raced {
-                Raced::Done(result) => result,
-                Raced::Cancelled => Err(token
-                    .and_then(|t| t.error_for(&broken_off))
-                    .unwrap_or_else(|| DioException::request_cancelled(broken_off, ""))),
+            let raced = or_cancel(
+                futures_lite::future::or(exchange, forced_fut),
+                token.clone(),
+            )
+            .await;
+            let outcome = match raced {
+                Raced::Done(result) => result?,
+                Raced::Cancelled => {
+                    return Err(token
+                        .and_then(|t| t.error_for(&broken_off))
+                        .unwrap_or_else(|| DioException::request_cancelled(broken_off, "")));
+                }
+            };
+            match outcome {
+                Outcome::Buffered(response) => Ok(response),
+                Outcome::Stream(start) => {
+                    let StreamStart {
+                        status_code,
+                        status_message,
+                        headers,
+                        is_redirect,
+                        redirects,
+                        reader,
+                        total,
+                    } = start;
+                    let chunks = NativeChunks {
+                        reader: Some(reader),
+                        tracker: tracker.clone(),
+                        _listener: listener.take(),
+                        options: broken_off,
+                        received: 0,
+                        total,
+                        on_receive,
+                    };
+                    let mut response =
+                        ResponseBody::from_stream(ByteStream::new(chunks), status_code)
+                            .headers(headers);
+                    response.status_message = status_message;
+                    response.is_redirect = is_redirect;
+                    response.redirects = redirects;
+                    Ok(response)
+                }
             }
         })
     }
@@ -468,22 +528,87 @@ fn strip_on_cross_origin(headers: &mut Headers, from: &str, to: &str) {
     }
 }
 
+/// How large a chunk the engine reads from the socket at a time (body buffering and
+/// streaming).
+const CHUNK: usize = 16 * 1024;
+
+/// What the blocking exchange produced: a body read into memory, or the handle to a stream
+/// the caller pulls.
+enum Outcome {
+    Buffered(ResponseBody),
+    Stream(StreamStart),
+}
+
+/// A streamed response's metadata and the reader its chunks come from.
+struct StreamStart {
+    status_code: u16,
+    status_message: Option<String>,
+    headers: Headers,
+    is_redirect: bool,
+    redirects: Vec<RedirectRecord>,
+    reader: Box<dyn std::io::Read + Send>,
+    total: i64,
+}
+
+/// The body to send, prepared once so a redirect that keeps the body can send it again
+/// (bytes) while a one-shot stream is sent at most once.
+enum SendData {
+    None,
+    Bytes(Vec<u8>),
+    Reader {
+        reader: Option<Box<dyn std::io::Read + Send>>,
+        len: Option<u64>,
+    },
+}
+
+impl SendData {
+    /// Prepares `body` for sending. An in-memory body with no send-progress callback keeps
+    /// its bytes (they can be sent again on a redirect); anything else is a reader.
+    fn new(body: Option<RequestBody>, has_send_progress: bool) -> std::io::Result<Self> {
+        match body {
+            None => Ok(SendData::None),
+            Some(body) if body.as_bytes().is_some() && !has_send_progress => {
+                Ok(SendData::Bytes(body.into_bytes().expect("bytes body")))
+            }
+            Some(body) => {
+                let (reader, len) = body.into_reader()?;
+                Ok(SendData::Reader {
+                    reader: Some(reader),
+                    len,
+                })
+            }
+        }
+    }
+}
+
 /// The whole exchange, redirects included: blocking.
 fn run(
     agent: &ureq::Agent,
     options: RequestOptions,
-    mut body: Option<Vec<u8>>,
-) -> Result<ResponseBody, DioException> {
+    body: Option<RequestBody>,
+    streaming: bool,
+    on_send: Option<ProgressCallback>,
+    on_receive: Option<ProgressCallback>,
+) -> Result<Outcome, DioException> {
     let mut url = options.uri();
     let mut method = options.method.clone();
     let mut headers = options.headers.clone();
     if !options.persistent_connection && !headers.contains("connection") {
         headers.set("Connection", "close");
     }
+    let mut send = SendData::new(body, on_send.is_some())
+        .map_err(|e| DioException::unknown(options.clone(), e.to_string()))?;
     let mut redirects: Vec<RedirectRecord> = Vec::new();
     loop {
-        let (status, response_headers, bytes) =
-            exchange(agent, &options, &method, &url, &headers, body.as_deref())?;
+        let (status, response_headers, response_body) = exchange(
+            agent,
+            &options,
+            &method,
+            &url,
+            &headers,
+            &mut send,
+            on_send.as_ref(),
+        )?;
         let location = response_headers.value("location").map(str::to_string);
         let redirect = is_redirect(status, &method);
         if let (true, true, Some(location)) = (options.follow_redirects, redirect, location) {
@@ -496,21 +621,75 @@ fn run(
             }
             if status == 303 && method == "POST" {
                 method = "GET".to_string();
-                body = None;
+                send = SendData::None;
                 headers.remove_all(Headers::CONTENT_TYPE_HEADER);
                 headers.remove_all(Headers::CONTENT_LENGTH_HEADER);
             }
             strip_on_cross_origin(&mut headers, &url, &next);
             redirects.push(RedirectRecord::new(status, method.clone(), next.clone()));
             url = next;
+            // The redirect's own body is read and dropped so the connection can be reused.
+            let _ = std::io::copy(&mut response_body.into_reader(), &mut std::io::sink());
             continue;
         }
+        let total = content_length(&response_headers);
+        let is_redirect = redirect || !redirects.is_empty();
+        let status_message = reason_phrase(status).map(str::to_string);
+        if streaming {
+            return Ok(Outcome::Stream(StreamStart {
+                status_code: status,
+                status_message,
+                headers: response_headers,
+                is_redirect,
+                redirects,
+                reader: Box::new(response_body.into_reader()),
+                total,
+            }));
+        }
+        let bytes = read_body(response_body, &options, on_receive.as_ref(), total)?;
         let mut response = ResponseBody::from_bytes(bytes, status).headers(response_headers);
-        response.status_message = reason_phrase(status).map(str::to_string);
-        response.is_redirect = redirect || !redirects.is_empty();
+        response.status_message = status_message;
+        response.is_redirect = is_redirect;
         response.redirects = redirects;
-        return Ok(response);
+        return Ok(Outcome::Buffered(response));
     }
+}
+
+/// The response's content length from its headers, or `-1` when it is unknown.
+fn content_length(headers: &Headers) -> i64 {
+    headers
+        .value(Headers::CONTENT_LENGTH_HEADER)
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(-1)
+}
+
+/// Reads the body into memory, telling `on_receive` as it goes.
+fn read_body(
+    body: ureq::Body,
+    options: &RequestOptions,
+    on_receive: Option<&ProgressCallback>,
+    total: i64,
+) -> Result<Vec<u8>, DioException> {
+    let mut reader = body.into_reader();
+    let io_error = |e: std::io::Error| map_error(ureq::Error::from(e), options, Phase::Body);
+    let Some(on_receive) = on_receive else {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(io_error)?;
+        return Ok(bytes);
+    };
+    let mut bytes = Vec::new();
+    let mut buf = vec![0u8; CHUNK];
+    let mut received = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(io_error)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        received += n as u64;
+        on_receive.call(received, total);
+    }
+    Ok(bytes)
 }
 
 /// Where a failure happened: until the answer's headers are in, or while its body is read.
@@ -520,15 +699,16 @@ enum Phase {
     Body,
 }
 
-/// One request and its answer.
+/// One request and its answer, the body left unread.
 fn exchange(
     agent: &ureq::Agent,
     options: &RequestOptions,
     method: &str,
     url: &str,
     headers: &Headers,
-    body: Option<&[u8]>,
-) -> Result<(u16, Headers, Vec<u8>), DioException> {
+    send: &mut SendData,
+    on_send: Option<&ProgressCallback>,
+) -> Result<(u16, Headers, ureq::Body), DioException> {
     let mut builder = ureq::http::Request::builder().method(method).uri(url);
     for (name, values) in headers.iter() {
         for value in values {
@@ -536,29 +716,142 @@ fn exchange(
         }
     }
     let malformed = |e: ureq::http::Error| DioException::unknown(options.clone(), e.to_string());
-    let result = match body {
-        Some(body) => {
-            let request = builder.body(body).map_err(malformed)?;
-            agent.run(configure(agent, options, request))
-        }
-        None => {
+    let result = match send {
+        SendData::None => {
             let request = builder.body(()).map_err(malformed)?;
             agent.run(configure(agent, options, request))
         }
+        SendData::Bytes(bytes) => {
+            let request = builder.body(bytes.as_slice()).map_err(malformed)?;
+            agent.run(configure(agent, options, request))
+        }
+        SendData::Reader { reader, len } => {
+            let reader = reader.take().ok_or_else(|| {
+                DioException::unknown(options.clone(), "the request body was already sent")
+            })?;
+            let total = len.map(|l| l as i64).unwrap_or(-1);
+            // A known length is sent as Content-Length (length-delimited), as Dio does;
+            // without one the body is sent chunked. Only when the request did not set its own.
+            if let (Some(len), false) = (len, headers.contains(Headers::CONTENT_LENGTH_HEADER)) {
+                builder = builder.header(Headers::CONTENT_LENGTH_HEADER, len.to_string());
+            }
+            let reader: Box<dyn std::io::Read + Send> = match on_send {
+                Some(cb) => Box::new(CountingReader {
+                    inner: reader,
+                    sent: 0,
+                    total,
+                    on_send: cb.clone(),
+                }),
+                None => reader,
+            };
+            let request = builder
+                .body(ureq::SendBody::from_owned_reader(reader))
+                .map_err(malformed)?;
+            agent.run(configure(agent, options, request))
+        }
     };
-    let mut response = result.map_err(|e| map_error(e, options, Phase::Exchange))?;
+    let response = result.map_err(|e| map_error(e, options, Phase::Exchange))?;
     let status = response.status().as_u16();
     let mut response_headers = Headers::new();
     for (name, value) in response.headers() {
         response_headers.add(name.as_str(), String::from_utf8_lossy(value.as_bytes()));
     }
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_end(&mut bytes)
-        .map_err(|e| map_error(ureq::Error::from(e), options, Phase::Body))?;
-    Ok((status, response_headers, bytes))
+    Ok((status, response_headers, response.into_body()))
+}
+
+/// Wraps the request body's reader to tell `on_send` how many bytes have been sent.
+struct CountingReader {
+    inner: Box<dyn std::io::Read + Send>,
+    sent: u64,
+    total: i64,
+    on_send: ProgressCallback,
+}
+
+impl std::io::Read for CountingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.sent += n as u64;
+            self.on_send.call(self.sent, self.total);
+        }
+        Ok(n)
+    }
+}
+
+/// The chunks of a streamed response, read off the blocking pool with the request's tracker
+/// set so a cancellation shuts the connection.
+struct NativeChunks {
+    reader: Option<Box<dyn std::io::Read + Send>>,
+    tracker: Option<Arc<Tracker>>,
+    /// Keeps the cancellation listener alive while the stream is pulled.
+    _listener: Option<Listener>,
+    options: RequestOptions,
+    received: u64,
+    total: i64,
+    on_receive: Option<ProgressCallback>,
+}
+
+impl NativeChunks {
+    fn finish(&self) {
+        if let Some(tracker) = &self.tracker {
+            tracker.finish();
+        }
+    }
+
+    /// The exception a failed read becomes: a cancellation when the token was cancelled,
+    /// else the mapped I/O error.
+    fn error(&self, e: std::io::Error) -> DioException {
+        self.options
+            .cancel_token
+            .as_ref()
+            .and_then(|t| t.error_for(&self.options))
+            .unwrap_or_else(|| map_error(ureq::Error::from(e), &self.options, Phase::Body))
+    }
+}
+
+impl ChunkSource for NativeChunks {
+    fn next_chunk(self: Box<Self>) -> DioFuture<NextChunk> {
+        Box::pin(async move {
+            let mut me = *self;
+            let Some(reader) = me.reader.take() else {
+                return (None, None);
+            };
+            let tracker = me.tracker.clone();
+            let (reader, result): (Box<dyn std::io::Read + Send>, std::io::Result<Vec<u8>>) =
+                blocking::unblock(move || {
+                    // Own the connection on this pool thread so a cancellation reaches it.
+                    set_current(tracker);
+                    let mut reader = reader;
+                    let mut buf = vec![0u8; CHUNK];
+                    let read = reader.read(&mut buf).map(|n| {
+                        buf.truncate(n);
+                        buf
+                    });
+                    set_current(None);
+                    (reader, read)
+                })
+                .await;
+            match result {
+                Ok(chunk) if chunk.is_empty() => {
+                    me.finish();
+                    (None, None)
+                }
+                Ok(chunk) => {
+                    me.received += chunk.len() as u64;
+                    if let Some(cb) = &me.on_receive {
+                        cb.call(me.received, me.total);
+                    }
+                    me.reader = Some(reader);
+                    (Some(Box::new(me) as Box<dyn ChunkSource>), Some(Ok(chunk)))
+                }
+                Err(e) => {
+                    me.finish();
+                    let error = me.error(e);
+                    (None, Some(Err(error)))
+                }
+            }
+        })
+    }
 }
 
 /// The request with this request's timeouts.

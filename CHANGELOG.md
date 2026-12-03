@@ -29,6 +29,22 @@ any release may break.
   interceptor runs or waits in a queue, or under way: natively the connection is shut (the
   blocking thread is freed), on the web the `XMLHttpRequest` is aborted. Without interceptors a
   request takes the same direct path as before.
+- **Dio: multipart, progress, download, streams and transformers** (J874). `FormData` and
+  `MultipartFile` send fields and files as `multipart/form-data`: files from bytes, a string,
+  a disk file (`MultipartFile::from_file`, streamed as it is sent, never held whole in memory)
+  or a reader, with a filename, a content type and per-part headers; the boundary,
+  `Content-Type` and `Content-Length` are set for you. `on_send_progress` and
+  `on_receive_progress` (on the request builder, `Options` and `RequestOptions`) are told how
+  many bytes of how many have passed (`-1` total when unknown). `download(path)` streams the
+  body to a file reporting receive progress, and deletes a partial file on a failure or a
+  cancellation unless `delete_on_error(false)`. `stream()` returns the body as a `ByteStream`
+  to pull a chunk at a time (`ResponseType::Stream`) rather than reading it into memory;
+  cancelling the request, or dropping the stream, shuts the connection. A `Transformer`
+  (`dio.transformer`) encodes requests and decodes responses; the default `BackgroundTransformer`
+  moves JSON off the calling thread (a worker thread natively), `SyncTransformer` does it in
+  place. Query parameters gain nested maps (`a[b]=c`, to any depth) alongside the existing
+  `ListFormat`s. On the web, a download has no file path (read the body with `bytes()` or
+  `stream()` and save it from the page), and the transformer and stream run in the one thread.
 - **Dio, the HTTP client** (J872, `net` feature; JSON with `json`): `frus::dio::Dio` holds
   `BaseOptions` (base address, headers, query parameters, connect/send/receive timeouts,
   response type, content type, `validate_status`, redirects, `extra`, list format) that each

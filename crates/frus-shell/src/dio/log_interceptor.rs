@@ -256,6 +256,9 @@ fn request_data(options: &RequestOptions) -> String {
         Some(RequestData::Text(t)) => t.clone(),
         Some(RequestData::Bytes(b)) => format!("[{} bytes]", b.len()),
         Some(RequestData::Form(p)) => p.to_form_string(options.list_format),
+        Some(RequestData::Multipart(form)) => {
+            format!("[multipart/form-data, {} bytes]", form.content_length())
+        }
         #[cfg(feature = "json")]
         Some(RequestData::Json(v)) => v.to_string(),
     }

@@ -1,13 +1,107 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! [`Response`], [`RedirectRecord`] and the engine's [`ResponseBody`].
+//! [`Response`], [`RedirectRecord`], the engine's [`ResponseBody`] and the streamed
+//! [`ByteStream`].
 
 use std::fmt;
 
+use super::adapter::{DioFuture, MaybeSend};
 use super::data::ResponseData;
+use super::exception::DioException;
 use super::headers::Headers;
 use super::options::{Extra, RequestOptions};
+
+/// What the next chunk read yields: the source to continue with (`None` once the body is
+/// finished or failed) and the chunk itself (`None` at the clean end).
+pub(crate) type NextChunk = (
+    Option<Box<dyn ChunkSource>>,
+    Option<Result<Vec<u8>, DioException>>,
+);
+
+/// Where a [`ByteStream`] pulls its chunks from: the native engine's socket, or bytes held
+/// in memory (the web, or a buffered body turned into a one-chunk stream).
+///
+/// It is consumed by each read and hands itself back for the next one, so a native source
+/// can carry its reader across the blocking pool between chunks.
+pub(crate) trait ChunkSource: MaybeSend {
+    /// Reads the next chunk, returning the source to continue with and the chunk.
+    fn next_chunk(self: Box<Self>) -> DioFuture<NextChunk>;
+}
+
+/// A response body delivered as it arrives, a chunk of bytes at a time, rather than read
+/// into memory all at once: what [`DioRequest::stream`](super::DioRequest::stream) returns
+/// and what [`DioRequest::download`](super::DioRequest::download) writes to a file.
+///
+/// Pull the chunks with [`next`](ByteStream::next) until it gives `None`; an error ends the
+/// stream. Dropping it closes the connection. Natively each chunk is read off the blocking
+/// pool, and a [`CancelToken`](super::CancelToken) shuts the connection, so a pending read
+/// fails at once.
+///
+/// ```no_run
+/// use frus_shell::dio::Dio;
+///
+/// # async fn run() -> Result<(), frus_shell::dio::DioException> {
+/// let response = Dio::new().get("https://example.com/big").stream().await?;
+/// let mut stream = response.data.unwrap();
+/// let mut total = 0usize;
+/// while let Some(chunk) = stream.next().await {
+///     total += chunk?.len();
+/// }
+/// println!("{total} bytes");
+/// # Ok(()) }
+/// ```
+pub struct ByteStream {
+    source: Option<Box<dyn ChunkSource>>,
+}
+
+impl ByteStream {
+    /// A stream pulling from `source`.
+    pub(crate) fn new(source: impl ChunkSource + 'static) -> Self {
+        Self {
+            source: Some(Box::new(source)),
+        }
+    }
+
+    /// A stream of the bytes already in memory, yielded as one chunk: the web's body, and a
+    /// buffered body asked for as a stream.
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self::new(OneChunk(Some(bytes)))
+    }
+
+    /// The next chunk, or `None` once the body is finished. An error ends the stream.
+    pub async fn next(&mut self) -> Option<Result<Vec<u8>, DioException>> {
+        let source = self.source.take()?;
+        let (next, chunk) = source.next_chunk().await;
+        self.source = next;
+        chunk
+    }
+
+    /// Pulls every remaining chunk and joins them into one buffer.
+    pub async fn collect(mut self) -> Result<Vec<u8>, DioException> {
+        let mut out = Vec::new();
+        while let Some(chunk) = self.next().await {
+            out.extend_from_slice(&chunk?);
+        }
+        Ok(out)
+    }
+}
+
+impl fmt::Debug for ByteStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ByteStream").finish_non_exhaustive()
+    }
+}
+
+/// A chunk source of one buffer held in memory.
+struct OneChunk(Option<Vec<u8>>);
+
+impl ChunkSource for OneChunk {
+    fn next_chunk(self: Box<Self>) -> DioFuture<NextChunk> {
+        let chunk = self.0.filter(|b| !b.is_empty()).map(Ok);
+        Box::pin(async move { (None, chunk) })
+    }
+}
 
 /// One redirect followed on the way to the final response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,10 +221,21 @@ impl<T: fmt::Display> fmt::Display for Response<T> {
     }
 }
 
+/// The body an [`HttpClientAdapter`](super::HttpClientAdapter) hands back: bytes read into
+/// memory, or a [`ByteStream`] when the request asked for one
+/// ([`ResponseType::Stream`](super::ResponseType::Stream)).
+pub(crate) enum ResponseBodyKind {
+    Bytes(Vec<u8>),
+    Stream(ByteStream),
+}
+
 /// What an [`HttpClientAdapter`](super::HttpClientAdapter) hands back: the status, the
-/// headers, the redirects followed and the body's bytes, before the body is made into
+/// headers, the redirects followed and the body, before the body is made into
 /// [`ResponseData`].
-#[derive(Debug, Clone)]
+///
+/// The body is the bytes read into memory, or a [`ByteStream`] when the request asked for
+/// one with [`ResponseType::Stream`](super::ResponseType::Stream); [`bytes`](ResponseBody::bytes)
+/// gives `None` for a stream.
 #[non_exhaustive]
 pub struct ResponseBody {
     /// The status code.
@@ -145,12 +250,21 @@ pub struct ResponseBody {
     pub redirects: Vec<RedirectRecord>,
     /// Values for [`Response::extra`].
     pub extra: Extra,
-    body: Vec<u8>,
+    body: ResponseBodyKind,
 }
 
 impl ResponseBody {
     /// A response of `status_code` whose body is `bytes`.
     pub fn from_bytes(bytes: Vec<u8>, status_code: u16) -> Self {
+        Self::with_body(ResponseBodyKind::Bytes(bytes), status_code)
+    }
+
+    /// A response of `status_code` whose body is the stream `stream`.
+    pub fn from_stream(stream: ByteStream, status_code: u16) -> Self {
+        Self::with_body(ResponseBodyKind::Stream(stream), status_code)
+    }
+
+    fn with_body(body: ResponseBodyKind, status_code: u16) -> Self {
         Self {
             status_code,
             status_message: None,
@@ -158,7 +272,7 @@ impl ResponseBody {
             is_redirect: false,
             redirects: Vec::new(),
             extra: Extra::new(),
-            body: bytes,
+            body,
         }
     }
 
@@ -179,18 +293,27 @@ impl ResponseBody {
         self
     }
 
-    /// The body, when it is held in memory (a streamed body, to come, is not).
+    /// The body, when it is held in memory; `None` for a [`ByteStream`].
     pub fn bytes(&self) -> Option<&[u8]> {
-        Some(&self.body)
+        match &self.body {
+            ResponseBodyKind::Bytes(b) => Some(b),
+            ResponseBodyKind::Stream(_) => None,
+        }
     }
 
-    /// The body, owned, when it is held in memory.
+    /// The body, owned, when it is held in memory; `None` for a [`ByteStream`].
     pub fn into_bytes(self) -> Option<Vec<u8>> {
-        Some(self.body)
+        match self.body {
+            ResponseBodyKind::Bytes(b) => Some(b),
+            ResponseBodyKind::Stream(_) => None,
+        }
     }
 
     /// Splits off the body; the rest becomes a response with no data.
-    pub(crate) fn into_parts(self, request_options: RequestOptions) -> (Response<()>, Vec<u8>) {
+    pub(crate) fn into_parts(
+        self,
+        request_options: RequestOptions,
+    ) -> (Response<()>, ResponseBodyKind) {
         let response = Response {
             data: None,
             request_options,
@@ -202,6 +325,15 @@ impl ResponseBody {
             extra: self.extra,
         };
         (response, self.body)
+    }
+}
+
+impl fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResponseBody")
+            .field("status_code", &self.status_code)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
     }
 }
 

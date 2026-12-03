@@ -34,7 +34,23 @@ pub enum ListFormat {
     MultiCompatible,
 }
 
-/// One value of a [`Parameters`] map: nothing, a single value, or several.
+/// One value of a [`Parameters`] map: nothing, a single value, several, or a **nested map**.
+///
+/// A nested map is written with brackets, deeply: `{"a": {"b": "c"}}` becomes `a[b]=c`
+/// (`a%5Bb%5D=c` in a form body). Nesting may go to any depth, and a list may hold maps.
+///
+/// ```
+/// use frus_shell::dio::{ListFormat, Parameters};
+///
+/// let params = Parameters::new().with(
+///     "filter",
+///     Parameters::new().with("city", "Paris").with("age", vec!["18", "30"]),
+/// );
+/// assert_eq!(
+///     params.to_query_string(ListFormat::Multi),
+///     "filter[city]=Paris&filter[age]=18&filter[age]=30"
+/// );
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParamValue {
@@ -44,6 +60,8 @@ pub enum ParamValue {
     Text(String),
     /// Several values, written as the [`ListFormat`] says.
     List(Vec<String>),
+    /// A nested map, written with brackets: `a[b]=c`.
+    Map(Parameters),
 }
 
 impl From<&str> for ParamValue {
@@ -87,6 +105,13 @@ impl<T: Into<ParamValue>> From<Option<T>> for ParamValue {
     /// `None` is [`ParamValue::Null`].
     fn from(v: Option<T>) -> Self {
         v.map_or(ParamValue::Null, Into::into)
+    }
+}
+
+impl From<Parameters> for ParamValue {
+    /// A nested map of parameters, written with brackets (`a[b]=c`).
+    fn from(v: Parameters) -> Self {
+        ParamValue::Map(v)
     }
 }
 
@@ -196,47 +221,62 @@ impl Parameters {
         Node::Map(
             self.entries
                 .iter()
-                .map(|(name, value)| {
-                    let node = match value {
-                        ParamValue::Null => Node::Null,
-                        ParamValue::Text(t) => Node::Scalar(t.clone()),
-                        ParamValue::List(l) => {
-                            Node::List(l.iter().cloned().map(Node::Scalar).collect())
-                        }
-                    };
-                    (name.clone(), node)
-                })
+                .map(|(name, value)| (name.clone(), value.node()))
                 .collect(),
         )
     }
 
     /// The parameters as a JSON object, with string values: what a form becomes when the
-    /// request says its body is JSON.
+    /// request says its body is JSON. A nested map becomes a nested object.
     pub(crate) fn to_json_string(&self) -> String {
-        let mut out = String::from("{");
-        for (i, (name, value)) in self.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            json_string(&mut out, name);
-            out.push(':');
-            match value {
-                ParamValue::Null => out.push_str("null"),
-                ParamValue::Text(t) => json_string(&mut out, t),
-                ParamValue::List(l) => {
-                    out.push('[');
-                    for (j, v) in l.iter().enumerate() {
-                        if j > 0 {
-                            out.push(',');
-                        }
-                        json_string(&mut out, v);
-                    }
-                    out.push(']');
-                }
-            }
-        }
-        out.push('}');
+        let mut out = String::new();
+        json_object(&mut out, self);
         out
+    }
+}
+
+/// One [`ParamValue`] written as JSON.
+fn json_param_value(out: &mut String, value: &ParamValue) {
+    match value {
+        ParamValue::Null => out.push_str("null"),
+        ParamValue::Text(t) => json_string(out, t),
+        ParamValue::List(l) => {
+            out.push('[');
+            for (j, v) in l.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                json_string(out, v);
+            }
+            out.push(']');
+        }
+        ParamValue::Map(p) => json_object(out, p),
+    }
+}
+
+/// A [`Parameters`] map written as a JSON object.
+fn json_object(out: &mut String, params: &Parameters) {
+    out.push('{');
+    for (i, (name, value)) in params.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(out, name);
+        out.push(':');
+        json_param_value(out, value);
+    }
+    out.push('}');
+}
+
+impl ParamValue {
+    /// The [`Node`] this value is written from.
+    fn node(&self) -> Node {
+        match self {
+            ParamValue::Null => Node::Null,
+            ParamValue::Text(t) => Node::Scalar(t.clone()),
+            ParamValue::List(l) => Node::List(l.iter().cloned().map(Node::Scalar).collect()),
+            ParamValue::Map(p) => p.node(),
+        }
     }
 }
 
@@ -707,6 +747,48 @@ mod tests {
         assert_eq!(
             p.to_form_string(ListFormat::MultiCompatible),
             "q=a+b%26c&ids%5B%5D=1&ids%5B%5D=2&flag"
+        );
+    }
+
+    #[test]
+    fn nested_maps_are_written_with_brackets() {
+        let p = Parameters::new()
+            .with("q", "rust")
+            .with(
+                "filter",
+                Parameters::new()
+                    .with("city", "Z\u{00fc}rich")
+                    .with("tags", vec!["a", "b"]),
+            )
+            .with(
+                "page",
+                Parameters::new().with("deep", Parameters::new().with("n", 2)),
+            );
+        // In an address the brackets stay readable; a list follows the ListFormat.
+        assert_eq!(
+            p.to_query_string(ListFormat::Multi),
+            "q=rust&filter[city]=Z%C3%BCrich&filter[tags]=a&filter[tags]=b&page[deep][n]=2"
+        );
+        assert_eq!(
+            p.to_query_string(ListFormat::Csv),
+            "q=rust&filter[city]=Z%C3%BCrich&filter[tags]=a,b&page[deep][n]=2"
+        );
+        // In a form body the brackets are percent-encoded.
+        assert_eq!(
+            Parameters::new()
+                .with("a", Parameters::new().with("b", "c"))
+                .to_form_string(ListFormat::Multi),
+            "a%5Bb%5D=c"
+        );
+        // As JSON (a form sent under a JSON content type) the nesting is objects.
+        assert_eq!(
+            Parameters::new()
+                .with(
+                    "a",
+                    Parameters::new().with("b", "c").with("d", vec!["1", "2"])
+                )
+                .to_json_string(),
+            r#"{"a":{"b":"c","d":["1","2"]}}"#
         );
     }
 

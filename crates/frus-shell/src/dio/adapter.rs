@@ -48,37 +48,113 @@ pub trait MaybeSend {}
 #[cfg(web)]
 impl<T: ?Sized> MaybeSend for T {}
 
-/// The body an [`HttpClientAdapter`] sends.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The body an [`HttpClientAdapter`] sends: bytes held in memory, or (natively) a stream
+/// read lazily from its source, such as a file or a [`FormData`](super::FormData) body.
+///
+/// A stream body has no bytes in memory ([`as_bytes`](RequestBody::as_bytes) and
+/// [`into_bytes`](RequestBody::into_bytes) give `None`); its [`len`](RequestBody::len) is
+/// known when the source knows it, and the native engine sends it with that
+/// `Content-Length`. A stream body is sent once (a redirect that re-sends the body is not
+/// followed for the methods that carry one).
 #[non_exhaustive]
 pub struct RequestBody {
-    bytes: Vec<u8>,
+    inner: BodyInner,
+}
+
+enum BodyInner {
+    Bytes(Vec<u8>),
+    /// A reader opened on demand, with its length when known. Native only: on the web a
+    /// body is always built into bytes.
+    #[cfg(not(web))]
+    Stream {
+        open: Box<dyn FnOnce() -> std::io::Result<Box<dyn std::io::Read + Send>> + Send>,
+        len: Option<u64>,
+    },
 }
 
 impl RequestBody {
     /// A body made of `bytes`.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
+        Self {
+            inner: BodyInner::Bytes(bytes),
+        }
     }
 
-    /// The bytes, when the body is held in memory.
+    /// A body read lazily from `open`, of `len` bytes when that is known. The reader is
+    /// opened once, on the thread that sends the request. Native only.
+    #[cfg(not(web))]
+    pub(crate) fn from_stream(
+        len: Option<u64>,
+        open: impl FnOnce() -> std::io::Result<Box<dyn std::io::Read + Send>> + Send + 'static,
+    ) -> Self {
+        Self {
+            inner: BodyInner::Stream {
+                open: Box::new(open),
+                len,
+            },
+        }
+    }
+
+    /// The bytes, when the body is held in memory; `None` for a stream.
     pub fn as_bytes(&self) -> Option<&[u8]> {
-        Some(&self.bytes)
+        match &self.inner {
+            BodyInner::Bytes(b) => Some(b),
+            #[cfg(not(web))]
+            BodyInner::Stream { .. } => None,
+        }
     }
 
     /// How long the body is, when that is known.
     pub fn len(&self) -> Option<usize> {
-        Some(self.bytes.len())
+        match &self.inner {
+            BodyInner::Bytes(b) => Some(b.len()),
+            #[cfg(not(web))]
+            BodyInner::Stream { len, .. } => len.map(|l| l as usize),
+        }
     }
 
     /// Whether the body is known to be empty.
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.len() == Some(0)
     }
 
-    /// The bytes, owned, when the body is held in memory.
+    /// The bytes, owned, when the body is held in memory; `None` for a stream.
     pub fn into_bytes(self) -> Option<Vec<u8>> {
-        Some(self.bytes)
+        match self.inner {
+            BodyInner::Bytes(b) => Some(b),
+            #[cfg(not(web))]
+            BodyInner::Stream { .. } => None,
+        }
+    }
+
+    /// Opens the body as a reader with its known length: the bytes as a cursor, or the
+    /// stream's source. Consumes the body. Native only (the web always has bytes).
+    #[cfg(not(web))]
+    pub(crate) fn into_reader(
+        self,
+    ) -> std::io::Result<(Box<dyn std::io::Read + Send>, Option<u64>)> {
+        match self.inner {
+            BodyInner::Bytes(b) => {
+                let len = Some(b.len() as u64);
+                Ok((Box::new(std::io::Cursor::new(b)), len))
+            }
+            BodyInner::Stream { open, len } => Ok((open()?, len)),
+        }
+    }
+}
+
+impl std::fmt::Debug for RequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.inner {
+            BodyInner::Bytes(b) => f
+                .debug_struct("RequestBody")
+                .field("bytes", &b.len())
+                .finish(),
+            #[cfg(not(web))]
+            BodyInner::Stream { len, .. } => {
+                f.debug_struct("RequestBody").field("stream", len).finish()
+            }
+        }
     }
 }
 

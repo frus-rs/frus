@@ -14,8 +14,8 @@ use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
 use super::cancel::{or_cancel, Raced};
 use super::exception::DioException;
 use super::headers::Headers;
-use super::options::{positive, RequestOptions};
-use super::response::ResponseBody;
+use super::options::{positive, ProgressCallback, RequestOptions, ResponseType};
+use super::response::{ByteStream, ResponseBody};
 
 /// The web engine: the browser's `XMLHttpRequest`.
 ///
@@ -125,6 +125,17 @@ impl Settle {
 
 fn js_error(e: JsValue) -> String {
     e.as_string().unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Reports a `ProgressEvent` to a [`ProgressCallback`]: `total` is `-1` when the length is
+/// not known.
+fn report_progress(cb: &ProgressCallback, e: &web_sys::ProgressEvent) {
+    let total = if e.length_computable() {
+        e.total() as i64
+    } else {
+        -1
+    };
+    cb.call(e.loaded() as u64, total);
 }
 
 impl HttpClientAdapter for BrowserHttpClientAdapter {
@@ -299,9 +310,13 @@ async fn send(
         *settle.resolve.borrow_mut() = Some(resolve);
     });
 
+    let on_send_progress = options.on_send_progress.clone();
+    let on_receive_progress = options.on_receive_progress.clone();
+
     // The closures live until the request has ended; `cleanup`, declared after them, is
     // dropped before them, so nothing can call a freed closure.
     let mut handlers: Vec<Closure<dyn FnMut()>> = Vec::new();
+    let mut progress_handlers: Vec<Closure<dyn FnMut(web_sys::ProgressEvent)>> = Vec::new();
     let connect_timer = Timer::new(&window);
     let receive_timer = Timer::new(&window);
     let headers_received = Rc::new(Cell::new(false));
@@ -378,9 +393,16 @@ async fn send(
     };
     {
         let on_progress = on_data.clone();
-        let progress = Closure::<dyn FnMut()>::new(move || on_progress());
+        let on_receive = on_receive_progress.clone();
+        let progress =
+            Closure::<dyn FnMut(web_sys::ProgressEvent)>::new(move |e: web_sys::ProgressEvent| {
+                on_progress();
+                if let Some(cb) = &on_receive {
+                    report_progress(cb, &e);
+                }
+            });
         xhr.set_onprogress(Some(progress.as_ref().unchecked_ref()));
-        handlers.push(progress);
+        progress_handlers.push(progress);
 
         // Headers count as received from HEADERS_RECEIVED until DONE: a failure moves the
         // request to DONE before reporting it.
@@ -405,21 +427,29 @@ async fn send(
     // preflighted.
     let body = body.and_then(RequestBody::into_bytes);
     let sends_body = body.is_some() && options.method != "GET" && options.method != "HEAD";
-    let watch_upload =
-        sends_body && (connect.is_some() || send_limit.is_some() || receive.is_some());
+    let watch_upload = sends_body
+        && (connect.is_some()
+            || send_limit.is_some()
+            || receive.is_some()
+            || on_send_progress.is_some());
     if watch_upload {
         let upload = xhr.upload().map_err(fail)?;
         let connect_timer2 = connect_timer.clone();
         let send_timer2 = send_timer.clone();
         let send_fn2 = send_fn.clone();
-        let progress = Closure::<dyn FnMut()>::new(move || {
-            connect_timer2.clear();
-            if let (Some(f), Some(limit)) = (&send_fn2, send_limit) {
-                send_timer2.arm(f, limit);
-            }
-        });
+        let on_send = on_send_progress.clone();
+        let progress =
+            Closure::<dyn FnMut(web_sys::ProgressEvent)>::new(move |e: web_sys::ProgressEvent| {
+                connect_timer2.clear();
+                if let (Some(f), Some(limit)) = (&send_fn2, send_limit) {
+                    send_timer2.arm(f, limit);
+                }
+                if let Some(cb) = &on_send {
+                    report_progress(cb, &e);
+                }
+            });
         upload.set_onprogress(Some(progress.as_ref().unchecked_ref()));
-        handlers.push(progress);
+        progress_handlers.push(progress);
         let connect_timer2 = connect_timer.clone();
         let send_timer2 = send_timer.clone();
         let arm_receive2 = arm_receive.clone();
@@ -486,7 +516,14 @@ async fn send(
                     headers.add(name.trim(), value.trim());
                 }
             }
-            let mut response = ResponseBody::from_bytes(bytes, status).headers(headers);
+            // A streamed request gets the whole body as a single chunk: the browser does not
+            // hand out the body before it is complete.
+            let body = if options.response_type == ResponseType::Stream {
+                ResponseBody::from_stream(ByteStream::from_bytes(bytes), status)
+            } else {
+                ResponseBody::from_bytes(bytes, status)
+            };
+            let mut response = body.headers(headers);
             response.status_message = xhr.status_text().ok().filter(|s| !s.is_empty());
             let final_url = xhr.response_url();
             response.is_redirect = status == 301
