@@ -37,6 +37,7 @@
 //! differently stop the build with both texts and both crates named, and the application's own
 //! declaration wins over any plugin's.
 
+pub(crate) mod aar;
 pub(crate) mod android;
 pub(crate) mod apple;
 pub(crate) mod declare;

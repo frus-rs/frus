@@ -462,8 +462,14 @@ pub(crate) fn android_compiled(plugins: &[Plugin], root: &Path) -> Result<Vec<St
                     file.display()
                 ));
             }
-            let code = super::android::classes_jar(&file, &dir.join(format!("aar{index}")))?;
-            for class in crate::android_pack::zip::names(&code)? {
+            // An `.aar` goes to Gradle whole (milestone 884): the Android Gradle plugin merges its
+            // resources, manifest, assets and native libraries, and makes its `R` class. The
+            // keep rules come from its code.
+            let mut classes = Vec::new();
+            for code in super::android::code_jars(&file)? {
+                classes.extend(crate::android_pack::zip::names(&code)?);
+            }
+            for class in classes {
                 let Some(name) = class.strip_suffix(".class") else {
                     continue;
                 };
@@ -480,7 +486,7 @@ pub(crate) fn android_compiled(plugins: &[Plugin], root: &Path) -> Result<Vec<St
                     rules.push(rule);
                 }
             }
-            libraries.push_str(&code.display().to_string());
+            libraries.push_str(&file.display().to_string());
             libraries.push('\n');
             taken.push(file_name(&file));
         }

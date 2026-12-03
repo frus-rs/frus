@@ -263,6 +263,10 @@ struct Built<'a> {
     /// The resources, compiled: the application's, and the flavor's laid over them.
     resources: Option<PathBuf>,
     overlay: Option<PathBuf>,
+    /// What the package took from the Android libraries the plugins ship (milestone 884), and
+    /// their resources, compiled: laid under the application's.
+    taken: crate::plugins::aar::Taken,
+    libraries: Vec<PathBuf>,
 }
 
 impl<'a> Built<'a> {
@@ -298,7 +302,15 @@ impl<'a> Built<'a> {
             work,
             resources: None,
             overlay: None,
+            taken: crate::plugins::aar::Taken::default(),
+            libraries: Vec::new(),
         };
+        built.taken = crate::plugins::aar::Taken::read(&built.dir);
+        let library_res = built.taken.res.clone();
+        for (n, res) in library_res.iter().enumerate() {
+            let compiled = built.compile(res, &format!("library-resources-{n}.zip"))?;
+            built.libraries.push(compiled);
+        }
         if let Some(res) = &project.android_resources {
             built.resources = Some(built.compile(&project.root.join(res), "resources.zip")?);
         }
@@ -378,6 +390,9 @@ impl<'a> Built<'a> {
     }
 
     /// `aapt2 link`: the manifest and the resources, as an APK or (`proto`) as a bundle's.
+    /// With Android libraries (milestone 884) their resources come first, the application's
+    /// and the flavor's laid over them, and their `R` classes are made again with this link's
+    /// ids, into the dex the first package put them in.
     fn link(&self, manifest: &Path, out: &Path, proto: bool) -> Result<(), String> {
         let mut link = Command::new(&self.tools.aapt2);
         link.arg("link")
@@ -389,16 +404,52 @@ impl<'a> Built<'a> {
             .arg(manifest);
         if proto {
             link.arg("--proto-format");
-        } else if let Some(assets) = &self.project.android_assets {
-            link.arg("-A").arg(self.project.root.join(assets));
+        } else {
+            if let Some(assets) = &self.project.android_assets {
+                link.arg("-A").arg(self.project.root.join(assets));
+            }
+            if let Some(assets) = &self.taken.assets {
+                link.arg("-A").arg(assets);
+            }
         }
-        if let Some(res) = &self.resources {
-            link.arg(res);
+        if self.libraries.is_empty() {
+            if let Some(res) = &self.resources {
+                link.arg(res);
+            }
+        } else {
+            link.args(&self.libraries).arg("--auto-add-overlay");
+            if let Some(res) = &self.resources {
+                link.arg("-R").arg(res);
+            }
         }
         if let Some(overlay) = &self.overlay {
             link.arg("--auto-add-overlay").arg("-R").arg(overlay);
         }
-        cargo::run(&mut link)
+        let gen = self.work.join("libraries-r");
+        let r_dex = self
+            .taken
+            .r_dex
+            .as_ref()
+            .filter(|_| !self.taken.packages.is_empty());
+        if r_dex.is_some() {
+            let _ = std::fs::remove_dir_all(&gen);
+            std::fs::create_dir_all(&gen).map_err(|e| e.to_string())?;
+            link.arg("--java")
+                .arg(&gen)
+                .arg("--extra-packages")
+                .arg(self.taken.packages.join(":"));
+        }
+        cargo::run(&mut link)?;
+        if let Some(name) = r_dex {
+            let tools = crate::plugins::android::Tools::find(
+                self.project.android_target_sdk,
+                self.project.android_min_sdk,
+            )?;
+            let dex =
+                crate::plugins::aar::r_dex(&gen, &self.taken.packages, &tools, &gen.join("build"))?;
+            std::fs::write(self.dir.join(name), dex).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// The libraries of `abi`, as the paths inside the package: `lib/arm64-v8a/libapp.so`.
@@ -582,6 +633,17 @@ pub(crate) fn app_bundle(project: &Project, mode: Mode, apk: &Path) -> Result<Pa
             let name = relative_name(&root, &path);
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             entries.push((format!("assets/{name}"), bytes));
+        }
+    }
+    // The Android libraries' assets (milestone 884), those the application has not.
+    if let Some(root) = &built.taken.assets {
+        for path in files_below(root) {
+            let name = format!("assets/{}", relative_name(root, &path));
+            if entries.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            entries.push((name, bytes));
         }
     }
     let module = dir.join("base.zip");
