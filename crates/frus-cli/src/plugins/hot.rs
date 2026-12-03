@@ -123,6 +123,9 @@ pub(crate) struct Rewritten {
     pub declaration: String,
     /// Each stub's path and side (`Android`, `iOS and macOS`, `the web`).
     pub stubs: Vec<(String, &'static str)>,
+    /// The methods and events its web script does not mention now (milestone 886): a script is
+    /// not compiled, so this is how a run tells the declaration moved ahead of it.
+    pub missing_in_script: Vec<String>,
 }
 
 impl Rewritten {
@@ -201,15 +204,75 @@ impl DeclarationWatch {
                 continue;
             };
             if !written.is_empty() {
+                let missing_in_script = if plugin.web.handler.is_some() {
+                    super::declare::missing_in_scripts(plugin, &model)
+                } else {
+                    Vec::new()
+                };
                 out.push(Rewritten {
                     plugin: plugin.name.clone(),
                     declaration: model.name(),
                     stubs: written.iter().map(|s| (s.path.clone(), s.side)).collect(),
+                    missing_in_script,
                 });
             }
         }
         out
     }
+}
+
+/// The plugins' own web scripts, as a hot-reload web run serves them (milestone 886): copied
+/// into the folder the page loads them from when the run starts, and copied again as soon as
+/// one changes, so that the page, reloaded with `R`, runs the new one. A patch carries the
+/// application's Rust; a script is the plugin's JavaScript, which only a reload of the page
+/// runs again.
+pub(crate) struct WebScripts {
+    page: super::web::Page,
+    root: PathBuf,
+    seen: HashMap<PathBuf, Option<Stamp>>,
+}
+
+impl WebScripts {
+    /// Places `page`'s files under `root`.
+    pub(crate) fn place(page: super::web::Page, root: PathBuf) -> Result<Self, String> {
+        let _ = std::fs::remove_dir_all(&root);
+        super::web::place(&page, &root)?;
+        let seen = page
+            .files
+            .iter()
+            .map(|(f, _)| (f.clone(), stamp(f)))
+            .collect();
+        Ok(WebScripts { page, root, seen })
+    }
+
+    /// The scripts changed since the last call, copied again: each one's name and its
+    /// plugin's (from the path the page asks for, `frus-plugins/<plugin>/…`).
+    pub(crate) fn refresh(&mut self) -> Vec<(String, String)> {
+        let mut changed = Vec::new();
+        for (file, url) in &self.page.files {
+            let now = stamp(file);
+            if self.seen.get(file) == Some(&now) {
+                continue;
+            }
+            let to = self.root.join(url);
+            // A file being saved may be missing for a moment: tried again at the next call.
+            if now.is_none() || std::fs::copy(file, &to).is_err() {
+                continue;
+            }
+            self.seen.insert(file.clone(), now);
+            let plugin = url.split('/').nth(1).unwrap_or_default().to_string();
+            changed.push((file_name(file), plugin));
+        }
+        changed
+    }
+}
+
+/// What the developer is told when a plugin's web script changed during a hot-reload web run.
+pub(crate) fn web_script_message(script: &str, plugin: &str) -> String {
+    format!(
+        "{script} of {plugin} changed: the page is served the new one. A patch carries the \
+         application's Rust, not a plugin's script: `R` reloads the page with it."
+    )
 }
 
 /// What the developer is told when a plugin's native file changed during a hot-reload run.
@@ -1198,6 +1261,77 @@ mod tests {
         assert!(native
             .changed(vec![("ping".into(), vec![stub.clone()])])
             .is_empty());
+    }
+
+    /// Milestone 886: during a hot-reload web run a plugin's script saved is served again, and
+    /// a declaration that moved ahead of its script is told.
+    #[test]
+    fn a_web_run_serves_a_changed_script_and_tells_what_it_lacks() {
+        let dir = Dir::new("web");
+        let script = dir.0.join("web/ping.js");
+        write(&script, "globalThis.PingWeb = { ping() { return 'v1'; } };");
+        write(
+            &dir.0.join("src/lib.rs"),
+            "#[frus::plugin]\npub trait PingApi {\n    async fn ping() -> String;\n}\n",
+        );
+        let plugin = Plugin {
+            name: "ping".into(),
+            version: "0.1.0".into(),
+            root: dir.0.clone(),
+            local: true,
+            web: crate::plugins::Web {
+                scripts: vec!["web/ping.js".into()],
+                handler: Some("PingWeb".into()),
+            },
+            ..Plugin::default()
+        };
+        let page = crate::plugins::web::page_of(std::slice::from_ref(&plugin)).unwrap();
+        let root = dir.0.join("served");
+        let mut scripts = WebScripts::place(page, root.clone()).unwrap();
+        let served = root.join("frus-plugins/ping/web/ping.js");
+        assert!(std::fs::read_to_string(&served).unwrap().contains("'v1'"));
+        assert!(scripts.refresh().is_empty(), "nothing changed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &script,
+            "globalThis.PingWeb = { ping() { return 'v2, saved'; } };",
+        );
+        assert_eq!(
+            scripts.refresh(),
+            [("ping.js".to_string(), "ping".to_string())]
+        );
+        assert!(std::fs::read_to_string(&served)
+            .unwrap()
+            .contains("'v2, saved'"));
+        // Each save is served and said, not only the first.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &script,
+            "globalThis.PingWeb = { ping() { return 'v3, saved again'; } };",
+        );
+        assert_eq!(scripts.refresh().len(), 1);
+        let message = web_script_message("ping.js", "ping");
+        assert!(message.starts_with("ping.js of ping changed") && message.contains("`R` reloads"));
+
+        // The declaration gains a call the script does not answer: its stub is written again,
+        // and the call is named.
+        let mut watch = DeclarationWatch::new(std::slice::from_ref(&plugin));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &dir.0.join("src/lib.rs"),
+            "#[frus::plugin]\npub trait PingApi {\n    async fn ping() -> String;\n    async fn pong(times: u32);\n}\n",
+        );
+        let rewritten = watch.check();
+        assert_eq!(rewritten.len(), 1);
+        assert_eq!(
+            rewritten[0].stubs,
+            [("web/PingApi.d.ts".to_string(), "the web")]
+        );
+        assert_eq!(rewritten[0].missing_in_script, ["the method `pong`"]);
+        // On the web no stub is code a page runs: no `R` asked for.
+        assert!(!rewritten[0].message("none").contains("`R`"));
+        let stub = std::fs::read_to_string(dir.0.join("web/PingApi.d.ts")).unwrap();
+        assert!(stub.contains("pong(args: { times: number })"), "{stub}");
     }
 
     #[test]
