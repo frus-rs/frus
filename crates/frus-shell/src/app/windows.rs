@@ -145,6 +145,9 @@ impl<A: Application> App<A> {
         if timer {
             self.poll_pending_tap(Instant::now());
         }
+        // A resting finger that has earned a tooltip (touch tooltips): shows it once the
+        // dwell clock set on the press has passed.
+        self.poll_tooltip_dwell();
         // The caret's turn is due: a frame to show it, or to hide it, in (milestone 513).
         if timer
             && self.lifecycle == Lifecycle::Resumed
