@@ -1412,6 +1412,11 @@ struct WindowState<A: Application> {
     press: PressRecognizer,
     /// The pressed target's long-press message, captured on the press.
     long_press_msg: Option<A::Message>,
+    /// When a resting finger earns a tooltip. Set on a touch press, cleared on release or
+    /// cancel; once it passes while the finger is still down and not dragging,
+    /// `input.touch_dwell_elapsed` turns on so a held finger shows a tooltip where a tap
+    /// shows none (the reference shows a tooltip on a hold, not on a tap).
+    tooltip_dwell_deadline: Option<Instant>,
     /// A **text field** pressed with a finger: a hold there selects the word under it
     /// (milestone 511), where on anything else it is the widget's long press.
     pending_word: Option<WidgetId>,
@@ -1613,6 +1618,7 @@ impl<A: Application> WindowState<A> {
             live_regions: Default::default(),
             press: PressRecognizer::new(),
             long_press_msg: None,
+            tooltip_dwell_deadline: None,
             pending_word: None,
             pending_region_hold: false,
             barrier_press: None,
@@ -6811,6 +6817,14 @@ impl<A: Application> App<A> {
                 self.win
                     .press
                     .down(self.win.cursor, Instant::now(), interested);
+                // A finger earns a tooltip only once it has rested on its target past the
+                // long-press delay: start the clock here, cleared on release. A mouse needs
+                // none of this — it shows a tooltip the moment it hovers. See
+                // `InputState::touch_dwell_elapsed`.
+                self.win.runtime.input.touch_dwell_elapsed = false;
+                self.win.tooltip_dwell_deadline = event
+                    .touch
+                    .then(|| Instant::now() + crate::gesture::LONG_PRESS_DELAY);
             }
             PointerKind::Move => {
                 self.win.press.moved(self.win.cursor);
@@ -6825,6 +6839,7 @@ impl<A: Application> App<A> {
                 // The recogniser is always told, but a lifted item owes a drop: the
                 // long press that started it must not also eat its ending.
                 let swallow = self.win.press.up();
+                self.clear_tooltip_dwell();
                 self.win.pending_lift = None;
                 self.win.pending_reorder = None;
                 self.win.pending_word = None;
@@ -6849,6 +6864,7 @@ impl<A: Application> App<A> {
             }
             PointerKind::Cancel => {
                 self.win.press.cancel();
+                self.clear_tooltip_dwell();
                 // A cancelled press was no tap: the focus stays (milestone 750), and no caret
                 // is placed (milestone 752).
                 self.win.pending_tap_focus = None;
@@ -6948,6 +6964,39 @@ impl<A: Application> App<A> {
         }
         self.hold_deadline_reached();
         true
+    }
+
+    /// A finger lifted or its gesture was cancelled: the tooltip clock stops and any
+    /// tooltip it had earned goes away.
+    fn clear_tooltip_dwell(&mut self) {
+        self.win.tooltip_dwell_deadline = None;
+        if self.win.runtime.input.touch_dwell_elapsed {
+            self.win.runtime.input.touch_dwell_elapsed = false;
+            self.win.build_dirty = true;
+            self.request_redraw();
+        }
+    }
+
+    /// A finger that has rested on its target past the long-press delay earns a tooltip,
+    /// the way a hold does on the reference: once the clock set on the press passes, and the
+    /// finger is still down on something and not dragging, the tooltip is allowed to show.
+    /// A tap lifts before the clock and shows nothing.
+    fn poll_tooltip_dwell(&mut self) {
+        let Some(deadline) = self.win.tooltip_dwell_deadline else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        self.win.tooltip_dwell_deadline = None;
+        let resting = self.win.runtime.input.pointer_touch
+            && self.win.runtime.input.hovered.is_some()
+            && self.win.drag.is_none();
+        if resting && !self.win.runtime.input.touch_dwell_elapsed {
+            self.win.runtime.input.touch_dwell_elapsed = true;
+            self.win.build_dirty = true;
+            self.request_redraw();
+        }
     }
 
     /// A press held still for the long-press delay: what it was a candidate for is decided.
@@ -7050,7 +7099,9 @@ impl<A: Application> App<A> {
             .then(|| Instant::now() + FILE_DRAG_POLL);
         // The next frame of decoration, when nothing else moves (milestone 783).
         let decoration = self.win.decoration_due;
-        match [press, reload, caret, tap, files, decoration]
+        // When a resting finger has earned a tooltip (touch tooltips).
+        let tooltip = self.win.tooltip_dwell_deadline;
+        match [press, reload, caret, tap, files, decoration, tooltip]
             .into_iter()
             .flatten()
             .min()

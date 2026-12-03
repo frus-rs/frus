@@ -7815,7 +7815,16 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // A pinned one — a persistent rich tooltip — shows for as long as it is
                 // told to (milestone 786).
                 Placement::Tooltip => {
-                    widget.overlay_pinned() || self.runtime.input.hovered == Some(id.child(0))
+                    // A mouse shows a tooltip the moment it hovers the anchor. A finger
+                    // hovers its anchor while it is pressed down, so without this gate a
+                    // tooltip would flash on every tap; it waits instead until the finger
+                    // has rested past the long-press delay (`touch_dwell_elapsed`), as the
+                    // reference shows a tooltip on a hold and not on a tap.
+                    let input = &self.runtime.input;
+                    let anchor_hovered = input.hovered == Some(id.child(0));
+                    let shown =
+                        anchor_hovered && (!input.pointer_touch || input.touch_dwell_elapsed);
+                    widget.overlay_pinned() || shown
                 }
                 // A hover card, while the pointer has rested on it (milestone 809).
                 Placement::Card(..) => self.card_open(

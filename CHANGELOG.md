@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **Touch tooltips wait for a hold, not a tap** (J887). An icon-only control carries its label
+  as a tooltip — a `BackButton`, a `CloseButton`, a `DrawerButton`, or anything wrapped in
+  `Tooltip`. On a touch screen a finger hovers its target *while it is pressed*, so the tooltip
+  used to flash on every tap (an app's back arrow said "Back" on a normal press). It now waits
+  until the finger has rested past the long-press delay, as the reference shows a tooltip on a
+  hold and not on a tap; the press highlight is unaffected and shows at once, and a mouse still
+  shows the tooltip the moment it hovers. The screen reader reads the label regardless. Verified
+  on a device.
+
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

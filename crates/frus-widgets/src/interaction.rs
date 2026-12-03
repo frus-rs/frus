@@ -394,6 +394,13 @@ pub struct InputState {
     pub pointer: Option<frus_core::Point>,
     /// Whether that pointer, or the last one there was, is a finger rather than a mouse.
     pub pointer_touch: bool,
+    /// Whether a finger pressed on the hovered widget has rested long enough to earn a
+    /// tooltip (milestone: touch tooltips). A mouse shows a tooltip as soon as it hovers;
+    /// a finger would otherwise flash one on every tap, since a press hovers while it is
+    /// down (see the shell's `hover`). This is set by the shell once the finger has been
+    /// held past the long-press delay, so a tooltip appears on a deliberate hold and not on
+    /// a tap, as the reference does. Meaningless while `pointer_touch` is false.
+    pub touch_dwell_elapsed: bool,
 }
 
 impl InputState {
