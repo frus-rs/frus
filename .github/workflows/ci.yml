@@ -347,6 +347,59 @@ jobs:
         run: cargo build -p frus-fetch-example --target wasm32-unknown-unknown
 
   # ---------------------------------------------------------------------------
+  # The example applications (`frus-examples/*`). Each is its own workspace,
+  # outside this one, so `cargo build --workspace` never sees them: a breaking
+  # change to a public API compiles here and silently breaks every example until
+  # someone opens one (it has happened — milestone 716 broke the gallery on
+  # master). This job compiles each example against this checkout's frus, for
+  # the host and for the web, so the break is caught in the pull request instead.
+  #
+  # `--all-targets` so the examples' own `tests/` are compiled too. No `--locked`:
+  # the job's purpose is to catch a broken API, not lockfile drift, and the
+  # examples are out-of-workspace workspaces whose locks would otherwise have to
+  # be regenerated on every dependency change here.
+  # ---------------------------------------------------------------------------
+  examples:
+    name: Example app (${{ matrix.example.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - { name: authentication, dir: frus-examples/authentication }
+          - { name: counter, dir: frus-examples/counter }
+          - { name: dio, dir: frus-examples/dio }
+          - { name: forms, dir: frus-examples/forms }
+          - { name: hello_world, dir: frus-examples/hello_world }
+          - { name: http, dir: frus-examples/http }
+          - { name: navigation, dir: frus-examples/navigation }
+          - { name: websocket, dir: frus-examples/websocket }
+          - { name: widgets, dir: frus-examples/widgets }
+          - { name: forge, dir: frus-examples/forge/frontend/forge }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.example.dir }}
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+
+      - name: Check for the host
+        working-directory: ${{ matrix.example.dir }}
+        run: cargo check --all-targets
+
+      - name: Check for the web (wasm32)
+        working-directory: ${{ matrix.example.dir }}
+        run: cargo check --target wasm32-unknown-unknown
+
+  # ---------------------------------------------------------------------------
   # `frus create` (milestone 653): what a developer's first command writes must
   # build, pass its own CI's checks, and keep doing so as the framework changes.
   # The application is made against this checkout, so a change here that breaks
@@ -396,12 +449,14 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Android target — compiles the shared library against the NDK preinstalled on
-  # the runner. Advisory while the NDK setup settles.
+  # the runner. Blocking: the NDK setup has settled (this job has run green on master
+  # for many runs), and it catches what `Size budget (Android)` cannot — it links the
+  # `.so` directly, while this packages a full APK with cargo-apk, so a broken
+  # `[package.metadata.android]`, manifest, or cargo-apk incompatibility fails here.
   # ---------------------------------------------------------------------------
   android:
-    name: Build Android (advisory)
+    name: Build Android
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
