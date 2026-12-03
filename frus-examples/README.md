@@ -11,6 +11,7 @@ widget. Read them in this order:
 | [`forms`](forms) | text fields, choices, pickers, validation and submission |
 | [`navigation`](navigation) | routes, parameters, query strings, nested pages, guards, navigation bars |
 | [`http`](http) | calling a JSON API: loading, errors, retries, posting data |
+| [`dio`](dio) | the Dio HTTP client: a configured client, interceptors, FormData uploads, cancellation |
 | [`websocket`](websocket) | a long-lived connection: messages over time, sending, reconnecting |
 | [`authentication`](authentication) | sign-in, a shared auth service, route guards, sessions |
 | [`forge`](forge) | a larger real application (front end and back end) |
