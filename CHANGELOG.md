@@ -13,6 +13,23 @@ any release may break.
 
 ## [Unreleased]
 
+- **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
+  `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
+  the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
+  them in memory and `PersistCookieJar` writes them to the application's data folder. Cookies set
+  on a redirect hop are captured (the engine follows redirects itself, so `RedirectRecord` now
+  carries their `Set-Cookie`). **Certificate pinning** — `dio.pin_certificates(der)`,
+  `pin_certificate_fingerprints(sha256)`, `pin_public_keys(spki_sha256)` — makes a request
+  succeed only against a certificate or public key you named, refusing a proxy that presents
+  another (even a CA-signed one); it needs no system trust store and works on every native
+  platform. `dio.on_bad_certificate(|cert, host| …)` is Dio's `badCertificateCallback`, asked
+  about a certificate the system store refused. Both are a custom rustls verifier wired into
+  ureq's connector chain, still cancellable. The network guide is now the whole Dio guide, with
+  the honest web limits throughout, and the `http` example gains a Dio-based client. On the web
+  the browser owns cookies and certificates, so a jar stays empty and pinning/the hook are
+  ignored (documented). `frus::Request`/`fetch` are unchanged (their cancellation and size-cap
+  semantics differ from Dio's; both share the one `ureq`+`rustls` stack). The Android system
+  trust store stays on bundled roots, with pinning as the answer, documented.
 - **Dio: interceptors and cancellation** (J873). `dio.interceptors` runs every request
   through `Interceptor`s: `on_request`, `on_response` and `on_error`, each with a handler to
   `next`, `resolve` or `reject` (optionally calling the following hooks), in Dio's order and

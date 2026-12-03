@@ -105,6 +105,7 @@ impl ChunkSource for OneChunk {
 
 /// One redirect followed on the way to the final response.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RedirectRecord {
     /// The redirect's status code: `301`, `302`, `303`, `307` or `308`.
     pub status_code: u16,
@@ -112,16 +113,27 @@ pub struct RedirectRecord {
     pub method: String,
     /// The address the redirect led to.
     pub location: String,
+    /// The `Set-Cookie` headers this redirect's response carried, so a
+    /// [`cookie_manager`](super::cookie_manager) sees the cookies a redirect set even
+    /// though the engine follows the redirect itself. Always empty on the web.
+    pub set_cookies: Vec<String>,
 }
 
 impl RedirectRecord {
-    /// A record of a redirect.
+    /// A record of a redirect, with no `Set-Cookie` headers.
     pub fn new(status_code: u16, method: impl Into<String>, location: impl Into<String>) -> Self {
         Self {
             status_code,
             method: method.into(),
             location: location.into(),
+            set_cookies: Vec::new(),
         }
+    }
+
+    /// The same record with the `Set-Cookie` headers its response carried.
+    pub fn with_set_cookies(mut self, set_cookies: Vec<String>) -> Self {
+        self.set_cookies = set_cookies;
+        self
     }
 }
 

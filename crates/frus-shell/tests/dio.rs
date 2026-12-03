@@ -13,8 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use frus_shell::dio::{
-    BaseOptions, Dio, DioException, DioExceptionType, DioFuture, Headers, HttpClientAdapter,
-    Options, Parameters, RequestBody, RequestOptions, ResponseBody, ResponseData, ResponseType,
+    cookie_manager, public_key_der, sha256, BaseOptions, CookieJar, DefaultCookieJar, Dio,
+    DioException, DioExceptionType, DioFuture, Headers, HttpClientAdapter, Options, Parameters,
+    RequestBody, RequestOptions, ResponseBody, ResponseData, ResponseType,
 };
 
 /// A request as the test server read it.
@@ -800,6 +801,172 @@ fn an_untrusted_certificate_is_a_bad_certificate() {
     let url = untrusted_tls_server();
     let e = block(
         Dio::with_options(BaseOptions::new().connect_timeout(Duration::from_secs(5))).get(url),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
+}
+
+// --- Cookies -------------------------------------------------------------------------------
+
+#[test]
+fn a_cookie_is_stored_and_sent_back() {
+    let (base, log) = serve(|seen| {
+        if seen.target == "/login" {
+            Reply::new(200, "ok").header("Set-Cookie", "session=abc; Path=/")
+        } else {
+            Reply::new(200, "home")
+        }
+    });
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base));
+    dio.interceptors
+        .push(cookie_manager(Arc::new(DefaultCookieJar::new())));
+    block(dio.get("login")).unwrap();
+    block(dio.get("home")).unwrap();
+    let seen = log.lock().unwrap();
+    assert_eq!(
+        seen[0].header("cookie"),
+        None,
+        "the first request has no cookie"
+    );
+    assert_eq!(
+        seen[1].header("cookie"),
+        Some("session=abc"),
+        "the second carries the cookie the server set"
+    );
+}
+
+#[test]
+fn a_cookie_set_on_a_redirect_hop_is_captured() {
+    let (base, log) = serve(|seen| match seen.target.as_str() {
+        "/start" => Reply::new(302, "")
+            .header("Set-Cookie", "hop=1; Path=/")
+            .header("Location", "/end"),
+        _ => Reply::new(200, "end"),
+    });
+    let mut dio = Dio::with_options(BaseOptions::new().base_url(base.clone()));
+    let jar = Arc::new(DefaultCookieJar::new());
+    dio.interceptors.push(cookie_manager(jar.clone()));
+    // The engine follows the 302 itself; the hop's Set-Cookie must still reach the jar.
+    block(dio.get("start")).unwrap();
+    assert_eq!(
+        jar.load_for_request(&format!("{base}whatever")).len(),
+        1,
+        "the redirect's cookie was captured"
+    );
+    block(dio.get("end")).unwrap();
+    assert_eq!(
+        log.lock().unwrap().last().unwrap().header("cookie"),
+        Some("hop=1")
+    );
+}
+
+// --- Certificate pinning and the bad-certificate hook --------------------------------------
+
+/// A self-signed TLS server on a loopback port that answers one `200`, returning its URL and
+/// the certificate's DER bytes (to pin or to compare against).
+fn tls_server() -> (String, Vec<u8>) {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert: CertificateDer<'static> = certified.cert.der().clone();
+    let cert_der = cert.as_ref().to_vec();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let config = config.clone();
+            thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                // Read the request headers, then answer a tiny body.
+                let mut buf = [0u8; 2048];
+                let _ = tls.read(&mut buf);
+                let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                let _ = tls.flush();
+            });
+        }
+    });
+    (format!("https://localhost:{port}/"), cert_der)
+}
+
+#[test]
+fn a_pinned_request_succeeds_against_the_pinned_certificate() {
+    let (url, cert_der) = tls_server();
+    let dio = Dio::new().pin_certificates([cert_der]);
+    let response = block(
+        dio.get(url)
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
+    )
+    .expect("the pinned certificate is accepted");
+    assert_eq!(response.status_code, Some(200));
+}
+
+#[test]
+fn a_pinned_request_refuses_a_different_valid_certificate() {
+    let (url, _served_cert) = tls_server();
+    // Pin a different self-signed certificate; the server presents its own.
+    let other = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let other_der = other.cert.der().as_ref().to_vec();
+    let dio = Dio::new().pin_certificates([other_der]);
+    let e = block(
+        dio.get(url)
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
+}
+
+#[test]
+fn a_public_key_pin_accepts_the_matching_server() {
+    let (url, cert_der) = tls_server();
+    let spki = public_key_der(&cert_der).expect("the certificate's public key");
+    let dio = Dio::new().pin_public_keys([sha256(&spki)]);
+    let response = block(
+        dio.get(url)
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
+    )
+    .expect("the pinned public key is accepted");
+    assert_eq!(response.status_code, Some(200));
+    // A wrong public-key pin is refused.
+    let (url2, _) = tls_server();
+    let dio = Dio::new().pin_public_keys([[0u8; 32]]);
+    let e = block(
+        dio.get(url2)
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
+}
+
+#[test]
+fn the_bad_certificate_hook_decides() {
+    let (url, _) = tls_server();
+    // Accepting the self-signed certificate lets the request through.
+    let dio = Dio::new().on_bad_certificate(|cert: &[u8], _host: &str| !cert.is_empty());
+    let response = block(
+        dio.get(url.clone())
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
+    )
+    .expect("the hook accepted the certificate");
+    assert_eq!(response.status_code, Some(200));
+
+    // Refusing it fails the request as a bad certificate.
+    let (url2, _) = tls_server();
+    let dio = Dio::new().on_bad_certificate(|_cert: &[u8], _host: &str| false);
+    let e = block(
+        dio.get(url2)
+            .options(Options::new().connect_timeout(Duration::from_secs(5))),
     )
     .unwrap_err();
     assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");

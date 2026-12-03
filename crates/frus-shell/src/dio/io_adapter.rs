@@ -22,6 +22,7 @@ use super::params::{origin, resolve_location};
 use super::response::{
     reason_phrase, ByteStream, ChunkSource, NextChunk, RedirectRecord, ResponseBody,
 };
+use super::tls::CertificateVerification;
 
 /// The native engine (desktop, Android, iOS): a blocking HTTP/1.1 client with TLS, run on
 /// the blocking pool so that a request never holds one of the executor's workers.
@@ -121,30 +122,51 @@ fn system_trust_store_readable() -> bool {
 }
 
 impl IoHttpClientAdapter {
-    /// An engine with its own pool of connections.
+    /// An engine with its own pool of connections, the system trust store.
     pub fn new() -> Self {
-        let config = ureq::Agent::config_builder()
-            // The status is the client's to judge, and the redirects are followed below,
-            // one at a time, so that each can be recorded.
-            .http_status_as_error(false)
-            .max_redirects(0)
-            // `QUERY`, and whatever else a server understands.
-            .allow_non_standard_methods(true)
-            .tls_config(tls_config())
-            .build();
-        // The usual connections, each one known to the request using it, so that a
-        // cancellation can shut it down.
-        let agent = ureq::Agent::with_parts(
-            config,
+        Self::from_agent(ureq::Agent::with_parts(
+            engine_config(),
             TrackingConnector(DefaultConnector::new()),
             DefaultResolver::default(),
-        );
+        ))
+    }
+
+    /// An engine that checks certificates with `verification`: a pinned client only
+    /// succeeds against the certificates (or public keys) it pins, and a bad-certificate
+    /// hook may accept one the system store refused. With a default `verification` this is
+    /// [`new`](Self::new).
+    pub fn with_verification(verification: &CertificateVerification) -> Self {
+        if verification.is_default() {
+            return Self::new();
+        }
+        let (pins, bad_certificate) = verification.parts();
+        Self::from_agent(ureq::Agent::with_parts(
+            engine_config(),
+            TrackingConnector(super::tls::custom_agent(pins, bad_certificate)),
+            DefaultResolver::default(),
+        ))
+    }
+
+    fn from_agent(agent: ureq::Agent) -> Self {
         Self {
             agent: Mutex::new(Some(agent.clone())),
             pool: agent,
             forced: Arc::new(async_lock::OnceCell::new()),
         }
     }
+}
+
+/// The agent configuration shared by every native engine: the status is the client's to
+/// judge, redirects are followed in the engine so each is recorded, non-standard methods
+/// are allowed, and the default (system) trust store is used where a custom verifier is
+/// not wired in.
+fn engine_config() -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .allow_non_standard_methods(true)
+        .tls_config(tls_config())
+        .build()
 }
 
 impl HttpClientAdapter for IoHttpClientAdapter {
@@ -434,9 +456,9 @@ fn publish(conn: &Arc<Conn>) {
 /// is known: from its opening (before TLS, so the handshake can be broken off too), then
 /// at each read and write, and when the pool hands it to a request.
 #[derive(Debug)]
-struct TrackingConnector(DefaultConnector);
+struct TrackingConnector<C>(C);
 
-impl Connector<()> for TrackingConnector {
+impl<C: Connector<(), Out = Box<dyn Transport>>> Connector<()> for TrackingConnector<C> {
     type Out = Box<dyn Transport>;
 
     fn connect(
@@ -644,7 +666,16 @@ fn run(
                 headers.remove_all(Headers::CONTENT_LENGTH_HEADER);
             }
             strip_on_cross_origin(&mut headers, &url, &next);
-            redirects.push(RedirectRecord::new(status, method.clone(), next.clone()));
+            // Keep this hop's Set-Cookie headers so a cookie manager sees the cookies a
+            // redirect set, even though the engine follows the redirect itself.
+            let set_cookies = response_headers
+                .get("set-cookie")
+                .map(<[String]>::to_vec)
+                .unwrap_or_default();
+            redirects.push(
+                RedirectRecord::new(status, method.clone(), next.clone())
+                    .with_set_cookies(set_cookies),
+            );
             url = next;
             // The redirect's own body is read and dropped so the connection can be reused.
             let _ = std::io::copy(&mut response_body.into_reader(), &mut std::io::sink());
