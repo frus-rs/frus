@@ -181,7 +181,9 @@ the declaration changed, for every plugin whose sources are yours (the applicati
 its workspace, a `path` dependency), and say which files they wrote. During `frus run` with hot
 reload a declaration saved is followed at once: the stubs are written again within a second,
 and when the side the application runs on (Java on Android, Swift on a Mac) is among them,
-`R` starts the application with the new one, since a patch carries Rust only.
+`R` starts the application with the new one, since a patch carries Rust only. On the web the
+stub is a TypeScript declaration, which no page runs: the run says when the plugin's script does
+not mention a method or an event the declaration now has.
 
 A plugin downloaded from a registry or git cannot be written to: `frus build` and `frus run`
 warn when its stubs are not what its declaration gives, and also when a plugin's web script
@@ -472,7 +474,9 @@ Java, the Swift or a file changes, `frus run` says so, and `R` starts the applic
 with the new one; `R` also reads the plugins' tables in `Cargo.toml` again (a permission, a
 file, a plugin added). Compiled Android code a plugin ships (`jars`, `dex`) enters the
 hot-reload build too: a library is compiled against and packaged, a dex file packaged beside the
-application's code, through a small Gradle plugin `frus run` writes into that build.
+application's code, through a small Gradle plugin `frus run` writes into that build. On the
+web a plugin's script saved during the run is served at once in its new form, and the run says
+so: `R` reloads the page, which runs it.
 
 ## Versioning
 

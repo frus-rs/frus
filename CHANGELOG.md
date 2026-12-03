@@ -103,6 +103,12 @@ any release may break.
   within a second, and when the stub of the side the application runs on was written (Java on
   Android, Swift on a Mac), the line says that `R` takes it in. A plugin downloaded from a
   registry or git is only warned about, as before. The stubs' header says so.
+- **A hot-reload web run follows the plugins' declarations and scripts** (J886, #216). The
+  web run read the plugins once: a declaration saved had its stubs written only at the next
+  build, and a plugin's script saved was not served again, even after `R`. Now a declaration
+  saved has its stubs written within a second, and the run says which methods or events the
+  plugin's web script does not mention yet; a script saved is served in its new form at once,
+  and `R` reloads the page with it.
 - **DevTools' server closes its connections gracefully** (J871). It wrote its answer and
   closed the socket at once; on Windows a socket closed that way can be reset before the
   client has read the answer, so a page or an API answer could arrive empty (CI's Windows job

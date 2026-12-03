@@ -1974,7 +1974,25 @@ fn run_web_hot(
         ));
     }
     crate::setup::rust_target("wasm32-unknown-unknown")?;
-    let (plugin_head, plugin_mounts) = plugin_scripts(project)?;
+    // The plugins (milestone 886): read once, their scripts served from a copy kept current,
+    // their declarations followed while the run lasts.
+    let web_plugins =
+        crate::plugins::load(project, crate::plugins::Platform::Web.default_target())?;
+    let web_page = crate::plugins::web::page_of(&web_plugins)?;
+    let plugin_head = web_page.head.clone();
+    let scripts_root = project
+        .target_dir()?
+        .join("frus-web-plugins")
+        .join(&project.package);
+    let plugin_mounts = if web_page.files.is_empty() {
+        Vec::new()
+    } else {
+        let prefix = crate::plugins::web::PREFIX;
+        vec![(prefix.to_string(), scripts_root.join(prefix))]
+    };
+    let mut scripts = crate::plugins::hot::WebScripts::place(web_page, scripts_root)?;
+    let mut declarations = crate::plugins::hot::DeclarationWatch::new(&web_plugins);
+    let mut plugins_checked = Instant::now();
     let engine = crate::hot::engine()?;
     let shadow = crate::hot::shadow(project)?;
     let (mirror, saves) = mirror_sources(project, &shadow)?;
@@ -2125,6 +2143,27 @@ fn run_web_hot(
             }
         }
         say_located(&mut checks);
+        // The plugins' sides, once a second (milestone 886): a declaration saved has its stubs
+        // written again (the web's is a TypeScript declaration, which no page runs), and a
+        // script saved is copied where the page loads it from, for `R` to run.
+        if plugins_checked.elapsed() >= Duration::from_secs(1) {
+            plugins_checked = Instant::now();
+            for rewritten in declarations.check() {
+                report::say(&rewritten.message("none"));
+                if !rewritten.missing_in_script.is_empty() {
+                    report::warn(&format!(
+                        "the web script of {} does not mention {}, which the declaration `{}` \
+                         has",
+                        rewritten.plugin,
+                        rewritten.missing_in_script.join(", "),
+                        rewritten.declaration
+                    ));
+                }
+            }
+            for (script, plugin) in scripts.refresh() {
+                report::warn(&crate::plugins::hot::web_script_message(&script, &plugin));
+            }
+        }
         // The page is back once the application started in it again: then the restart is done,
         // said as on the other devices.
         if let Some((started, pages)) = restarting {
