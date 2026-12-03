@@ -449,12 +449,14 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Android target — compiles the shared library against the NDK preinstalled on
-  # the runner. Advisory while the NDK setup settles.
+  # the runner. Blocking: the NDK setup has settled (this job has run green on master
+  # for many runs), and it catches what `Size budget (Android)` cannot — it links the
+  # `.so` directly, while this packages a full APK with cargo-apk, so a broken
+  # `[package.metadata.android]`, manifest, or cargo-apk incompatibility fails here.
   # ---------------------------------------------------------------------------
   android:
-    name: Build Android (advisory)
+    name: Build Android
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
