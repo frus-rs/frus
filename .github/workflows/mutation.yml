@@ -1,0 +1,64 @@
+name: Mutation testing
+
+# Mutation testing (audit T-06). Weekly and on demand, never a pull-request gate: a run is
+# slow, and a surviving mutant is a prompt to add a test, not a reason to block a merge.
+#
+# Scope is deliberately narrow — the pure, fast-testing core crates — and each mutant is tested
+# against only its own crate's tests (`--test-workspace=false`); testing every mutant against
+# the whole suite (hours per run) would take days. Widen the package list as the budget allows.
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    name: cargo-mutants (core crates)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      # continue-on-error: a surviving mutant makes cargo-mutants exit non-zero, which is
+      # information here, not a failure. The run's verdict is read from the uploaded report.
+      - name: Run cargo-mutants on the core crates
+        continue-on-error: true
+        run: |
+          cargo mutants --test-workspace=false -j 2 --timeout 120 \
+            --package frus-core \
+            --package frus-layout \
+            --package frus-transforms
+
+      - name: Summarise
+        if: always()
+        run: |
+          if [ -f mutants.out/outcomes.json ]; then
+            echo "### Mutation results" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat mutants.out/caught.txt mutants.out/missed.txt mutants.out/timeout.txt 2>/dev/null \
+              | head -200 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: mutants.out/
+          if-no-files-found: ignore
