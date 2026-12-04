@@ -48,6 +48,18 @@ fn a_domain_the_host_may_not_set_is_rejected() {
 }
 
 #[test]
+fn a_two_label_public_suffix_may_not_be_claimed() {
+    // A page on shop.co.uk must not set a cookie for the whole `co.uk` registry (it would
+    // otherwise be sent to an unrelated bank.co.uk).
+    assert!(Cookie::from_set_cookie("a=1; Domain=co.uk", "https://shop.co.uk/").is_none());
+    assert!(Cookie::from_set_cookie("a=1; Domain=com.au", "https://shop.com.au/").is_none());
+    // But the registrable domain under it is fine.
+    assert!(Cookie::from_set_cookie("a=1; Domain=shop.co.uk", "https://x.shop.co.uk/").is_some());
+    // And a host that *is* a listed suffix may still set its own host cookie (no Domain).
+    assert!(Cookie::from_set_cookie("a=1", "https://co.uk/").is_some());
+}
+
+#[test]
 fn domain_match_covers_subdomains_only_when_not_host_only() {
     assert!(domain_match("api.example.com", "example.com", false));
     assert!(domain_match("example.com", "example.com", true));
@@ -225,6 +237,25 @@ fn the_persistent_jar_round_trips_through_a_file() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].name, "persist");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(web))]
+#[test]
+fn a_cookie_keeps_its_creation_time_across_the_file() {
+    // The creation time orders cookies of equal path length in the request a server is sent
+    // (RFC 6265 §5.4), so a reload that reset it to `now` would reorder them. Round-trip a
+    // cookie stored at a known past time and check the time survives, not just the cookie.
+    let created = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let cookie = parse("ordered=1; Max-Age=86400", "https://a.com/");
+    let store = Store {
+        cookies: vec![Stored { cookie, created }],
+    };
+    let back = decode_file(&encode_file(&store));
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        back[0].1, created,
+        "the creation time must survive the file, not reset to now"
+    );
 }
 
 #[cfg(not(web))]
