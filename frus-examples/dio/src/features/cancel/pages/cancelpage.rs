@@ -2,7 +2,7 @@
 
 use frus::dio::CancelToken;
 use frus::{
-    Align, AppBar, Button, Card, CircularProgressIndicator, Column, Icon, Icons, Row, Scaffold,
+    Align, AppBar, Button, CircularProgressIndicator, Column, Icon, Icons, Row, Scaffold,
     SingleChildScrollView, State, StateContext, StatefulWidget, Text, Variant, Widget,
 };
 
@@ -10,7 +10,6 @@ use crate::common::api;
 use crate::common::api::ApiError;
 use crate::common::shared::back_button;
 use crate::features::cancel::states::cancelstate::{CancelState, CancelStatus};
-use crate::models::echo::EchoResponse;
 
 /// The cancel page.
 pub struct CancelPage;
@@ -75,14 +74,19 @@ impl State for CancelState {
             .child(action);
 
         content = match &self.status {
-            CancelStatus::Done(echo) => content.child(done_card(cx, echo)),
-            CancelStatus::Failed(ApiError::Cancelled) => content.child(result_card(
+            CancelStatus::Done(echo) => content.child(result_block(
+                cx,
+                "Finished before you cancelled.",
+                &echo.url,
+                theme.primary,
+            )),
+            CancelStatus::Failed(ApiError::Cancelled) => content.child(result_block(
                 cx,
                 "Request cancelled.",
                 "No answer was waited for.",
                 theme.primary,
             )),
-            CancelStatus::Failed(error) => content.child(result_card(
+            CancelStatus::Failed(error) => content.child(result_block(
                 cx,
                 error.title(),
                 "The request didn't complete.",
@@ -107,35 +111,22 @@ impl State for CancelState {
     }
 }
 
-/// Shown when the request beat the Cancel button.
-fn done_card(cx: &StateContext<CancelState>, echo: &EchoResponse) -> Card {
-    let theme = cx.theme();
-    result_card(
-        cx,
-        "Finished before you cancelled.",
-        &echo.url,
-        theme.primary,
-    )
-}
-
-/// A titled result card. A card (rather than a bare text) so the outcome stands out, and
-/// because it lays out reliably as the last child of the scrolling column.
-fn result_card(
+/// A titled result: an accent title over a muted detail line. Bare text — the detail wraps
+/// to the scrolling column's width as any paragraph does.
+fn result_block(
     cx: &StateContext<CancelState>,
     title: &str,
     detail: &str,
     accent: frus::Color,
-) -> Card {
+) -> Column {
     let theme = cx.theme();
-    Card::new().child(
-        Column::new()
-            .cross_axis_alignment(Align::Start)
-            .spacing(6.0)
-            .child(
-                Text::new(title.to_string())
-                    .weight(frus::FontWeight::SemiBold)
-                    .color(accent),
-            )
-            .child(Text::new(detail.to_string()).color(theme.muted)),
-    )
+    Column::new()
+        .cross_axis_alignment(Align::Start)
+        .spacing(6.0)
+        .child(
+            Text::new(title.to_string())
+                .weight(frus::FontWeight::SemiBold)
+                .color(accent),
+        )
+        .child(Text::new(detail.to_string()).color(theme.muted))
 }
