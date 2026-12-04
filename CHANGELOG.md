@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **`PresenceList::separated`** (J892). The animated keyed list (`PresenceList`, which already does
+  animated insert and remove — a removed item folds away where it was, the survivors close the gap,
+  new items arrive) gains a separator between each pair of items that animates with them: removing an
+  item folds the separator that followed it away too, and there is no separator after the last. The
+  animated counterpart of `ListView::separated`.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
