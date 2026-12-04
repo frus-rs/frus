@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **Dio cookies: a persisted cookie keeps its creation time, and two-label public suffixes are
+  guarded** (J889). A `PersistCookieJar` reloaded from its file now keeps each cookie's creation
+  time instead of stamping it with the load time. The creation time orders cookies of equal path
+  length in the request a server is sent (RFC 6265 §5.4), so a reload no longer silently reorders
+  them. A `Domain` attribute may also no longer be set to a common two-label public suffix such as
+  `co.uk` or `com.au`: a page on `shop.co.uk` could otherwise set a cookie for the whole `co.uk`
+  registry and have it sent to an unrelated `bank.co.uk`. The guarded set is a curated subset of
+  the Public Suffix List (bundling the whole list, which is large and changes, would weigh on every
+  app); a suffix outside it keeps the previous bare-label guard.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

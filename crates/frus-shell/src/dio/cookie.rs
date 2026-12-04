@@ -200,6 +200,23 @@ impl Store {
         }
     }
 
+    /// Puts back a cookie read from the jar file, **keeping its stored creation time** rather
+    /// than stamping it with now: the creation time orders cookies of equal path length when a
+    /// request is built (RFC 6265 §5.4), so a reload that reset it would reorder the cookies a
+    /// server is sent. Same name/domain/path replaces, as [`insert`](Self::insert).
+    #[cfg(not(web))]
+    fn restore(&mut self, cookie: Cookie, created: SystemTime, now: SystemTime) {
+        let same = |s: &Stored| {
+            s.cookie.name == cookie.name
+                && s.cookie.domain.eq_ignore_ascii_case(&cookie.domain)
+                && s.cookie.path == cookie.path
+        };
+        self.cookies.retain(|s| !same(s));
+        if !cookie.is_expired(now) {
+            self.cookies.push(Stored { cookie, created });
+        }
+    }
+
     fn purge_expired(&mut self, now: SystemTime) {
         self.cookies.retain(|s| !s.cookie.is_expired(now));
     }
@@ -341,8 +358,8 @@ impl PersistCookieJar {
         #[cfg(not(web))]
         if let Ok(text) = std::fs::read_to_string(&path) {
             let now = SystemTime::now();
-            for cookie in decode_file(&text) {
-                store.insert(cookie, now);
+            for (cookie, created) in decode_file(&text) {
+                store.restore(cookie, created, now);
             }
             store.purge_expired(now);
         }
@@ -594,15 +611,43 @@ fn path_match(path: &str, cookie_path: &str) -> bool {
     cookie_path.ends_with('/') || path.as_bytes().get(cookie_path.len()) == Some(&b'/')
 }
 
-/// Whether a `Domain` attribute may be set by a request to `host`: the host must be
-/// covered by it, and it must not be a bare public suffix (a label with no dot, which a
-/// browser refuses so a page cannot set a cookie for a whole TLD), unless it is the host.
+/// A curated set of two-label public suffixes a `Domain` attribute may not be set to, so a
+/// page on `shop.co.uk` cannot set a cookie for the whole `co.uk` registry and have it sent to
+/// an unrelated `bank.co.uk`. The single-label TLDs (`com`, `uk`) are caught by the dot check;
+/// these are the common registry second levels a dot check misses.
+///
+/// This is **not** the full Public Suffix List (that list is large and changes; bundling it
+/// would weigh on every app). It covers the suffixes an ordinary app meets; a suffix outside
+/// it is allowed with only the single-label guard, as a cookie scoped one label too broadly —
+/// the pre-PSL browser behaviour. Widen it, or wire a real PSL, if an app needs more.
+#[rustfmt::skip]
+const TWO_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk", "ac.uk", "gov.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au",
+    "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp", "co.nz", "org.nz", "net.nz", "govt.nz",
+    "co.in", "net.in", "org.in", "gen.in", "firm.in", "co.za", "org.za", "net.za",
+    "com.br", "net.br", "org.br", "gov.br", "com.cn", "net.cn", "org.cn", "gov.cn",
+    "com.mx", "com.ar", "com.sg", "com.hk", "com.tr", "com.tw", "com.my", "com.ua",
+    "co.kr", "or.kr", "co.id", "co.il", "co.th", "or.th", "com.ng", "com.gh", "com.ke",
+];
+
+/// Whether a `Domain` attribute may be set by a request to `host`: the host must be covered by
+/// it, and it must not be a public suffix a page is not allowed to claim a whole registry of —
+/// a bare label (`com`), or one of [`TWO_LABEL_PUBLIC_SUFFIXES`] (`co.uk`) — unless it **is** the
+/// host (a cookie for a host that happens to be a registry name is its own business).
 fn domain_allowed(host: &str, domain: &str) -> bool {
     if domain == host {
         return true;
     }
     if !domain.contains('.') {
         // A single label (`com`, `localhost`): refused unless it is the host itself.
+        return false;
+    }
+    if TWO_LABEL_PUBLIC_SUFFIXES
+        .iter()
+        .any(|s| domain.eq_ignore_ascii_case(s))
+    {
+        // `co.uk` and its kin: a page may not set a cookie for the whole registry.
         return false;
     }
     domain_match(host, domain, false)
@@ -813,9 +858,11 @@ fn encode_file(store: &Store) -> String {
     out
 }
 
-/// Reads back what [`encode_file`] wrote.
+/// Reads back what [`encode_file`] wrote, each cookie with the creation time it was stored
+/// with (field 5): a reload that dropped it and re-stamped `now` would reorder equal-path
+/// cookies in the request a server is sent (RFC 6265 §5.4).
 #[cfg(not(web))]
-fn decode_file(text: &str) -> Vec<Cookie> {
+fn decode_file(text: &str) -> Vec<(Cookie, SystemTime)> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.starts_with('#') || line.is_empty() {
@@ -826,13 +873,14 @@ fn decode_file(text: &str) -> Vec<Cookie> {
             continue;
         }
         let expiry: u64 = f[4].parse().unwrap_or(0);
+        let created: u64 = f[5].parse().unwrap_or(0);
         let mut cookie = Cookie::new(unesc(f[0]), unesc(f[1]));
         cookie.domain = unesc(f[2]);
         cookie.path = unesc(f[3]);
         cookie.expires = Some(UNIX_EPOCH + Duration::from_secs(expiry));
         cookie.secure = f[6] == "1";
         cookie.host_only = f[7] == "1";
-        out.push(cookie);
+        out.push((cookie, UNIX_EPOCH + Duration::from_secs(created)));
     }
     out
 }
