@@ -3366,12 +3366,24 @@ fn build_layout_node<'a, Msg>(
                 let content = nested.measure(
                     |inner| build_layout(content, cid, runtime, &owned, inner),
                     |inner, node| {
+                        // The content is laid out exactly as the **draw** lays it out (the
+                        // `scroll_content` walk): free on every axis that scrolls, and held to
+                        // the offered number on an axis that does not. A hugging cross axis is
+                        // offered `None` (max-content) and so stays free — its natural size.
+                        // A cross axis the parent has **stretched** arrives as a real number,
+                        // and the content must be held to it: text that wraps measures its
+                        // wrapped height there, not the one-line height it has when free. Held
+                        // to a width it does not need, content that does not reflow (a row of
+                        // fixed-height chips) still hugs — a bound caps, it does not stretch —
+                        // so the hug axis keeps its content size (issue #65) while a wrapping
+                        // paragraph no longer reports a height a line short of what is drawn
+                        // and spills out of the viewport that height sized (T-01/T-02).
                         inner.compute_scroll(
                             node,
                             w.unwrap_or(0.0),
                             h.unwrap_or(0.0),
-                            hug_x || axis.free_x() || w.is_none(),
-                            hug_y || axis.free_y() || h.is_none(),
+                            axis.free_x() || w.is_none(),
+                            axis.free_y() || h.is_none(),
                         )
                     },
                 );

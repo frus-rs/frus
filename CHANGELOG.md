@@ -13,6 +13,17 @@ any release may break.
 
 ## [Unreleased]
 
+- **Fix: a shrink-wrapped scroll view clipped its wrapping content** (J888). A
+  `SingleChildScrollView` that sizes its scroll axis to its content — one whose content is
+  shorter than the room it is given, such as a `Scaffold` body — measured that content with its
+  cross axis left free, so a paragraph that wraps was measured at its unwrapped, one-line height.
+  The viewport was then sized a line or more too short, and the paragraph's lower lines, and any
+  child the layout placed after it, fell outside the content clip and were never drawn — with no
+  way to scroll to them, because the view believed its content ended higher up. The measure now
+  holds the content to the width it is drawn at, exactly as the paint does, so a wrapping `Text`
+  reports its true height and the viewport grows to hold all of it. Found on an Android device (a
+  cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
+  off); the underlying layout was wrong on every platform, and a desktop test now guards it.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
