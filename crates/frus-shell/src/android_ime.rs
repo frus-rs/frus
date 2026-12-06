@@ -137,6 +137,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     #[cfg(feature = "notifications")]
     crate::android_notification::install(&mut env, &loader, &activity);
     crate::android_permission::install(&mut env, &loader, &activity);
+    // Where the device is (milestone 896).
+    crate::android_location::install(&mut env, &loader, &activity);
     // Opening addresses and sharing (milestone 775).
     crate::android_share::install(&mut env, &loader, &activity);
     // And haptics with the connectivity (milestone 777).

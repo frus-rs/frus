@@ -51,6 +51,8 @@ mod android_lifecycle;
 #[cfg(android)]
 mod android_link;
 #[cfg(android)]
+mod android_location;
+#[cfg(android)]
 mod android_nfc;
 #[cfg(all(android, feature = "notifications"))]
 mod android_notification;
@@ -119,6 +121,9 @@ pub mod gamepad;
 mod gamepad_linux;
 #[cfg(web)]
 mod gamepad_web;
+/// Where the device is (milestone 896): [`geolocation::current_position`] and
+/// [`geolocation::watch_position`].
+pub mod geolocation;
 mod gesture;
 mod gpu_pass;
 mod headless;

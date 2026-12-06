@@ -357,6 +357,9 @@ pub use frus_shell::contacts;
 /// }
 /// ```
 pub use frus_shell::gamepad;
+/// **Where the device is** (milestone 896): `frus::geolocation::current_position()` once, or
+/// `watch_position()` as it changes. Ask for [`Permission::Location`] first.
+pub use frus_shell::geolocation;
 /// **Haptic feedback** (milestone 777): `frus::haptics::light()`, `medium()`, `heavy()`,
 /// `selection()`, `success()`, `warning()`, `error()` and `vibrate(duration)`.
 ///

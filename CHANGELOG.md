@@ -299,6 +299,17 @@ any release may break.
   On Android it becomes `Activity.setRequestedOrientation`, using the same mapping as the
   reference. Until a preference is declared nothing is sent, so a manifest orientation is left
   alone. Desktop and web have no orientation to hold. Verified on a device.
+- **Geolocation** (J896). `frus::geolocation::current_position()` reads where the device is,
+  and `watch_position()` gives each new position as it changes until the watch is dropped:
+  latitude, longitude, accuracy, and the altitude, speed and heading when the platform knows
+  them. Reading does not ask for the permission: ask with `Permission::Location.request()`
+  first, or the read answers `LocationError::PermissionDenied`. A location the person turned
+  off answers `ServiceDisabled`. On Android the satellite and the network providers are
+  listened to together, and a read that hears nothing fresh within 15 seconds settles for the
+  newest fix a provider still holds. The web uses the browser's `navigator.geolocation`. The
+  desktops and iOS answer `Unsupported` for now. Checked on an Android phone: a network fix and
+  then a satellite fix, location turned off, permission refused, and the providers let go of
+  once the watch is dropped. Closes T-30 of the audit.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
