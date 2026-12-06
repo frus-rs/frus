@@ -245,6 +245,8 @@ mod web_permission;
 mod shortcuts;
 mod startup;
 mod storage;
+// Showing and hiding the system bars (milestone 898).
+pub mod system_chrome;
 // The taskbar's badge and progress (milestone 708).
 mod taskbar;
 // A platform surface feeding an external texture (milestone 793).

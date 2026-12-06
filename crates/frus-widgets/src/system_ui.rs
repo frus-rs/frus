@@ -4,10 +4,16 @@
 //! **The platform's own bars** — the status bar across the top of a phone, the navigation
 //! bar along its bottom — and what colour they are and how their icons are drawn.
 //!
-//! They are not this framework's to paint: the platform draws them, beside or over the
-//! window. What it has to be told is their colour and whether their icons are dark or
-//! light, and the cost of never telling it is the bug #46 opened on — a light screen under
-//! the platform's light icons, and the clock, the battery and the signal simply gone.
+//! Their icons are not this framework's to paint: the platform draws them, over the window.
+//! What it has to be told is whether they are dark or light, and the cost of never telling
+//! it is the bug #46 opened on — a light screen under the platform's light icons, and the
+//! clock, the battery and the signal simply gone.
+//!
+//! What lies **under** the icons is the application's frame, drawn edge to edge. A colour a
+//! region states for a bar, the line above the navigation bar and the scrim that keeps a
+//! transparent bar's icons readable are painted over the frame in the bar's strip, as the
+//! platform would lay them over a window it drew itself (milestone 898). With nothing
+//! stated, the frame shows there as it is.
 //!
 //! ## Who decides
 //!
@@ -16,8 +22,10 @@
 //! to it wants dark ones. So a subtree says what it wants with an [`AnnotatedRegion`], and
 //! each frame asks which regions lie under each bar — the one drawn last first, **field by
 //! field**, so a region that only states its icons still takes its colour from the one
-//! beneath it. What no region states comes from the theme: bars in its background colour,
-//! with icons that can be read on it.
+//! beneath it. What no region states comes from the theme: icons that can be read on its
+//! background colour.
+//!
+//! Whether the bars show at all is the shell's `system_chrome` module.
 //!
 //! On the web, the browser's toolbar takes the status bar's colour (`theme-color`) and the
 //! page under the canvas the navigation bar's. On Windows, a window's title bar is its
@@ -51,6 +59,16 @@ pub struct SystemUiOverlayStyle {
     pub navigation_bar_color: Option<Color>,
     /// The navigation bar's icons, or its gesture handle.
     pub navigation_bar_icons: Option<Brightness>,
+    /// The thin line between the navigation bar and the content above it (Android 9 and
+    /// up). Left unstated, the platform keeps its own: none, in most themes.
+    pub navigation_bar_divider_color: Option<Color>,
+    /// Whether the platform may lay a scrim of its own behind the navigation bar's buttons
+    /// when it judges the bar's colour too faint to read them on (Android 10 and up). The
+    /// platform does so by default with a translucent bar; `false` lets a design that keeps
+    /// the buttons readable some other way draw right up to the edge.
+    pub navigation_bar_contrast_enforced: Option<bool>,
+    /// The same question for the status bar. The platform's default is not to.
+    pub status_bar_contrast_enforced: Option<bool>,
 }
 
 impl SystemUiOverlayStyle {
@@ -60,6 +78,9 @@ impl SystemUiOverlayStyle {
         status_bar_icons: None,
         navigation_bar_color: None,
         navigation_bar_icons: None,
+        navigation_bar_divider_color: None,
+        navigation_bar_contrast_enforced: None,
+        status_bar_contrast_enforced: None,
     };
 
     /// Both bars in `color`, with icons that can be read on it.
@@ -70,6 +91,7 @@ impl SystemUiOverlayStyle {
             status_bar_icons: Some(icons),
             navigation_bar_color: Some(color),
             navigation_bar_icons: Some(icons),
+            ..Self::NONE
         }
     }
 
@@ -98,6 +120,24 @@ impl SystemUiOverlayStyle {
         self
     }
 
+    /// The line between the navigation bar and the content.
+    pub fn navigation_bar_divider_color(mut self, color: Color) -> Self {
+        self.navigation_bar_divider_color = Some(color);
+        self
+    }
+
+    /// Whether the platform may lay its own scrim behind the navigation bar's buttons.
+    pub fn navigation_bar_contrast_enforced(mut self, enforced: bool) -> Self {
+        self.navigation_bar_contrast_enforced = Some(enforced);
+        self
+    }
+
+    /// Whether the platform may lay its own scrim behind the status bar's icons.
+    pub fn status_bar_contrast_enforced(mut self, enforced: bool) -> Self {
+        self.status_bar_contrast_enforced = Some(enforced);
+        self
+    }
+
     /// This, with whatever it does not state filled in from `under`.
     pub fn over(self, under: Self) -> Self {
         Self {
@@ -105,6 +145,15 @@ impl SystemUiOverlayStyle {
             status_bar_icons: self.status_bar_icons.or(under.status_bar_icons),
             navigation_bar_color: self.navigation_bar_color.or(under.navigation_bar_color),
             navigation_bar_icons: self.navigation_bar_icons.or(under.navigation_bar_icons),
+            navigation_bar_divider_color: self
+                .navigation_bar_divider_color
+                .or(under.navigation_bar_divider_color),
+            navigation_bar_contrast_enforced: self
+                .navigation_bar_contrast_enforced
+                .or(under.navigation_bar_contrast_enforced),
+            status_bar_contrast_enforced: self
+                .status_bar_contrast_enforced
+                .or(under.status_bar_contrast_enforced),
         }
     }
 
@@ -124,11 +173,18 @@ impl SystemUiOverlayStyle {
             navigation_bar_icons: self
                 .navigation_bar_icons
                 .unwrap_or_else(|| icons_on(navigation_bar_color)),
+            navigation_bar_divider_color: self.navigation_bar_divider_color,
+            navigation_bar_contrast_enforced: self.navigation_bar_contrast_enforced,
+            status_bar_contrast_enforced: self.status_bar_contrast_enforced,
         }
     }
 }
 
 /// Both system bars with every question answered — what the shell hands the platform.
+///
+/// The colours and icons always have an answer. The divider and the two contrast switches
+/// do not: `None` there means **leave the platform's own setting alone**, which is what an
+/// application that never names them expects to see.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemBars {
     /// The status bar's background.
@@ -139,6 +195,12 @@ pub struct SystemBars {
     pub navigation_bar_color: Color,
     /// The navigation bar's icons: `Brightness::Dark` for dark icons.
     pub navigation_bar_icons: Brightness,
+    /// The line above the navigation bar, or the platform's own.
+    pub navigation_bar_divider_color: Option<Color>,
+    /// The platform's scrim behind the navigation bar's buttons, or its own default.
+    pub navigation_bar_contrast_enforced: Option<bool>,
+    /// The platform's scrim behind the status bar's icons, or its own default.
+    pub status_bar_contrast_enforced: Option<bool>,
 }
 
 /// Icons that can be read on `color`: dark on a light colour, light on a dark one.
@@ -401,8 +463,11 @@ pub(crate) fn style_under(
     SystemUiOverlayStyle {
         status_bar_color: top.status_bar_color,
         status_bar_icons: top.status_bar_icons,
+        status_bar_contrast_enforced: top.status_bar_contrast_enforced,
         navigation_bar_color: bottom.navigation_bar_color,
         navigation_bar_icons: bottom.navigation_bar_icons,
+        navigation_bar_divider_color: bottom.navigation_bar_divider_color,
+        navigation_bar_contrast_enforced: bottom.navigation_bar_contrast_enforced,
     }
 }
 
@@ -571,6 +636,61 @@ mod tests {
             second.system_ui_style(top(), bottom()).status_bar_color,
             Some(photo()),
             "and the region came back with it"
+        );
+    }
+
+    /// **The divider and the contrast switches are left to the platform unless stated.**
+    /// An application that never names them must not find the platform's own divider
+    /// removed, or its scrim switched off, because a default was sent on its behalf.
+    #[test]
+    fn the_divider_and_contrast_are_the_platforms_unless_stated() {
+        let bars = SystemUiOverlayStyle::for_background(photo()).resolve(&Theme::light());
+        assert_eq!(bars.navigation_bar_divider_color, None);
+        assert_eq!(bars.navigation_bar_contrast_enforced, None);
+        assert_eq!(bars.status_bar_contrast_enforced, None);
+
+        let stated = SystemUiOverlayStyle::NONE
+            .navigation_bar_divider_color(Color::WHITE)
+            .navigation_bar_contrast_enforced(false)
+            .status_bar_contrast_enforced(true)
+            .resolve(&Theme::light());
+        assert_eq!(stated.navigation_bar_divider_color, Some(Color::WHITE));
+        assert_eq!(stated.navigation_bar_contrast_enforced, Some(false));
+        assert_eq!(stated.status_bar_contrast_enforced, Some(true));
+    }
+
+    /// **Each switch answers for its own bar.** The navigation bar's divider and scrim come
+    /// from the region along the bottom, the status bar's scrim from the one along the top:
+    /// a header that turns its scrim off says nothing about the bottom.
+    #[test]
+    fn each_bar_takes_its_switches_from_the_region_against_it() {
+        let screen = Flex::<()>::column()
+            .child(AnnotatedRegion::new(
+                SystemUiOverlayStyle::NONE
+                    .status_bar_contrast_enforced(false)
+                    .navigation_bar_contrast_enforced(false),
+                header(),
+            ))
+            .child(AnnotatedRegion::new(
+                SystemUiOverlayStyle::NONE
+                    .navigation_bar_divider_color(photo())
+                    .status_bar_contrast_enforced(true),
+                body(),
+            ));
+        let style = style_of(&screen);
+        assert_eq!(
+            style.status_bar_contrast_enforced,
+            Some(false),
+            "the header"
+        );
+        assert_eq!(
+            style.navigation_bar_contrast_enforced, None,
+            "the header is not against the navigation bar"
+        );
+        assert_eq!(
+            style.navigation_bar_divider_color,
+            Some(photo()),
+            "the body"
         );
     }
 

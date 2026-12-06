@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! The **system bars** on Android (#46): their colour and the brightness of their icons.
+//! The **system bars** on Android (#46): their colour and the brightness of their icons,
+//! the line above the navigation bar and the platform's contrast scrims, and whether the
+//! bars show at all (milestone 898, `crate::system_chrome`).
 //!
 //! What to ask for is decided on the Rust side — the regions under each bar, then the
 //! theme (`frus_widgets::SystemUiOverlayStyle`). This only carries the answer across, to
@@ -16,6 +18,19 @@
 //! from API 26). From API 35 an application targeting it is drawn edge to edge and the
 //! colour setters do nothing; this one targets 34, and the icon half is the part that
 //! survives that change.
+//!
+//! **The colours do not show, even before API 35** (found in milestone 898). The window
+//! paints a bar's colour, its divider and its contrast scrim with views of its own, and a
+//! `NativeActivity` takes the window's surface, so those views are never drawn: the window
+//! reports the colour asked for (`dumpsys window`), and the screen shows the frame frus drew
+//! under the bar. The shell therefore paints them itself, over its frame
+//! (`app::paint_system_bars`). They are still sent here: the window keeps them for anything
+//! that reads them, and they cost one call per change.
+//!
+//! **Showing and hiding** (`set_mode`) is `WindowInsetsController.hide`/`show` from API 30,
+//! and the decor view's visibility flags before it. Once a mode is set, a layout listener on
+//! the window calls `nativeBarsMoved` back: nothing else tells the shell that the content
+//! rect moved, and the insets would stay stale until the next frame something else asked for.
 //!
 //! **Best-effort, like the other bridges.** A call that fails leaves the bars as they were,
 //! with a log line, and clears the Java exception it left — an exception left pending takes
@@ -70,11 +85,32 @@ fn try_install(
             &[JValue::Object(&name)],
         )?
         .l()?;
+    // The layout listener's native (milestone 898). Without it the bars still work; the
+    // insets then follow a mode change at the next frame anything else asks for.
+    let as_class: &JClass = (&class).into();
+    if let Err(err) = env.register_native_methods(
+        as_class,
+        &[jni::NativeMethod {
+            name: "nativeBarsMoved".into(),
+            sig: "()V".into(),
+            fn_ptr: native_bars_moved as *mut _,
+        }],
+    ) {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        log::warn!("system bars: the layout listener is not wired ({err})");
+    }
     Ok(Handle {
         vm: env.get_java_vm()?,
         class: env.new_global_ref(&class)?,
         activity: env.new_global_ref(activity)?,
     })
+}
+
+/// `FrusSystemBars.nativeBarsMoved`, on the Java UI thread: the window was laid out again.
+extern "system" fn native_bars_moved(_env: JNIEnv, _class: JClass) {
+    crate::system_chrome::bars_moved();
 }
 
 /// A colour the way Android spells one: `0xAARRGGBB`, in sRGB, which is what `Color` holds.
@@ -96,22 +132,69 @@ pub(crate) fn apply(bars: SystemBars) -> bool {
     let called = env.call_static_method(
         class,
         "apply",
-        "(Landroid/app/Activity;IIZZ)V",
+        "(Landroid/app/Activity;IIZZZIII)V",
         &[
             JValue::Object(handle.activity.as_obj()),
             JValue::Int(argb(bars.status_bar_color)),
             JValue::Int(argb(bars.navigation_bar_color)),
             JValue::Bool((bars.status_bar_icons == Brightness::Dark) as u8),
             JValue::Bool((bars.navigation_bar_icons == Brightness::Dark) as u8),
+            JValue::Bool(bars.navigation_bar_divider_color.is_some() as u8),
+            JValue::Int(bars.navigation_bar_divider_color.map_or(0, argb)),
+            JValue::Int(tri_state(bars.status_bar_contrast_enforced)),
+            JValue::Int(tri_state(bars.navigation_bar_contrast_enforced)),
         ],
     );
+    finish(&mut env, called, "apply")
+}
+
+/// A switch the platform may be left to decide, the way `FrusSystemBars` reads one:
+/// `1` on, `0` off, `-1` untouched.
+fn tri_state(value: Option<bool>) -> i32 {
+    match value {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// Shows or hides the bars: `mode` is one of `FrusSystemBars.MODE_*`, and the two flags say
+/// which bar stays in its manual mode. Returns whether the request reached the Java side.
+pub(crate) fn set_mode(mode: i32, show_status: bool, show_navigation: bool) -> bool {
+    let Some(handle) = HANDLE.get() else {
+        return false;
+    };
+    let Ok(mut env) = handle.vm.attach_current_thread_permanently() else {
+        return false;
+    };
+    let class: &JClass = handle.class.as_obj().into();
+    let called = env.call_static_method(
+        class,
+        "setMode",
+        "(Landroid/app/Activity;IZZ)V",
+        &[
+            JValue::Object(handle.activity.as_obj()),
+            JValue::Int(mode),
+            JValue::Bool(show_status as u8),
+            JValue::Bool(show_navigation as u8),
+        ],
+    );
+    finish(&mut env, called, "setMode")
+}
+
+/// Whether a call went through, clearing the exception a failed one leaves behind.
+fn finish(
+    env: &mut JNIEnv,
+    called: Result<jni::objects::JValueOwned<'_>, jni::errors::Error>,
+    what: &str,
+) -> bool {
     match called {
         Ok(_) => true,
         Err(err) => {
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
-            log::warn!("system bars: apply failed ({err})");
+            log::warn!("system bars: {what} failed ({err})");
             false
         }
     }

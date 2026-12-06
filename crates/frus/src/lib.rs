@@ -417,6 +417,10 @@ pub use frus_shell::printing;
 /// # }
 /// ```
 pub use frus_shell::sensors;
+/// **Showing and hiding the system bars** (milestone 898):
+/// `frus::system_chrome::set_enabled_system_ui_mode(SystemUiMode::ImmersiveSticky)` for a game
+/// or a video played full screen, `SystemUiMode::EdgeToEdge` to bring the bars back.
+pub use frus_shell::system_chrome;
 pub use frus_shell::HapticsError;
 #[cfg(feature = "secure-store")]
 pub use frus_shell::{secure_store, SecureStore, SecureStoreError};

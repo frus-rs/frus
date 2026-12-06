@@ -335,6 +335,18 @@ any release may break.
   either. Found on an Android device (a
   cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
   off); the underlying layout was wrong on every platform, and a desktop test now guards it.
+- **System bars: hidden, divided, scrimmed, and painted for real** (J898).
+  `frus::system_chrome::set_enabled_system_ui_mode(SystemUiMode)` hides and shows the system bars:
+  `EdgeToEdge` (the default), `Immersive`, `ImmersiveSticky`, `LeanBack`, or
+  `Manual { status_bar, navigation_bar }`. The mode is set again whenever the window gets the
+  focus back. A hidden bar gives its room back: the insets drop to zero on that side at once, and
+  a bar that comes back is not mistaken for a keyboard. `SystemUiOverlayStyle` gains
+  `navigation_bar_divider_color`, `navigation_bar_contrast_enforced` and
+  `status_bar_contrast_enforced`, all left to the platform unless stated. **Fixed: no bar colour
+  had ever shown on Android.** The window's own views paint bar colours, and a `NativeActivity`
+  never draws them, so the shell now paints a stated colour, the divider and the contrast scrim
+  over its frame in each bar's strip. With nothing stated, nothing changes. Android only; the
+  other platforms accept the calls and do nothing. `SystemBars` has three new fields.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

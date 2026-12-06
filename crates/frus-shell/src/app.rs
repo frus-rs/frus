@@ -4084,6 +4084,13 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     self.refresh_platform_settings();
                     self.request_redraw();
                 }
+                // The platform shows a hidden system bar again on its own — the
+                // notifications pulled down, a system dialog — and takes the focus as it
+                // does: the mode the application asked for is set again (milestone 898).
+                #[cfg(android)]
+                if focused {
+                    crate::system_chrome::reapply();
+                }
             }
 
             WindowEvent::Resized(size) => {
@@ -4399,6 +4406,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // the bars hidden, and so on.
                 let raw = self.compute_insets(size.width, size.height, scale);
                 let phys = (size.width, size.height);
+                // A system bar shown or hidden moved the insets, not a keyboard: a bar that
+                // came back is not one, so the baseline is taken again (milestone 898).
+                #[cfg(android)]
+                if crate::system_chrome::take_rebaseline() && !self.soft_input_shown {
+                    self.win.inset_baseline = None;
+                }
                 let mut baseline = match self.win.inset_baseline {
                     Some((b, s)) if s == phys => b,
                     _ => {
@@ -4417,6 +4430,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 };
                 // A keyboard on its way in or out: the next frame reads the insets again,
                 // nothing else telling the shell when they have moved (milestone 750).
+                // The bars on their way in or out: the content rect follows a few frames
+                // late, and the frames are asked for until it has (milestone 898).
+                #[cfg(android)]
+                if crate::system_chrome::settling() {
+                    self.request_redraw();
+                }
                 if let Some(until) = self.win.keyboard_settle {
                     if Instant::now() < until {
                         self.request_redraw();
@@ -5034,6 +5053,28 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     )
                 } else {
                     (scene, clean)
+                };
+                // The system bars' colours, divider and scrims: drawn by the window's own
+                // views on Android, which an application drawing its whole window never has
+                // drawn, so painted here over the frame (milestone 898).
+                #[cfg(android)]
+                let scene = {
+                    let mut scene = scene;
+                    let edges = self.win.last_insets.padding;
+                    let stated = ui.system_ui_style(
+                        Point::new(width / 2.0, edges.top + 0.5),
+                        Point::new(width / 2.0, height - edges.bottom - 0.5),
+                    );
+                    let bars = stated.resolve(&theme);
+                    paint_system_bars(
+                        &mut scene,
+                        &stated,
+                        &bars,
+                        (width * scale, height * scale),
+                        edges,
+                        scale,
+                    );
+                    scene
                 };
                 // What the keys of `frus run` asked of this frame (milestone 668).
                 if std::mem::take(&mut self.debug.semantics_dump) {
@@ -14981,6 +15022,223 @@ impl From<&winit::event::KeyEvent> for KeyDown {
 /// transparent (milestone 643): everywhere but the `line` pixels at the top the system paints,
 /// which are left clear for its title bar to show through. In physical pixels, as the scene
 /// is; the scene's own primitives follow, in their order.
+/// The scrim the platform lays behind a transparent bar's icons to keep them readable, when
+/// its contrast is enforced: nine tenths white behind dark icons, two fifths black behind
+/// light ones, the platform's own two values.
+#[cfg_attr(not(android), allow(dead_code))]
+fn contrast_scrim(icons: frus_widgets::Brightness) -> frus_widgets::Color {
+    match icons {
+        frus_widgets::Brightness::Dark => frus_widgets::Color::rgba(1.0, 1.0, 1.0, 0.9),
+        frus_widgets::Brightness::Light => frus_widgets::Color::rgba(0.0, 0.0, 0.0, 0.4),
+    }
+}
+
+/// **What the platform paints in the system bars, painted by frus** (milestone 898).
+///
+/// The bars' colours, the line above the navigation bar and the contrast scrims are drawn,
+/// on Android, by views of the window's own; an application that draws its whole window
+/// itself, as this one does, never has those views drawn, and the window calls that set
+/// them change nothing on the screen. What shows in a bar's strip is the application's
+/// frame. So it is painted here, over the frame, in each bar's strip, the way the platform
+/// would have laid it over the window's content:
+///
+/// - **a colour a region states** — not the theme's, which answers for the icons only:
+///   with nothing stated, the content under the bar stays what shows there, as it always has;
+/// - **the scrim** behind a transparent bar's icons, when its contrast is enforced. A bar
+///   no region gives a colour is transparent too: the frame shows through it. The status
+///   bar is scrimmed only when asked to; the navigation bar also when a region makes it
+///   transparent without saying, which is the platform's own default;
+/// - **the divider**, one logical pixel along the content's edge of the navigation bar.
+///
+/// The navigation bar is along the bottom, or along the side the phone turned it to. Every
+/// length here is physical: `insets` are logical and `scale` turns them.
+#[cfg_attr(not(android), allow(dead_code))]
+fn paint_system_bars(
+    scene: &mut Scene,
+    stated: &frus_widgets::SystemUiOverlayStyle,
+    bars: &frus_widgets::SystemBars,
+    (width, height): (f32, f32),
+    insets: frus_widgets::Insets,
+    scale: f32,
+) {
+    use frus_widgets::Rect;
+    let transparent = |color: Option<frus_widgets::Color>| color.is_none_or(|c| c.a <= 0.0);
+
+    // The status bar, across the top.
+    let top = insets.top * scale;
+    if top > 0.0 {
+        let strip = Rect::new(0.0, 0.0, width, top);
+        if let Some(color) = stated.status_bar_color.filter(|c| c.a > 0.0) {
+            scene.fill_rect(strip, color);
+        }
+        if transparent(stated.status_bar_color) && bars.status_bar_contrast_enforced == Some(true) {
+            scene.fill_rect(strip, contrast_scrim(bars.status_bar_icons));
+        }
+    }
+
+    // The navigation bar: along the bottom, or along a side in landscape.
+    let (bottom, left, right) = (
+        insets.bottom * scale,
+        insets.left * scale,
+        insets.right * scale,
+    );
+    let line = scale.round().max(1.0);
+    let (strip, divider) = if bottom > 0.0 {
+        (
+            Rect::new(0.0, height - bottom, width, bottom),
+            Rect::new(0.0, height - bottom, width, line),
+        )
+    } else if right >= left && right > 0.0 {
+        (
+            Rect::new(width - right, top, right, height - top),
+            Rect::new(width - right, top, line, height - top),
+        )
+    } else if left > 0.0 {
+        (
+            Rect::new(0.0, top, left, height - top),
+            Rect::new(left - line, top, line, height - top),
+        )
+    } else {
+        return;
+    };
+    if let Some(color) = stated.navigation_bar_color.filter(|c| c.a > 0.0) {
+        scene.fill_rect(strip, color);
+    }
+    let scrim = match bars.navigation_bar_contrast_enforced {
+        Some(enforced) => enforced && transparent(stated.navigation_bar_color),
+        // The platform's default: a bar made transparent is scrimmed. A bar never given a
+        // colour is left as frus has always drawn it.
+        None => stated.navigation_bar_color.is_some_and(|c| c.a <= 0.0),
+    };
+    if scrim {
+        scene.fill_rect(strip, contrast_scrim(bars.navigation_bar_icons));
+    }
+    if let Some(color) = bars.navigation_bar_divider_color {
+        scene.fill_rect(divider, color);
+    }
+}
+
+#[cfg(test)]
+mod system_bar_paint_tests {
+    use super::*;
+    use frus_widgets::{Brightness, Color, Insets, Primitive, Rect, SystemUiOverlayStyle, Theme};
+
+    const SIZE: (f32, f32) = (1080.0, 2340.0);
+    const SCALE: f32 = 2.0;
+
+    fn portrait() -> Insets {
+        Insets {
+            top: 36.0,
+            right: 0.0,
+            bottom: 58.0,
+            left: 0.0,
+        }
+    }
+
+    fn painted(stated: SystemUiOverlayStyle, insets: Insets) -> Vec<(Rect, Color)> {
+        let bars = stated.resolve(&Theme::light());
+        let mut scene = Scene::new();
+        paint_system_bars(&mut scene, &stated, &bars, SIZE, insets, SCALE);
+        scene
+            .primitives()
+            .iter()
+            .map(|p| match p {
+                Primitive::Rect { rect, color, .. } => (*rect, *color),
+                other => panic!("a rectangle, not {other:?}"),
+            })
+            .collect()
+    }
+
+    /// **An application that states nothing sees nothing painted**: the frame under the bars
+    /// stays what shows there, as before this milestone.
+    #[test]
+    fn nothing_stated_paints_nothing() {
+        assert!(painted(SystemUiOverlayStyle::NONE, portrait()).is_empty());
+    }
+
+    /// **A stated colour fills its bar's strip**, in physical pixels: the status bar's
+    /// across the top, the navigation bar's along the bottom.
+    #[test]
+    fn a_stated_colour_fills_its_bars_strip() {
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let rects = painted(
+            SystemUiOverlayStyle::NONE
+                .status_bar_color(red)
+                .navigation_bar_color(blue),
+            portrait(),
+        );
+        assert_eq!(
+            rects,
+            vec![
+                (Rect::new(0.0, 0.0, 1080.0, 72.0), red),
+                (Rect::new(0.0, 2340.0 - 116.0, 1080.0, 116.0), blue),
+            ]
+        );
+    }
+
+    /// **The divider is a logical pixel along the content's edge of the navigation bar**,
+    /// over its colour; in landscape, along the inner edge of the side it went to.
+    #[test]
+    fn the_divider_lies_along_the_contents_edge_of_the_navigation_bar() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let stated = SystemUiOverlayStyle::NONE.navigation_bar_divider_color(red);
+        assert_eq!(
+            painted(stated, portrait()),
+            vec![(Rect::new(0.0, 2340.0 - 116.0, 1080.0, 2.0), red)]
+        );
+        let landscape = Insets {
+            top: 36.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 58.0,
+        };
+        assert_eq!(
+            painted(stated, landscape),
+            vec![(Rect::new(114.0, 72.0, 2.0, 2340.0 - 72.0), red)]
+        );
+    }
+
+    /// **A transparent navigation bar is scrimmed unless its contrast is let go**, the
+    /// platform's default; the scrim is light behind dark icons. Let go, nothing is painted.
+    #[test]
+    fn a_transparent_navigation_bar_is_scrimmed_unless_let_go() {
+        let clear = SystemUiOverlayStyle::NONE
+            .navigation_bar_color(Color::rgba(0.0, 0.0, 0.0, 0.0))
+            .navigation_bar_icons(Brightness::Dark);
+        assert_eq!(
+            painted(clear, portrait()),
+            vec![(
+                Rect::new(0.0, 2340.0 - 116.0, 1080.0, 116.0),
+                contrast_scrim(Brightness::Dark)
+            )]
+        );
+        assert!(painted(clear.navigation_bar_contrast_enforced(false), portrait()).is_empty());
+    }
+
+    /// **The status bar is scrimmed only when asked**, and a bar whose colour is stated
+    /// opaque never is: the colour already is what the icons read on.
+    #[test]
+    fn the_status_bar_is_scrimmed_only_when_asked() {
+        let asked = SystemUiOverlayStyle::NONE.status_bar_contrast_enforced(true);
+        assert_eq!(painted(asked, portrait()).len(), 1);
+        let opaque = asked.status_bar_color(Color::WHITE);
+        assert_eq!(
+            painted(opaque, portrait()),
+            vec![(Rect::new(0.0, 0.0, 1080.0, 72.0), Color::WHITE)]
+        );
+    }
+
+    /// **A hidden bar has no strip, and nothing is painted for it**: the insets drop to
+    /// nothing when the system UI mode hides the bars.
+    #[test]
+    fn a_hidden_bar_paints_nothing() {
+        let stated = SystemUiOverlayStyle::for_background(Color::BLACK)
+            .navigation_bar_divider_color(Color::WHITE);
+        assert!(painted(stated, Insets::default()).is_empty());
+    }
+}
+
 fn backdrop_under(mut scene: Scene, width: f32, height: f32, line: f32) -> Scene {
     let mut framed = Scene::new();
     framed.fill_rect(
