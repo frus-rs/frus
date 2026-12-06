@@ -3457,6 +3457,14 @@ fn build_layout_node<'a, Msg>(
             let cid = child_id(id, 0, content);
             let nested = NestedTree::new(runtime, (cid, Nested::Viewport));
             let measure: frus_layout::MeasureFn<'a> = Box::new(move |w, h| {
+                let pad = widget.scroll_padding();
+                // The content is drawn **inside** the viewport's padding, so it is held to
+                // what the padding leaves of the offered box, not to the box itself: held to
+                // the whole width, a paragraph wraps into fewer lines than it is drawn with
+                // and the viewport comes out that much short of it.
+                let (offered_w, offered_h) = (w, h);
+                let w = w.map(|w| (w - pad.left - pad.right).max(0.0));
+                let h = h.map(|h| (h - pad.top - pad.bottom).max(0.0));
                 // The content is unconstrained on every axis that scrolls — that is what
                 // scrolling means — and on the one being measured. What is left is an axis
                 // with a real number on it, and the content is held to it.
@@ -3484,7 +3492,6 @@ fn build_layout_node<'a, Msg>(
                         )
                     },
                 );
-                let pad = widget.scroll_padding();
                 // **Only the hugged axis is answered.** On the axis that scrolls, a
                 // viewport is precisely *not* as big as its content — answering with the
                 // content's size there would make a flexible viewport ask for the whole
@@ -3497,14 +3504,14 @@ fn build_layout_node<'a, Msg>(
                     if hug_x {
                         whole_x
                     } else if clamp_x {
-                        whole_x.min(w.unwrap_or(f32::INFINITY))
+                        whole_x.min(offered_w.unwrap_or(f32::INFINITY))
                     } else {
                         0.0
                     },
                     if hug_y {
                         whole_y
                     } else if clamp_y {
-                        whole_y.min(h.unwrap_or(f32::INFINITY))
+                        whole_y.min(offered_h.unwrap_or(f32::INFINITY))
                     } else {
                         0.0
                     },

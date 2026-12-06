@@ -318,7 +318,9 @@ any release may break.
   child the layout placed after it, fell outside the content clip and were never drawn — with no
   way to scroll to them, because the view believed its content ended higher up. The measure now
   holds the content to the width it is drawn at, exactly as the paint does, so a wrapping `Text`
-  reports its true height and the viewport grows to hold all of it. Found on an Android device (a
+  reports its true height and the viewport grows to hold all of it. That width is what the
+  view's own padding leaves, not the whole box, so a padded page no longer loses its last line
+  either. Found on an Android device (a
   cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
   off); the underlying layout was wrong on every platform, and a desktop test now guards it.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a

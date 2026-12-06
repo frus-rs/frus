@@ -242,3 +242,46 @@ fn a_late_long_child_in_a_scaffold_body_scrollview_is_not_clipped_away() {
         clip.y + clip.height - pos.y
     );
 }
+
+// ---- Device finding 2026-12-06: with the scroll view's own **padding** (the dio pages use
+// `padding_each(16, 16, 32, 16)`), the last line of a wrapping paragraph was still cut off.
+// The content was measured against the whole offered width but drawn inside the padding,
+// so it wrapped into fewer lines when measured than when drawn. ----
+
+#[test]
+fn a_padded_shrink_wrapped_scrollview_measures_its_text_inside_the_padding() {
+    let size = Size::new(400.0, 1200.0);
+    let theme = Theme::default();
+    let rt = Runtime::default();
+
+    // A wide horizontal padding, so the paragraph wraps into clearly more lines in the
+    // 200 px the padding leaves than it would in the whole 400.
+    let root = Column::<Msg>::new()
+        .cross_axis_alignment(Align::Start)
+        .child(
+            SingleChildScrollView::<Msg>::new()
+                .padding_each(16.0, 100.0, 32.0, 100.0)
+                .child(
+                    Column::<Msg>::new()
+                        .cross_axis_alignment(Align::Start)
+                        .child(Text::new(LONG)),
+                ),
+        );
+    let ui = build_ui(&root, size, &rt, &theme);
+
+    let (_, max_width) = long_text(ui.scene()).expect("the paragraph must be painted");
+    assert!(
+        matches!(max_width, Some(w) if w <= 200.5),
+        "sanity: the paragraph is drawn inside the padding, got {max_width:?}"
+    );
+    let regions = ui.scroll_regions();
+    let region = regions.first().expect("the scrollview is a scroll region");
+    assert!(
+        region.max_y <= 0.5,
+        "the shrink-wrapped viewport is shorter than its padded content: it reports \
+         max_y={:.1} of overflow in a body with ample room, so the paragraph's last lines are \
+         cut off (viewport={:?})",
+        region.max_y,
+        region.viewport
+    );
+}

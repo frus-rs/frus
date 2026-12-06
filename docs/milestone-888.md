@@ -46,6 +46,15 @@ axis.free_x() || w.is_none(),
 axis.free_y() || h.is_none(),
 ```
 
+### The scroll view's own padding
+
+A second device check (2026-12-06) still cut off the last line of a paragraph on a dio page.
+The cause was the viewport's own padding. The content is drawn inside it, but it was measured
+against the whole offered width. A paragraph that wraps onto six lines in what the padding
+leaves fits on five at the full width, so the viewport came out one line short. The measure now
+subtracts the padding from the offered box before laying the content out. The clamped answer
+still compares with the box that was offered, because the padding is part of the viewport.
+
 ## Testing
 
 - `crates/frus-widgets/tests/long_text_start.rs` grows a scroll view (as a `Column` child, so it
@@ -53,6 +62,8 @@ axis.free_y() || h.is_none(),
   view keeps nothing to scroll (`max_y == 0` in a room far taller than the content) and that the
   content clip contains the paragraph's wrapped height. The test fails on the pre-fix measure
   (`max_y = 57`, clip a line short) and passes after.
+- The same file holds a scroll view with 100 px of horizontal padding around a paragraph. It
+  fails if the measure ignores the padding, and passes with the fix.
 - The 2696 `frus-widgets` unit tests stay green, the horizontal-strip hug among them.
 - Verified on the Huawei device: the cancelled-request detail line and the list card subtitle now
   paint in full, and the `dio` example drops the `Card` it had wrapped the result in to work
