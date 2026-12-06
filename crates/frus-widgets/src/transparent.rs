@@ -199,6 +199,10 @@ macro_rules! forward_transparent {
                 self.inner.system_ui_style()
             }
 
+            fn preferred_orientations(&self) -> Option<$crate::DeviceOrientations> {
+                self.inner.preferred_orientations()
+            }
+
             fn debug_name(&self) -> &'static str {
                 // A transparent wrapper: the inspector shows the wrapped widget.
                 self.inner.debug_name()

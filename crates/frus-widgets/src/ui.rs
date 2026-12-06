@@ -664,6 +664,7 @@ struct BoundaryData<Msg> {
     page_text: Vec<crate::PageText>,
     semantics: SemanticsBuf,
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    orientations: Vec<crate::DeviceOrientations>,
     /// The lifted primitives painted in the subtree and not put back yet, each with its place
     /// **relative to the subtree's first primitive**.
     lifted: Vec<(usize, Vec<Primitive>)>,
@@ -715,6 +716,7 @@ struct Snapshot {
     page_text: usize,
     semantics: usize,
     system_ui: usize,
+    orientations: usize,
     edit_actions: usize,
     interactives: usize,
     scopes: usize,
@@ -1185,6 +1187,8 @@ pub struct Ui<Msg = crate::callback::Callback> {
     semantics_spans: Vec<u32>,
     /// The regions saying what the system bars over them should look like (paint order).
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    /// The orientation preferences declared, in paint order (the last is the innermost).
+    orientations: Vec<crate::DeviceOrientations>,
     /// Boxes whose children ran outside them, with the edge and the amount.
     overflows: Vec<Overflowing>,
     /// Shortcut and action scopes, in the order the walk closed them — innermost first
@@ -1353,6 +1357,13 @@ impl<Msg: Clone> Ui<Msg> {
         navigation_bar: Point,
     ) -> crate::SystemUiOverlayStyle {
         crate::system_ui::style_under(&self.system_ui, status_bar, navigation_bar)
+    }
+
+    /// The orientations this frame allows the screen to be held in: the innermost
+    /// [`PreferredOrientations`](crate::PreferredOrientations) shown — the one painted last — or
+    /// `None` when none is, and the platform's own rule applies.
+    pub fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
+        self.orientations.last().copied()
     }
 
     /// `true` when a widget animates continuously (the framework must redraw).
@@ -4173,6 +4184,8 @@ struct Builder<'a, Msg> {
     /// The parts of the screen saying what the system bars over them should look like,
     /// with their boxes, in paint order.
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    /// The orientation preferences declared, in paint order.
+    orientations: Vec<crate::DeviceOrientations>,
     /// Boxes whose children did not fit, screen-positioned, from every sub-root walked
     /// this frame.
     overflows: std::cell::RefCell<Vec<Overflowing>>,
@@ -4528,6 +4541,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             page_text: self.page_text.len(),
             semantics: self.semantics.len(),
             system_ui: self.system_ui.len(),
+            orientations: self.orientations.len(),
             edit_actions: self.edit_actions.len(),
             interactives: self.interactives.len(),
             scopes: self.scopes.len(),
@@ -4655,6 +4669,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             page_text: self.page_text[snap.page_text..].to_vec(),
             semantics: self.semantics.tail(snap.semantics),
             system_ui: self.system_ui[snap.system_ui..].to_vec(),
+            orientations: self.orientations[snap.orientations..].to_vec(),
             lifted,
         })
     }
@@ -4768,6 +4783,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         self.system_ui
             .extend(data.system_ui.iter().map(|(r, style)| (mv(*r), *style)));
+        // An orientation preference has no box to move: it travels as it is, in walk order.
+        self.orientations.extend(data.orientations.iter().copied());
         if let Some(drawn) = data.drawn {
             let drawn = mv(drawn);
             self.drawn = Some(self.drawn.map_or(drawn, |d| d.union(drawn)));
@@ -6026,6 +6043,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // with its box: the shell asks which ones lie under each bar (#46).
         if let Some(style) = widget.system_ui_style() {
             self.system_ui.push((draw_rect, style));
+        }
+        // A subtree saying which ways up the screen may be held; the shell takes the last.
+        if let Some(orientations) = widget.preferred_orientations() {
+            self.orientations.push(orientations);
         }
         // The ink a tap left on this surface: over the surface's own paint, under its
         // children — where a material surface puts it. The box is recorded too, so the
@@ -9775,6 +9796,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         sheets: Vec::new(),
         semantics: SemanticsBuf::default(),
         system_ui: Vec::new(),
+        orientations: Vec::new(),
         focus_excluded: false,
         page_heading: false,
         touch_clip: None,
@@ -9888,6 +9910,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         semantics: builder.semantics.nodes,
         semantics_spans: builder.semantics.spans,
         system_ui: builder.system_ui,
+        orientations: builder.orientations,
         overflows: builder.overflows.into_inner(),
         scopes: builder.scopes,
         listeners: builder.listeners,

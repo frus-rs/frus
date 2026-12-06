@@ -1276,6 +1276,11 @@ pub struct App<A: Application> {
     /// change (#46).
     #[cfg(android)]
     system_bars: Option<frus_widgets::SystemBars>,
+    /// The `ActivityInfo` orientation the platform was last asked for, or `None` while none ever
+    /// was — so that an application which never declares a preference leaves its manifest's
+    /// orientation alone (audit T-21).
+    #[cfg(android)]
+    screen_orientation: Option<i32>,
     /// What was last handed to the platform to keep for restoration (milestone 753).
     restoration_published: Option<Vec<u8>>,
     /// The page's background as it was last painted, on the Web (milestone 749).
@@ -1822,6 +1827,8 @@ impl<A: Application> App<A> {
             native_focus: None,
             #[cfg(android)]
             system_bars: None,
+            #[cfg(android)]
+            screen_orientation: None,
             restoration_published: None,
             #[cfg(web)]
             page_background: None,
@@ -2956,6 +2963,21 @@ impl<A: Application> App<A> {
                     .resolve(theme);
                 if self.system_bars != Some(bars) && crate::android_system_bars::apply(bars) {
                     self.system_bars = Some(bars);
+                }
+                // The orientation the innermost preference shown asks for (audit T-21). Until one
+                // is ever declared nothing is sent, so the manifest's own orientation stands; once
+                // one has been, its leaving releases the screen (UNSPECIFIED) rather than keeping
+                // a page's landscape after the page has gone.
+                let wanted = ui
+                    .preferred_orientations()
+                    .map(frus_widgets::DeviceOrientations::android_screen_orientation)
+                    .or(self.screen_orientation.map(|_| -1));
+                if let Some(wanted) = wanted {
+                    if self.screen_orientation != Some(wanted)
+                        && crate::android_orientation::apply(wanted)
+                    {
+                        self.screen_orientation = Some(wanted);
+                    }
                 }
             }
             #[cfg(web)]

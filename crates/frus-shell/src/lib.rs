@@ -55,6 +55,8 @@ mod android_nfc;
 #[cfg(all(android, feature = "notifications"))]
 mod android_notification;
 #[cfg(android)]
+mod android_orientation;
+#[cfg(android)]
 mod android_permission;
 #[cfg(android)]
 mod android_platform_view;

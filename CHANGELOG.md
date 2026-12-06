@@ -292,6 +292,13 @@ any release may break.
   `interacted(keys)` configure it, and `visible_error`, `visible_errors` and
   `first_visible_invalid` are the gated counterparts to feed the UI. `is_valid`, `error`, `errors`
   and `first_invalid` are unchanged: they still report the true validity.
+- **Preferred orientations** (J895). `PreferredOrientations::new(orientations, child)` says which
+  ways up the screen may be held while a subtree is shown: lock an app to portrait, or let a video
+  page go landscape. `DeviceOrientation` names the four ways a device is held. The innermost one
+  shown wins, so a page can override the app, and when it leaves the next one out applies again.
+  On Android it becomes `Activity.setRequestedOrientation`, using the same mapping as the
+  reference. Until a preference is declared nothing is sent, so a manifest orientation is left
+  alone. Desktop and web have no orientation to hold. Verified on a device.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

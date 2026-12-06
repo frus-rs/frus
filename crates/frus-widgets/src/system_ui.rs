@@ -214,6 +214,172 @@ impl<Msg: Clone> Widget<Msg> for AnnotatedRegion<Msg> {
     }
 }
 
+// --- Orientation: which ways up the screen may be held ---
+
+/// One of the four ways a device can be held, named by where its top edge points — the
+/// reference's `DeviceOrientation`.
+///
+/// `LandscapeLeft` is the device turned a quarter-turn **anticlockwise** from upright (its top
+/// to the left), `LandscapeRight` a quarter-turn clockwise; `PortraitDown` is upside down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceOrientation {
+    /// Upright, the way a phone is usually held.
+    PortraitUp,
+    /// A quarter-turn anticlockwise from upright.
+    LandscapeLeft,
+    /// Upside down.
+    PortraitDown,
+    /// A quarter-turn clockwise from upright.
+    LandscapeRight,
+}
+
+impl DeviceOrientation {
+    /// The bit this orientation takes in a [`DeviceOrientations`] set.
+    const fn bit(self) -> u8 {
+        match self {
+            Self::PortraitUp => 0x01,
+            Self::LandscapeLeft => 0x02,
+            Self::PortraitDown => 0x04,
+            Self::LandscapeRight => 0x08,
+        }
+    }
+}
+
+/// The orientations allowed, **in order of preference** — what a [`PreferredOrientations`]
+/// asks for. Empty means no preference: the platform's own rule (rotate with the device, or
+/// what the application's manifest says).
+///
+/// The order matters only where the platform cannot express the exact set: Android has no
+/// "upright or quarter-turn-left, but not the others", and takes the **first** one listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceOrientations {
+    bits: u8,
+    /// The bit of the first orientation listed, `0` when there is none.
+    first: u8,
+}
+
+impl DeviceOrientations {
+    /// The set of `orientations`, the first listed being the one preferred.
+    pub fn new(orientations: impl IntoIterator<Item = DeviceOrientation>) -> Self {
+        let mut set = Self::default();
+        for orientation in orientations {
+            if set.first == 0 {
+                set.first = orientation.bit();
+            }
+            set.bits |= orientation.bit();
+        }
+        set
+    }
+
+    /// Whether `orientation` is allowed.
+    pub fn contains(self, orientation: DeviceOrientation) -> bool {
+        self.bits & orientation.bit() != 0
+    }
+
+    /// Whether nothing is asked for (the platform's own rule applies).
+    pub fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+
+    /// The `ActivityInfo` screen-orientation constant Android takes for this set — the
+    /// reference's own mapping, where an exact pair or triple has one (both portraits are
+    /// `USER_PORTRAIT`, both landscapes `USER_LANDSCAPE`, all four `FULL_USER`) and the first
+    /// orientation listed stands in for a combination Android cannot describe.
+    pub fn android_screen_orientation(self) -> i32 {
+        // android.content.pm.ActivityInfo.SCREEN_ORIENTATION_*
+        const UNSPECIFIED: i32 = -1;
+        const LANDSCAPE: i32 = 0;
+        const PORTRAIT: i32 = 1;
+        const USER: i32 = 2;
+        const REVERSE_LANDSCAPE: i32 = 8;
+        const REVERSE_PORTRAIT: i32 = 9;
+        const USER_LANDSCAPE: i32 = 11;
+        const USER_PORTRAIT: i32 = 12;
+        const FULL_USER: i32 = 13;
+        let single = |bit: u8| match bit {
+            0x01 => PORTRAIT,
+            0x02 => LANDSCAPE,
+            0x04 => REVERSE_PORTRAIT,
+            0x08 => REVERSE_LANDSCAPE,
+            _ => PORTRAIT,
+        };
+        match self.bits {
+            0x00 => UNSPECIFIED,
+            0x01 | 0x02 | 0x04 | 0x08 => single(self.bits),
+            0x05 => USER_PORTRAIT,
+            0x0a => USER_LANDSCAPE,
+            0x0b => USER,
+            0x0f => FULL_USER,
+            // Two or three orientations Android has no single constant for: the first listed.
+            _ => single(self.first),
+        }
+    }
+}
+
+/// Asks for the screen to be held only in some orientations while this subtree is shown — a
+/// video player that wants landscape, an app that only makes sense upright. The reference's
+/// `SystemChrome.setPreferredOrientations`, said by the part of the tree that wants it.
+///
+/// ```
+/// use frus_widgets::{DeviceOrientation, PreferredOrientations, Text};
+///
+/// // A page that is only ever shown in landscape.
+/// let _player = PreferredOrientations::<()>::new(
+///     [DeviceOrientation::LandscapeLeft, DeviceOrientation::LandscapeRight],
+///     Text::new("Now playing"),
+/// );
+/// ```
+///
+/// The innermost one shown wins, so a page can ask for landscape over an application that is
+/// otherwise upright; when it is no longer shown, the next one out applies again, and with none
+/// left the platform's own rule does. It takes effect on Android; a desktop window and the web
+/// have no orientation to hold, and nothing is sent there.
+///
+/// An application that also fixes an orientation in its Android manifest should declare it with
+/// this widget instead: once a preference has been asked for, leaving it lets the screen rotate
+/// freely again rather than restoring the manifest's.
+pub struct PreferredOrientations<Msg = crate::callback::Callback> {
+    orientations: DeviceOrientations,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg> PreferredOrientations<Msg> {
+    /// Allows `orientations` (the first listed preferred) while `child` is shown.
+    pub fn new(
+        orientations: impl IntoIterator<Item = DeviceOrientation>,
+        child: impl Widget<Msg> + 'static,
+    ) -> Self {
+        Self {
+            orientations: DeviceOrientations::new(orientations),
+            children: vec![Box::new(child)],
+        }
+    }
+}
+
+impl<Msg: Clone> Widget<Msg> for PreferredOrientations<Msg> {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn preferred_orientations(&self) -> Option<DeviceOrientations> {
+        Some(self.orientations)
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "PreferredOrientations"
+    }
+}
+
 /// The style the regions under two points ask for, the region drawn last first and field
 /// by field: `status_bar` answers for the status bar, `navigation_bar` for the other.
 pub(crate) fn style_under(
@@ -413,5 +579,92 @@ mod tests {
     fn icons_are_read_on_their_bar() {
         assert_eq!(icons_on(Color::WHITE), Brightness::Dark);
         assert_eq!(icons_on(Color::BLACK), Brightness::Light);
+    }
+
+    // --- Preferred orientations ---
+
+    use DeviceOrientation::{LandscapeLeft, LandscapeRight, PortraitDown, PortraitUp};
+
+    fn android(orientations: &[DeviceOrientation]) -> i32 {
+        DeviceOrientations::new(orientations.iter().copied()).android_screen_orientation()
+    }
+
+    /// **The reference's table**, case by case: a single orientation, the pairs and the
+    /// triple Android has a constant for, and nothing at all.
+    #[test]
+    fn orientations_map_to_android_s_constants_as_the_reference_does() {
+        assert_eq!(android(&[]), -1, "no preference: UNSPECIFIED");
+        assert_eq!(android(&[PortraitUp]), 1, "PORTRAIT");
+        assert_eq!(android(&[LandscapeLeft]), 0, "LANDSCAPE");
+        assert_eq!(android(&[PortraitDown]), 9, "REVERSE_PORTRAIT");
+        assert_eq!(android(&[LandscapeRight]), 8, "REVERSE_LANDSCAPE");
+        assert_eq!(android(&[PortraitUp, PortraitDown]), 12, "USER_PORTRAIT");
+        assert_eq!(
+            android(&[LandscapeLeft, LandscapeRight]),
+            11,
+            "USER_LANDSCAPE"
+        );
+        assert_eq!(
+            android(&[PortraitUp, LandscapeLeft, LandscapeRight]),
+            2,
+            "USER"
+        );
+        assert_eq!(
+            android(&[PortraitUp, LandscapeLeft, PortraitDown, LandscapeRight]),
+            13,
+            "FULL_USER"
+        );
+    }
+
+    /// **A combination Android has no constant for takes the first one listed**, so the order
+    /// the application wrote is the tie-break.
+    #[test]
+    fn an_inexpressible_combination_takes_the_first_listed() {
+        assert_eq!(android(&[LandscapeLeft, PortraitUp]), 0, "landscape first");
+        assert_eq!(android(&[PortraitUp, LandscapeLeft]), 1, "portrait first");
+        assert_eq!(android(&[PortraitDown, LandscapeRight]), 9);
+    }
+
+    #[test]
+    fn a_set_answers_what_it_holds() {
+        let set = DeviceOrientations::new([LandscapeLeft, LandscapeRight]);
+        assert!(set.contains(LandscapeLeft) && set.contains(LandscapeRight));
+        assert!(!set.contains(PortraitUp));
+        assert!(!set.is_empty());
+        assert!(DeviceOrientations::new([]).is_empty());
+    }
+
+    fn orientations_of(root: &dyn Widget<()>) -> Option<DeviceOrientations> {
+        build_ui(root, SCREEN, &Runtime::default(), &Theme::light()).preferred_orientations()
+    }
+
+    /// **The innermost one shown wins** — a page asking for landscape inside an application
+    /// that is otherwise upright — and with none there is no preference at all.
+    #[test]
+    fn the_innermost_preference_shown_wins() {
+        assert_eq!(orientations_of(&header()), None, "nothing declared");
+
+        let app = PreferredOrientations::<()>::new(
+            [PortraitUp],
+            PreferredOrientations::new([LandscapeLeft, LandscapeRight], header()),
+        );
+        assert_eq!(
+            orientations_of(&app),
+            Some(DeviceOrientations::new([LandscapeLeft, LandscapeRight])),
+            "the page's landscape, not the application's portrait"
+        );
+    }
+
+    /// **A transparent wrapper passes it on**: a keyed page still says what it wants.
+    #[test]
+    fn a_keyed_page_still_declares_its_orientations() {
+        let page = Keyed::new(
+            7u64,
+            PreferredOrientations::<()>::new([PortraitUp], header()),
+        );
+        assert_eq!(
+            orientations_of(&page),
+            Some(DeviceOrientations::new([PortraitUp]))
+        );
     }
 }

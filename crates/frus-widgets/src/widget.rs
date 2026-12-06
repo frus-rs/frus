@@ -1764,6 +1764,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// The orientations this subtree allows the screen to be held in —
+    /// [`PreferredOrientations`](crate::PreferredOrientations). `None` for every widget but that
+    /// one; a transparent wrapper forwards it, or a keyed page would say nothing.
+    fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
+        None
+    }
+
     /// If the widget takes **ink** — the splash a tap leaves on a material surface —
     /// the shape and colour to splash in. `None` = no ink, which is the default: a
     /// widget has to ask.
@@ -2386,6 +2393,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn system_ui_style(&self) -> Option<crate::SystemUiOverlayStyle> {
         (**self).system_ui_style()
+    }
+    fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
+        (**self).preferred_orientations()
     }
     fn repaint_boundary(&self) -> bool {
         (**self).repaint_boundary()

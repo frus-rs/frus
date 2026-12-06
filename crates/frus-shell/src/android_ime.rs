@@ -128,6 +128,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // The same dex carries the system bars' half (#46). Loaded through the same loader, and
     // on its own terms: a failure there must not cost the keyboard.
     crate::android_system_bars::install(&mut env, &loader, &activity);
+    // The orientation needs only the activity, not the dex (audit T-21).
+    crate::android_orientation::install(&mut env, &activity);
     // And the clipboard (#22), on the same terms.
     crate::android_clipboard::install(&mut env, &loader, &activity);
     // The motion sensors (milestone 901).

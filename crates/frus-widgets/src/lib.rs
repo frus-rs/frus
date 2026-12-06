@@ -753,7 +753,10 @@ pub use swipeactions::{
 };
 pub use switch::Switch;
 pub use switcher::AnimatedSwitcher;
-pub use system_ui::{AnnotatedRegion, SystemBars, SystemUiOverlayStyle};
+pub use system_ui::{
+    AnnotatedRegion, DeviceOrientation, DeviceOrientations, PreferredOrientations, SystemBars,
+    SystemUiOverlayStyle,
+};
 pub use table::Table;
 pub use tabs::{
     TabAlignment, TabBar, TabBarVariant, TabItem, TAB_DIVIDER_HEIGHT, TAB_HEIGHT, TAB_ICON_GAP,
