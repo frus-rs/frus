@@ -286,6 +286,12 @@ any release may break.
   current value, for a quantity none of the named `Animated*` widgets covers (a count, a custom
   blend, a gauge's needle). A change of target rebases from the value shown now, so a moving target
   is continuous rather than a jump. The reference's `TweenAnimationBuilder`.
+- **Form autovalidate** (J894). `form::AutovalidateMode` (`OnSubmit` by default, `Always`,
+  `OnInteraction`) decides when a field's error is **shown**, so a blank form no longer lights up
+  before the reader has done anything. `Form::autovalidate(mode)`, `submitted(bool)` and
+  `interacted(keys)` configure it, and `visible_error`, `visible_errors` and
+  `first_visible_invalid` are the gated counterparts to feed the UI. `is_valid`, `error`, `errors`
+  and `first_invalid` are unchanged: they still report the true validity.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

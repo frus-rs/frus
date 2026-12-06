@@ -106,12 +106,33 @@ fn is_email(v: &str) -> bool {
     domain.contains('.') && domain.split('.').all(|label| !label.is_empty())
 }
 
+/// When a field's error is **shown** (as against when it exists). Validity is always a pure
+/// function of the state — [`Form::is_valid`] and [`Form::error`] answer it whatever the mode —
+/// but showing every error the instant a blank form appears is the reference's `AutovalidateMode`
+/// problem, and the mode governs the **display** accessors ([`Form::visible_error`] and its kin).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutovalidateMode {
+    /// Errors show only once a submit has been attempted ([`Form::submitted`]). The default:
+    /// nothing blares on a form the reader has not touched yet.
+    #[default]
+    OnSubmit,
+    /// Every error shows from the first build.
+    Always,
+    /// A field's error shows once the reader has interacted with it ([`Form::interacted`]) — or
+    /// once a submit has been attempted, which reveals the rest. The reference's
+    /// `onUserInteraction`.
+    OnInteraction,
+}
+
 /// The validation report of a set of fields, in declaration order. Built by chaining
 /// [`Form::field`], then consulted. The **values** are recorded so that **cross-field
 /// validation** is possible: one field compared with another.
 #[derive(Default)]
 pub struct Form {
     fields: Vec<(&'static str, String, Option<String>)>,
+    mode: AutovalidateMode,
+    submitted: bool,
+    interacted: std::collections::HashSet<&'static str>,
 }
 
 impl Form {
@@ -193,6 +214,66 @@ impl Form {
         self.fields
             .iter()
             .find(|(_, _, e)| e.is_some())
+            .map(|(k, _, _)| *k)
+    }
+
+    // --- When errors are shown (the display accessors; see [`AutovalidateMode`]) ---
+
+    /// Sets when errors are **shown**; the default is [`AutovalidateMode::OnSubmit`]. Governs the
+    /// `visible_*` accessors only — [`is_valid`](Self::is_valid) and [`error`](Self::error) are
+    /// unchanged. Order among the builder calls does not matter.
+    pub fn autovalidate(mut self, mode: AutovalidateMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Records that a submit has been attempted, which reveals every error from here on (the form
+    /// the reader tried to send shows what is wrong). The application sets this once its submit
+    /// handler ran with the form invalid.
+    pub fn submitted(mut self, submitted: bool) -> Self {
+        self.submitted = submitted;
+        self
+    }
+
+    /// The fields the reader has **interacted with** — typed into, or left after focusing — which
+    /// the application tracks in its own state (a field's `on_change`/`on_focus`). Under
+    /// [`AutovalidateMode::OnInteraction`] a field's error shows once it is in this set.
+    pub fn interacted(mut self, keys: impl IntoIterator<Item = &'static str>) -> Self {
+        self.interacted = keys.into_iter().collect();
+        self
+    }
+
+    /// Whether field `key`'s error is shown under the current mode.
+    fn shows(&self, key: &str) -> bool {
+        match self.mode {
+            AutovalidateMode::Always => true,
+            AutovalidateMode::OnSubmit => self.submitted,
+            AutovalidateMode::OnInteraction => self.submitted || self.interacted.contains(key),
+        }
+    }
+
+    /// Field `key`'s error message **if it should be shown** under the current
+    /// [`autovalidate`](Self::autovalidate) mode — what to feed a `TextField`'s `error(...)`, so a
+    /// fresh form does not light up before the reader has done anything.
+    pub fn visible_error(&self, key: &str) -> Option<&str> {
+        self.shows(key).then(|| self.error(key)).flatten()
+    }
+
+    /// Every **shown** error as `(key, message)`, in declaration order — the gated counterpart of
+    /// [`errors`](Self::errors), for a summary that only lists what the reader may act on.
+    pub fn visible_errors(&self) -> Vec<(&'static str, &str)> {
+        self.fields
+            .iter()
+            .filter_map(|(k, _, e)| e.as_deref().filter(|_| self.shows(k)).map(|m| (*k, m)))
+            .collect()
+    }
+
+    /// The first field whose error is **shown** (declaration order) — the one to focus, gated by
+    /// the mode so a fresh form does not pull focus to a field the reader has not reached.
+    pub fn first_visible_invalid(&self) -> Option<&'static str> {
+        self.fields
+            .iter()
+            .find(|(k, _, e)| e.is_some() && self.shows(k))
             .map(|(k, _, _)| *k)
     }
 }
@@ -579,5 +660,69 @@ mod tests {
             !inert_kids[1].focusable(),
             "an inert bullet is not focusable"
         );
+    }
+
+    // --- autovalidate: when errors are *shown* (validity itself is always computed) ---
+
+    fn invalid_form() -> Form {
+        Form::new()
+            .field("email", "nope", Rule::email("Invalid email"))
+            .field("password", "short", Rule::min_len(8, "Too short"))
+    }
+
+    #[test]
+    fn on_submit_hides_errors_until_submitted() {
+        // Default mode: true validity is known, but nothing is shown on a fresh form.
+        let fresh = invalid_form();
+        assert!(!fresh.is_valid(), "validity is computed regardless");
+        assert_eq!(
+            fresh.error("email"),
+            Some("Invalid email"),
+            "the error exists"
+        );
+        assert_eq!(fresh.visible_error("email"), None, "but is not shown yet");
+        assert_eq!(fresh.first_visible_invalid(), None);
+        assert!(fresh.visible_errors().is_empty());
+
+        // After a submit attempt every error shows.
+        let sent = invalid_form().submitted(true);
+        assert_eq!(sent.visible_error("email"), Some("Invalid email"));
+        assert_eq!(sent.first_visible_invalid(), Some("email"));
+        assert_eq!(sent.visible_errors().len(), 2);
+    }
+
+    #[test]
+    fn always_shows_every_error_at_once() {
+        let report = invalid_form().autovalidate(AutovalidateMode::Always);
+        assert_eq!(report.visible_error("email"), Some("Invalid email"));
+        assert_eq!(report.visible_error("password"), Some("Too short"));
+        assert_eq!(report.first_visible_invalid(), Some("email"));
+    }
+
+    #[test]
+    fn on_interaction_shows_only_touched_fields_then_all_on_submit() {
+        // Only the field the reader has touched shows its error.
+        let touched = invalid_form()
+            .autovalidate(AutovalidateMode::OnInteraction)
+            .interacted(["password"]);
+        assert_eq!(
+            touched.visible_error("email"),
+            None,
+            "untouched stays quiet"
+        );
+        assert_eq!(touched.visible_error("password"), Some("Too short"));
+        assert_eq!(
+            touched.first_visible_invalid(),
+            Some("password"),
+            "the first *shown* invalid, not the first invalid"
+        );
+
+        // A submit attempt reveals the rest, including the untouched email.
+        let sent = invalid_form()
+            .autovalidate(AutovalidateMode::OnInteraction)
+            .interacted(["password"])
+            .submitted(true);
+        assert_eq!(sent.visible_error("email"), Some("Invalid email"));
+        assert_eq!(sent.first_visible_invalid(), Some("email"));
     }
 }
