@@ -281,6 +281,11 @@ any release may break.
   new items arrive) gains a separator between each pair of items that animates with them: removing an
   item folds the separator that followed it away too, and there is no separator after the last. The
   animated counterpart of `ListView::separated`.
+- **`TweenAnimationBuilder`** (J893). The generic implicit animation: animate any `Lerp` value — an
+  `f32`, a `Color`, anything that interpolates — from `begin` to `end` and rebuild a child from the
+  current value, for a quantity none of the named `Animated*` widgets covers (a count, a custom
+  blend, a gauge's needle). A change of target rebases from the value shown now, so a moving target
+  is continuous rather than a jump. The reference's `TweenAnimationBuilder`.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

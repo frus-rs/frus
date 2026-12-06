@@ -1151,6 +1151,83 @@ impl<Msg: Clone + 'static> Widget<Msg> for AnimatedFractionallySizedBox<Msg> {
     }
 }
 
+/// **Animates any value** from one state to the next and rebuilds a child from it — the
+/// generic implicit animation, for a quantity none of the named `Animated*` widgets covers (a
+/// count, a custom colour blend, a gauge's needle). The reference's `TweenAnimationBuilder`.
+///
+/// Give the value where the animation starts (`begin`), the value it is heading to (`end`), a
+/// `duration` and a `curve`, and a `build` that turns the current value into a widget. The
+/// value travels `begin → end` the first time it is shown; after that, **a change of `end`
+/// rebases the animation from wherever it is now** and runs to the new target, so a target that
+/// moves mid-flight is continuous rather than a jump. `build` is called every frame while it
+/// moves, with the interpolated value.
+///
+/// Any [`Lerp`] value works — an `f32`, a [`Color`], anything that interpolates — so the common
+/// case ("animate this number and draw from it") needs no bespoke widget.
+///
+/// ```
+/// use frus_core::{Curve, Lerp};
+/// use frus_widgets::{Text, TweenAnimationBuilder};
+///
+/// let target = 42.0_f32;
+/// let counter = TweenAnimationBuilder::new(0.0, target, 0.4, Curve::ease_out(), |value: f32| {
+///     Text::new(format!("{:.0}", value))
+/// });
+/// # let _ = counter;
+/// ```
+pub struct TweenAnimationBuilder;
+
+impl TweenAnimationBuilder {
+    /// Animates `begin → end` (and, on a later change of `end`, from the current value to the new
+    /// `end`) over `duration` seconds along `curve`, rebuilding with `build(value)` each frame.
+    //
+    // Returns a `Component`, not `Self`: this type is only the Flutter-familiar name for the
+    // factory, and the thing built is the component that drives the animation.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new<T, W>(
+        begin: T,
+        end: T,
+        duration: f32,
+        curve: Curve,
+        build: impl Fn(T) -> W + 'static,
+    ) -> crate::Component
+    where
+        T: frus_core::Lerp + PartialEq + 'static,
+        W: Widget + 'static,
+    {
+        let duration = duration.max(0.0);
+        crate::component::component(move |cx| {
+            // A unit controller is the eased **progress** (0 → 1); the value is the tween read
+            // at that progress. `begin`/`end` are kept across rebuilds so a change of target can
+            // rebase from where the value is now (`use_animation_controller` and `use_ref` both
+            // persist by the component's identity).
+            let progress = cx.use_animation_controller(frus_core::AnimationController::unit);
+            let from = cx.use_ref(|| begin);
+            let seen_end = cx.use_ref(|| end);
+            let mounted = cx.use_ref(|| false);
+
+            if !mounted.get() {
+                mounted.set(true);
+                if begin == end {
+                    progress.set_value(1.0); // already there: no entrance
+                } else {
+                    progress.forward(duration, curve.clone()); // travel begin → end once
+                }
+            } else if seen_end.get() != end {
+                // The target moved: carry on from the value shown now, towards the new end.
+                let now = from.get().lerp(seen_end.get(), progress.value());
+                from.set(now);
+                seen_end.set(end);
+                progress.set_value(0.0);
+                progress.forward(duration, curve.clone());
+            }
+
+            let value = from.get().lerp(end, progress.value());
+            Box::new(build(value)) as Box<dyn Widget>
+        })
+    }
+}
+
 #[cfg(test)]
 mod implicit_tests {
     use super::*;
@@ -1857,6 +1934,89 @@ mod implicit_tests {
         assert!(
             (at.x - 80.0).abs() < 0.5 && (at.y - 40.0).abs() < 0.5,
             "{at:?}"
+        );
+    }
+
+    // --- TweenAnimationBuilder: a generic value animated into a builder. ---
+
+    /// Builds the component tree through one frame of the component lifecycle.
+    fn tween_frame(
+        rt: &Runtime,
+        tree: &dyn Widget<crate::Callback>,
+        theme: &Theme,
+    ) -> crate::ui::Ui<crate::Callback> {
+        rt.states.begin_build();
+        crate::build_deferred(tree, theme, rt);
+        let ui = build_ui(tree, frus_core::Size::new(200.0, 100.0), rt, theme);
+        rt.states.end_frame();
+        ui
+    }
+
+    /// The single number the tree drew, parsed back from its text.
+    fn drawn_number(ui: &crate::ui::Ui<crate::Callback>) -> f32 {
+        ui.scene()
+            .primitives()
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { text, .. } => text.parse::<f32>().ok(),
+                _ => None,
+            })
+            .expect("a numeric text")
+    }
+
+    /// **Mounts at begin, travels, arrives at end.**
+    #[test]
+    fn tween_animation_builder_travels_begin_to_end() {
+        let rt = Runtime::default();
+        let theme = Theme::default();
+        let tree = || {
+            TweenAnimationBuilder::new(0.0_f32, 100.0, 0.2, Curve::Linear, |v: f32| {
+                Text::new(format!("{v:.2}"))
+            })
+        };
+        assert_eq!(
+            drawn_number(&tween_frame(&rt, &tree(), &theme)),
+            0.0,
+            "mounts at begin"
+        );
+        crate::tick_animations(0.1); // half of a 0.2 s linear run
+        let mid = drawn_number(&tween_frame(&rt, &tree(), &theme));
+        assert!((mid - 50.0).abs() < 2.0, "halfway: {mid}");
+        crate::tick_animations(0.2); // past the end
+        let end = drawn_number(&tween_frame(&rt, &tree(), &theme));
+        assert!((end - 100.0).abs() < 0.5, "arrived: {end}");
+    }
+
+    /// **A target that moves mid-flight is continuous**: it carries on from where it is rather
+    /// than jumping back to begin.
+    #[test]
+    fn tween_animation_builder_rebases_on_a_new_target() {
+        let rt = Runtime::default();
+        let theme = Theme::default();
+        let to = |end: f32| {
+            move || {
+                TweenAnimationBuilder::new(0.0_f32, end, 0.2, Curve::Linear, |v: f32| {
+                    Text::new(format!("{v:.2}"))
+                })
+            }
+        };
+        // Head towards 100, reach halfway (~50).
+        tween_frame(&rt, &to(100.0)(), &theme);
+        crate::tick_animations(0.1);
+        let mid = drawn_number(&tween_frame(&rt, &to(100.0)(), &theme));
+        assert!((mid - 50.0).abs() < 2.0, "halfway to 100: {mid}");
+        // The target drops to 0: the next frame stays near 50, not a jump back to begin.
+        let after = drawn_number(&tween_frame(&rt, &to(0.0)(), &theme));
+        assert!(
+            (after - mid).abs() < 2.0,
+            "continuous from {mid}, got {after}"
+        );
+        // Then it travels to the new target.
+        crate::tick_animations(0.2);
+        let settled = drawn_number(&tween_frame(&rt, &to(0.0)(), &theme));
+        assert!(
+            settled.abs() < 0.5,
+            "arrived at the new target 0: {settled}"
         );
     }
 }

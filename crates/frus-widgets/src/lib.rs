@@ -336,7 +336,7 @@ pub use align::{Aligned, Center};
 pub use animated::{
     AnimatedAlign, AnimatedContainer, AnimatedDefaultTextStyle, AnimatedFractionallySizedBox,
     AnimatedOpacity, AnimatedPadding, AnimatedPositioned, AnimatedRotation, AnimatedScale,
-    AnimatedSlide, Opacity,
+    AnimatedSlide, Opacity, TweenAnimationBuilder,
 };
 pub use animatedsize::{AnimatedSize, SizeAnimation};
 pub use animationhandle::{decorative_animations_moving, tick_animations, AnimationHandle};
