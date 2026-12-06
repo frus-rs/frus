@@ -48,7 +48,9 @@ impl Axis {
 /// own therefore pads its two ends, inside the viewport, by what the surface says is still
 /// covered along the axis it scrolls ([`MediaQuery::padding`](crate::MediaQuery)): the
 /// content scrolls under the translucent bar, and the last of it can still be scrolled
-/// clear of the bar. Its sides are left to a [`SafeArea`](crate::SafeArea). What is under
+/// clear of the bar. Its sides are not its business: a scaffold's body is already placed
+/// clear of the side bars (milestone 897), and elsewhere a [`SafeArea`](crate::SafeArea)
+/// keeps them. What is under
 /// it is told the ends were dealt with, so a scroll area or a `SafeArea` inside does not
 /// pad for them a second time.
 ///

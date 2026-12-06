@@ -310,6 +310,13 @@ any release may break.
   desktops and iOS answer `Unsupported` for now. Checked on an Android phone: a network fix and
   then a satellite fix, location turned off, permission refused, and the providers let go of
   once the watch is dropped. Closes T-30 of the audit.
+- **The scaffold's body keeps clear of the side bars** (J897). On a phone turned to landscape
+  the navigation bar sits on one side, and a page's body used to run under it, hiding the end
+  of its lines and the edges of its cards behind the navigation buttons. The body is now placed
+  inside the side insets, as the app bar and the bottom bar already were, and is told there is
+  nothing left to avoid there. The background still runs edge to edge.
+  `Scaffold::extend_body_sides(true)` runs the body under the side bars as before, for a map or
+  a full-bleed image. Found on an Android device in landscape.
 - **Fix: a shrink-wrapped scroll view clipped its wrapping content** (J888). A
   `SingleChildScrollView` that sizes its scroll axis to its content — one whose content is
   shorter than the room it is given, such as a `Scaffold` body — measured that content with its

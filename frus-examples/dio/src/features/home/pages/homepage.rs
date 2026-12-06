@@ -29,6 +29,9 @@ impl StatelessWidget for HomePage {
                     .leading(Icon::new(icon).color(theme.primary))
                     .title(title)
                     .subtitle(subtitle)
+                    // Room for the subtitle to wrap: on a narrow phone a two-line tile cuts
+                    // it short with an ellipsis.
+                    .three_line()
                     .trailing(Icon::new(Icons::CHEVRON_RIGHT).color(theme.muted))
                     .on_tap(Callback::new(move || router.push(&location))),
             )
