@@ -90,6 +90,7 @@ pub struct GuidePurchases;
 #[cfg(all(
     doctest,
     feature = "file-dialogs",
+    feature = "file-picker",
     feature = "notifications",
     feature = "tray",
     feature = "taskbar",
@@ -222,6 +223,21 @@ pub use frus_shell::{FrameObserver, SurfaceFormat, SurfaceFrame, TextureSurface}
     not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
 ))]
 pub use frus_shell::FileDialog;
+
+/// **Picking files and photos on every platform** (feature `file-picker`, milestone 907): a
+/// [`FilePicker`] shows the system's picker (the document or photo picker on Android, a file
+/// input on the web, the open dialog on the desktops) and answers [`PickedFile`]s to read.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
+/// for photo in frus::FilePicker::new().images().pick().await? {
+///     let bytes = photo.read().await?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "file-picker")]
+pub use frus_shell::{FileKind, FilePicker, PickError, PickedFile};
 
 /// **frus's own wgpu**: the version the renderer draws with, for a [`GpuPass`]. An application
 /// uses `frus::wgpu` rather than depending on `wgpu` itself, so the two never disagree.

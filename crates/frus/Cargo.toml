@@ -105,6 +105,8 @@ video = ["frus-shell/video"]
 # (milestone 807). Off by default. Google Play Billing on Android (`frus build` adds the Billing
 # Library to the package); elsewhere every call answers `PurchaseError::Unsupported`.
 purchases = ["frus-shell/purchases"]
+# Picking files and photos on every platform: `FilePicker` (milestone 907). Off by default.
+file-picker = ["frus-shell/file-picker"]
 default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]
 # Decoding embedded PNG/JPEG: `Image::memory` and `asset!`. Part of `default`;
 # dropping it leaves both reporting a missing decoder rather than panicking.

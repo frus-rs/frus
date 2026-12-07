@@ -9,12 +9,13 @@ Most are optional features, so an application that does not use them does not ca
 
 ```toml
 [dependencies]
-frus = { version = "0.6", features = ["file-dialogs", "notifications", "tray", "taskbar", "global-shortcuts", "secure-store"] }
+frus = { version = "0.6", features = ["file-dialogs", "file-picker", "notifications", "tray", "taskbar", "global-shortcuts", "secure-store"] }
 ```
 
 | Service | Feature | Desktop | Android | Web |
 | --- | --- | --- | --- | --- |
 | [File dialogs](#picking-a-file) | `file-dialogs` | ✓ | — | — |
+| [Files and photos, everywhere](#files-and-photos-on-every-platform) | `file-picker` | ✓ | ✓ | ✓ |
 | [Files dropped on the window](#files-dropped-on-the-window) | — | ✓ | — | — |
 | [Notifications](#notifications) | `notifications` | ✓ | ✓ | ✓ |
 | [Tray icon](#the-tray) | `tray` | ✓ | — | — |
@@ -68,6 +69,53 @@ fn open_picture() -> Box<dyn Widget> {
 
 Asked for on the interface's thread, a dialog is refused — it answers as if cancelled and logs
 where to call it from — because showing it there would stop every frame until it closed.
+
+## Files and photos on every platform
+
+`FilePicker` asks for files with each platform's own picker and is `async`, so it works the same
+on a phone, in a page and on a desktop. `pick()` answers the files chosen, none when the person
+cancelled; each `PickedFile` has a `name()`, a `size()`, a `mime_type()`, and `read()` for its
+bytes:
+
+```rust
+use frus::{component, Button, Column, FilePicker, Text, Widget};
+
+fn choose_avatar() -> Box<dyn Widget> {
+    Box::new(component(|cx| {
+        let shown = cx.use_state(|| String::from("No picture yet"));
+        let store = shown.clone();
+        let choose = cx.async_callback(move || {
+            let store = store.clone();
+            async move {
+                let Ok(files) = FilePicker::new().images().pick().await else {
+                    return;
+                };
+                if let Some(photo) = files.first() {
+                    let size = photo.read().await.map(|b| b.len()).unwrap_or(0);
+                    store.set(format!("{} ({size} bytes)", photo.name()));
+                }
+            }
+        });
+        Box::new(
+            Column::new()
+                .spacing(12.0)
+                .child(Button::new("Choose a picture").on_press(choose))
+                .child(Text::new(shown.get())),
+        )
+    }))
+}
+```
+
+`images()`, `videos()` and `media()` offer pictures, videos or both; `extensions(&["pdf"])`
+narrows any file to those types; `multiple()` lets the person choose several. `save_to(path)`
+copies a file into the application's own folders without holding it in memory, as an
+application keeps what it was given.
+
+| Platform | The picker | A file is |
+| --- | --- | --- |
+| Android | The document picker; for pictures and videos from Android 13, the photo picker. No permission: the person's choice is the permission. | A `content://` address (`uri()`), read through the system. |
+| Web | The browser's, through a file input (on a phone, its camera and gallery choices too). | The browser's file. `save_to` has nowhere to write. |
+| Windows, macOS, Linux | The open dialog above, shown from a thread made for waiting. | A path (`path()`). |
 
 ## Files dropped on the window
 

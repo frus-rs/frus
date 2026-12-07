@@ -253,6 +253,11 @@ mod audio;
 // Recording from the microphone (feature `audio`, milestone 903).
 #[cfg(feature = "audio")]
 mod audio_recorder;
+// Picking files and photos everywhere (feature `file-picker`, milestone 907).
+#[cfg(all(feature = "file-picker", target_os = "android"))]
+mod android_picker;
+#[cfg(feature = "file-picker")]
+mod file_picker;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;
@@ -451,6 +456,10 @@ pub use auth::{auth_session, AuthError, AuthRequest, AuthTokens, DEFAULT_AUTH_TI
 /// A SQLite database (feature `sqlite`, milestone 795): [`database()`], [`Database`].
 #[cfg(feature = "sqlite")]
 pub use database::{database, Database, DatabaseBuilder, DatabaseError, Row};
+/// Picking files and photos on every platform (feature `file-picker`, milestone 907):
+/// [`FilePicker`], [`PickedFile`].
+#[cfg(feature = "file-picker")]
+pub use file_picker::{FileKind, FilePicker, PickError, PickedFile};
 /// In-app purchases (feature `purchases`, milestone 807): [`Purchases`], [`FakeStore`].
 #[cfg(feature = "purchases")]
 pub use purchases::{

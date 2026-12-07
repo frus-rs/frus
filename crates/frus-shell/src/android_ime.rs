@@ -163,6 +163,9 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // And video playback (milestone 797), loaded with the first clip.
     #[cfg(feature = "video")]
     crate::video::remember(&mut env, &loader, &activity);
+    // And the file and photo pickers (milestone 907), loaded with the first one shown.
+    #[cfg(feature = "file-picker")]
+    crate::android_picker::remember(&mut env, &loader, &activity);
     // And in-app purchases (milestone 807), loaded when the application first asks for them.
     #[cfg(feature = "purchases")]
     crate::purchases::remember(&mut env, &loader, &activity);

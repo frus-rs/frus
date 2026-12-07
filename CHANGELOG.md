@@ -242,6 +242,17 @@ any release may break.
   `MediaPlayer`, Windows's media engine, the page's media element), so it streams, seeks and
   plays the platform's formats; macOS, iOS and Linux answer `Unsupported` for now. A new guide,
   "Playing sound".
+- **Picking files and photos on every platform** (J907). `FilePicker` (feature `file-picker`)
+  shows the platform's own picker, and `pick().await` answers `PickedFile`s, each with a name, a
+  size, a type, `read()` and `save_to(path)`.
+  - Builders: `images()`, `videos()`, `media()`, `extensions(..)`, `multiple()`.
+  - **Android**: the document picker, or the photo picker for media from Android 13. It needs
+    no permission and runs through an 8.6 KB dex compiled in with the feature.
+  - **The web**: a file input.
+  - **The desktops**: the open dialog, from a waiting thread.
+
+  Cancelling is an empty list. Checked on a phone: two images picked, read and copied, and a
+  cancelled picker.
 
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following

@@ -34,6 +34,15 @@ hot-reload = ["dep:dioxus-devtools", "dep:serde_json", "frus-widgets/hot-reload"
 # The system's file dialogs: `FileDialog` (milestone 698). Desktop only; off by default, as it
 # brings the desktop portal's D-Bus client on Linux.
 file-dialogs = ["dep:rfd"]
+# Picking files and photos on every platform: `FilePicker` (milestone 907). The desktops show
+# the dialogs above; Android its document and photo pickers through a small bridge dex; the web
+# a file input. Off by default.
+file-picker = [
+    "file-dialogs",
+    "dep:async-channel",
+    "web-sys/File",
+    "web-sys/FileList",
+]
 # The system's notifications: `SystemNotification` (milestones 701 to 704). The desktop,
 # Android and the Web; off by default, as it brings the D-Bus client on Linux and the toast
 # bindings on Windows.
