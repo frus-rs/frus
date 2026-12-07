@@ -892,6 +892,15 @@ pub struct TooltipTheme {
     pub radius: Option<f32>,
     /// How wide the bubble may get before the label wraps.
     pub max_width: Option<f32>,
+    /// How long a mouse rests on the child before the bubble shows, in seconds. Unset,
+    /// none: it shows at once.
+    pub wait_duration: Option<f32>,
+    /// How long the bubble stays after a finger lifts, in seconds. Unset, 1.5.
+    pub show_duration: Option<f32>,
+    /// How long the bubble stays after a mouse leaves the child, in seconds. Unset, 0.1.
+    pub exit_duration: Option<f32>,
+    /// What brings the bubble up under a finger. Unset, a long press.
+    pub trigger_mode: Option<crate::TooltipTriggerMode>,
 }
 
 /// Defaults for [`ExpansionPanelList`](crate::ExpansionPanelList).

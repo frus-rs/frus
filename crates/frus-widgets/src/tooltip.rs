@@ -36,6 +36,184 @@ const MAX_WIDTH: f32 = 320.0;
 /// one, and it reads as attached to what it describes rather than as another panel.
 const RADIUS: f32 = 4.0;
 
+/// How long a mouse rests on the child before the bubble shows, in seconds, when neither the
+/// tooltip nor the theme says: none, as in the reference (`tooltip.dart:394`).
+pub const TOOLTIP_WAIT_DURATION: f32 = 0.0;
+/// How long the bubble stays once the finger that brought it up has lifted, in seconds
+/// (`tooltip.dart:392`).
+pub const TOOLTIP_SHOW_DURATION: f32 = 1.5;
+/// How long the bubble stays once a mouse has left the child, in seconds
+/// (`tooltip.dart:393`): long enough that a pointer slipping off the edge for a moment
+/// does not make it flicker.
+pub const TOOLTIP_EXIT_DURATION: f32 = 0.1;
+
+/// **What brings a tooltip up under a finger.** A mouse always shows it by resting on the
+/// child; this says what a touch does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TooltipTriggerMode {
+    /// A finger held on the child past the long-press delay — the default. A tap shows
+    /// nothing, so a tooltip never flashes over the button it was tapping.
+    #[default]
+    LongPress,
+    /// A tap on the child. For a child that does nothing else when tapped, such as an
+    /// information icon.
+    Tap,
+    /// Nothing a finger does: the application shows it with [`Tooltip::open`].
+    Manual,
+}
+
+/// **The timing of a tooltip**, as a widget gives it to the walk
+/// ([`Widget::tooltip_timing`]). Every duration is in seconds, and unset is the theme's, then
+/// the framework's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TooltipTiming {
+    /// How long a mouse rests on the child before the bubble shows.
+    pub wait_duration: Option<f32>,
+    /// How long the bubble stays after the finger that brought it up lifts.
+    pub show_duration: Option<f32>,
+    /// How long the bubble stays after a mouse leaves the child.
+    pub exit_duration: Option<f32>,
+    /// What brings the bubble up under a finger.
+    pub trigger_mode: Option<TooltipTriggerMode>,
+    /// Whether the bubble shows, when the application says so itself; `None` leaves it to
+    /// the pointer.
+    pub open: Option<bool>,
+}
+
+/// The timing of one tooltip, resolved against the theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TipDelays {
+    pub(crate) wait: f32,
+    pub(crate) show: f32,
+    pub(crate) exit: f32,
+    pub(crate) trigger: TooltipTriggerMode,
+}
+
+impl TooltipTiming {
+    /// The caller's timing, then the theme's, then the framework's.
+    pub(crate) fn resolve(&self, theme: &Theme) -> TipDelays {
+        let t = &theme.widgets.tooltip;
+        TipDelays {
+            wait: self
+                .wait_duration
+                .or(t.wait_duration)
+                .unwrap_or(TOOLTIP_WAIT_DURATION),
+            show: self
+                .show_duration
+                .or(t.show_duration)
+                .unwrap_or(TOOLTIP_SHOW_DURATION),
+            exit: self
+                .exit_duration
+                .or(t.exit_duration)
+                .unwrap_or(TOOLTIP_EXIT_DURATION),
+            trigger: self.trigger_mode.or(t.trigger_mode).unwrap_or_default(),
+        }
+    }
+}
+
+/// What a delay may fall short by and still be over: the clock is an `f32` of seconds, in
+/// which `2.1 - 2.0` is a hair under `0.1`.
+const CLOCK_SLACK: f32 = 1e-4;
+
+/// **What the runtime keeps about one tooltip** between frames: whether its child was under
+/// the pointer and since when, whether the bubble shows, and until when once a finger has
+/// lifted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TipIntent {
+    pub(crate) over: bool,
+    pub(crate) since: f32,
+    pub(crate) shown: bool,
+    pub(crate) until: Option<f32>,
+}
+
+/// What the pointer is doing this frame, as far as one tooltip is concerned.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TipInput {
+    /// The tooltip's child is the hovered widget.
+    pub(crate) over: bool,
+    /// Some pointer is in the window: a mouse inside it, or a finger down.
+    pub(crate) present: bool,
+    /// That pointer, or the last one, is a finger.
+    pub(crate) touch: bool,
+    /// The finger down has rested past the long-press delay.
+    pub(crate) held: bool,
+}
+
+/// One frame of a tooltip's timing, at time `now`. Returns whether a delay is still
+/// **running**, and so whether another frame is needed.
+///
+/// - A mouse shows the bubble once it has rested `wait` seconds on the child, and hides it
+///   `exit` seconds after leaving.
+/// - A finger shows it on a long press, or on a tap in [`TooltipTriggerMode::Tap`]; the
+///   bubble stays `show` seconds after the finger lifts. A finger coming down anywhere else
+///   hides it at once.
+pub(crate) fn step_tip(intent: &mut TipIntent, input: TipInput, now: f32, d: TipDelays) -> bool {
+    if input.touch {
+        if !input.present {
+            // The finger lifted. Off the child it had been on: what it brought up stays for
+            // the show duration, and a tap brings it up in the tap mode.
+            if intent.over {
+                intent.over = false;
+                intent.since = now;
+                if intent.shown || d.trigger == TooltipTriggerMode::Tap {
+                    intent.shown = true;
+                    intent.until = Some(now + d.show);
+                }
+            }
+            return match intent.until {
+                Some(until) if intent.shown && now + CLOCK_SLACK >= until => {
+                    intent.shown = false;
+                    intent.until = None;
+                    false
+                }
+                Some(_) if intent.shown => true,
+                _ => false,
+            };
+        }
+        if input.over {
+            if !intent.over {
+                intent.over = true;
+                intent.since = now;
+            }
+            if input.held && d.trigger == TooltipTriggerMode::LongPress {
+                intent.shown = true;
+            }
+            // Held under the finger, it stays: its clock starts again when it lifts.
+            if intent.shown {
+                intent.until = None;
+            }
+        } else {
+            // Down somewhere else: whatever showed goes, as a touch elsewhere dismisses it.
+            intent.over = false;
+            intent.shown = false;
+            intent.until = None;
+        }
+        return false;
+    }
+    // A mouse.
+    intent.until = None;
+    if input.over != intent.over {
+        intent.over = input.over;
+        intent.since = now;
+    }
+    let elapsed = now - intent.since;
+    if input.over && !intent.shown {
+        if elapsed + CLOCK_SLACK >= d.wait {
+            intent.shown = true;
+            return false;
+        }
+        return true;
+    }
+    if !input.over && intent.shown {
+        if elapsed + CLOCK_SLACK >= d.exit {
+            intent.shown = false;
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 /// **A short label that appears while a pointer rests on something.**
 ///
 /// ```ignore
@@ -47,14 +225,22 @@ const RADIUS: f32 = 4.0;
 /// and costs nothing, which is what lets a caller write
 /// `Tooltip::new(maybe_hint).child(..)` without branching.
 ///
-/// # What this cannot do yet
+/// # When it shows
 ///
-/// The reference's `waitDuration`, `showDuration`, `exitDuration` and `triggerMode` are
-/// **not** here. All four are about *time*: how long a pointer must rest before the
-/// bubble appears, how long it stays, and whether a long press brings it up on a touch
-/// screen. The framework shows the bubble while the anchor is hovered and hides it when
-/// the pointer leaves, which is the whole of what the overlay system can express today.
-/// See the roadmap.
+/// A **mouse** shows the bubble once it has rested on the child for
+/// [`wait_duration`](Self::wait_duration) (none by default), and hides it
+/// [`exit_duration`](Self::exit_duration) after leaving (a tenth of a second). A **finger**
+/// shows it on a long press, or on a tap with [`TooltipTriggerMode::Tap`]; the bubble then
+/// stays [`show_duration`](Self::show_duration) after the finger lifts (a second and a
+/// half), and a touch anywhere else hides it at once. [`open`](Self::open) takes it out of
+/// the pointer's hands. The runtime keeps the clock: an application needs no timer.
+///
+/// ```ignore
+/// Tooltip::new("What this field is for")
+///     .trigger_mode(TooltipTriggerMode::Tap)
+///     .show_duration(3.0)
+///     .child(Icon::new(Icons::INFO))
+/// ```
 pub struct Tooltip<Msg = crate::callback::Callback> {
     /// `[child]`, or `[child, bubble]` when there is something to show.
     children: Vec<Box<dyn Widget<Msg>>>,
@@ -70,6 +256,7 @@ pub struct Tooltip<Msg = crate::callback::Callback> {
     padding: Option<Insets>,
     shape: Option<ShapeBorder>,
     max_width: Option<f32>,
+    timing: TooltipTiming,
 }
 
 impl<Msg: Clone + 'static> Tooltip<Msg> {
@@ -91,7 +278,48 @@ impl<Msg: Clone + 'static> Tooltip<Msg> {
             padding: None,
             shape: None,
             max_width: None,
+            timing: TooltipTiming::default(),
         }
+    }
+
+    /// **How long a mouse rests** on the child before the bubble shows, in seconds, over
+    /// the theme's and none.
+    #[must_use]
+    pub fn wait_duration(mut self, seconds: f32) -> Self {
+        self.timing.wait_duration = Some(seconds.max(0.0));
+        self
+    }
+
+    /// **How long the bubble stays after a finger lifts**, in seconds, over the theme's and
+    /// 1.5.
+    #[must_use]
+    pub fn show_duration(mut self, seconds: f32) -> Self {
+        self.timing.show_duration = Some(seconds.max(0.0));
+        self
+    }
+
+    /// **How long the bubble stays after a mouse leaves** the child, in seconds, over the
+    /// theme's and 0.1.
+    #[must_use]
+    pub fn exit_duration(mut self, seconds: f32) -> Self {
+        self.timing.exit_duration = Some(seconds.max(0.0));
+        self
+    }
+
+    /// **What brings the bubble up under a finger**, over the theme's and a long press. A
+    /// mouse shows it by resting on the child whatever this says.
+    #[must_use]
+    pub fn trigger_mode(mut self, mode: TooltipTriggerMode) -> Self {
+        self.timing.trigger_mode = Some(mode);
+        self
+    }
+
+    /// **Shows the bubble, or hides it, whatever the pointer does**: for a tooltip the
+    /// application brings up itself, as [`TooltipTriggerMode::Manual`] expects.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.timing.open = Some(open);
+        self
     }
 
     /// The widget the tooltip describes.
@@ -235,6 +463,17 @@ impl<Msg: Clone> Widget<Msg> for Tooltip<Msg> {
         self.children
             .get(1)
             .map(|bubble| (bubble.as_ref(), Placement::Tooltip))
+    }
+
+    fn tooltip_timing(&self) -> Option<TooltipTiming> {
+        Some(self.timing)
+    }
+
+    /// A region the pointer enters and leaves, with no cursor of its own: so that the shell
+    /// draws a frame when a mouse comes onto a child that is no press target — an icon, a
+    /// label — whose bubble would otherwise wait for something else to move.
+    fn hover_region(&self) -> Option<crate::HoverRegion> {
+        (self.children.len() > 1).then(crate::HoverRegion::default)
     }
 
     /// A tooltip **says** what it says. Without this the bubble is a picture: the label
@@ -569,6 +808,7 @@ mod tests {
         let shows = |pointer_touch: bool, dwell: bool| {
             let mut rt = Runtime::default();
             rt.input.hovered = Some(anchor);
+            rt.input.pointer = Some(frus_core::Point::new(5.0, 5.0));
             rt.input.pointer_touch = pointer_touch;
             rt.input.touch_dwell_elapsed = dwell;
             let ui = build_ui(&tip, size, &rt, &Theme::default());
@@ -589,6 +829,238 @@ mod tests {
         assert!(
             shows(true, true),
             "a finger rested past the long-press delay shows the tooltip, as a hold does"
+        );
+    }
+
+    const DELAYS: TipDelays = TipDelays {
+        wait: 0.5,
+        show: 1.5,
+        exit: 0.1,
+        trigger: TooltipTriggerMode::LongPress,
+    };
+
+    fn mouse(over: bool) -> TipInput {
+        TipInput {
+            over,
+            present: true,
+            touch: false,
+            held: false,
+        }
+    }
+
+    fn finger(over: bool, held: bool) -> TipInput {
+        TipInput {
+            over,
+            present: true,
+            touch: true,
+            held,
+        }
+    }
+
+    const LIFTED: TipInput = TipInput {
+        over: false,
+        present: false,
+        touch: true,
+        held: false,
+    };
+
+    /// **A mouse waits, then shows, then lingers.** The bubble shows once the pointer has
+    /// rested the wait duration, and stays the exit duration after it leaves, so a pointer
+    /// slipping off the edge for a moment does not make it flicker. While either clock runs,
+    /// the step asks for another frame.
+    #[test]
+    fn a_mouse_waits_before_the_bubble_and_it_lingers_after() {
+        let mut tip = TipIntent::default();
+        assert!(
+            step_tip(&mut tip, mouse(true), 1.0, DELAYS),
+            "the wait runs"
+        );
+        assert!(!tip.shown);
+        assert!(step_tip(&mut tip, mouse(true), 1.3, DELAYS));
+        assert!(!tip.shown, "0.3 s of a 0.5 s wait");
+        assert!(!step_tip(&mut tip, mouse(true), 1.5, DELAYS));
+        assert!(tip.shown, "the wait is over");
+
+        assert!(
+            step_tip(&mut tip, mouse(false), 2.0, DELAYS),
+            "the exit runs"
+        );
+        assert!(tip.shown, "it lingers");
+        assert!(!step_tip(&mut tip, mouse(false), 2.1, DELAYS));
+        assert!(!tip.shown, "and goes");
+
+        // A pointer that leaves before the wait is over brings up nothing.
+        let mut passing = TipIntent::default();
+        step_tip(&mut passing, mouse(true), 0.0, DELAYS);
+        assert!(!step_tip(&mut passing, mouse(false), 0.2, DELAYS));
+        assert!(!step_tip(&mut passing, mouse(false), 5.0, DELAYS));
+        assert!(!passing.shown);
+    }
+
+    /// **A finger brings it up with a long press, and it stays after the finger lifts**
+    /// for the show duration — there is nothing for a finger to rest on once it is off the
+    /// glass. A tap brings up nothing in the default mode.
+    #[test]
+    fn a_long_press_shows_the_bubble_until_the_show_duration_after_the_lift() {
+        let mut tip = TipIntent::default();
+        step_tip(&mut tip, finger(true, false), 0.0, DELAYS);
+        assert!(!tip.shown, "down, not yet held");
+        step_tip(&mut tip, finger(true, true), 0.5, DELAYS);
+        assert!(tip.shown, "held");
+
+        assert!(
+            step_tip(&mut tip, LIFTED, 1.0, DELAYS),
+            "the show clock runs"
+        );
+        assert!(tip.shown, "it stays after the lift");
+        assert!(step_tip(&mut tip, LIFTED, 2.4, DELAYS));
+        assert!(tip.shown);
+        assert!(!step_tip(&mut tip, LIFTED, 2.5, DELAYS));
+        assert!(!tip.shown, "1.5 s after the lift it goes");
+
+        let mut tapped = TipIntent::default();
+        step_tip(&mut tapped, finger(true, false), 0.0, DELAYS);
+        assert!(!step_tip(&mut tapped, LIFTED, 0.1, DELAYS));
+        assert!(
+            !tapped.shown,
+            "a tap on a button must not flash its tooltip"
+        );
+    }
+
+    /// **A touch anywhere else hides it at once**, the way the reference dismisses a
+    /// tooltip on the next pointer down.
+    #[test]
+    fn a_touch_elsewhere_hides_the_bubble_at_once() {
+        let mut tip = TipIntent::default();
+        step_tip(&mut tip, finger(true, false), 0.0, DELAYS);
+        step_tip(&mut tip, finger(true, true), 0.5, DELAYS);
+        step_tip(&mut tip, LIFTED, 1.0, DELAYS);
+        assert!(tip.shown);
+        assert!(!step_tip(&mut tip, finger(false, false), 1.2, DELAYS));
+        assert!(!tip.shown, "gone well before its show duration");
+    }
+
+    /// **The tap mode** brings the bubble up on a tap, for a child that does nothing else
+    /// when tapped; **the manual mode** brings it up on nothing a finger does. A mouse shows
+    /// it in both, as the trigger mode is about touch alone.
+    #[test]
+    fn the_trigger_mode_says_what_a_finger_does() {
+        let tap = TipDelays {
+            trigger: TooltipTriggerMode::Tap,
+            ..DELAYS
+        };
+        let mut tip = TipIntent::default();
+        step_tip(&mut tip, finger(true, false), 0.0, tap);
+        assert!(!tip.shown, "not while the finger is down");
+        assert!(step_tip(&mut tip, LIFTED, 0.1, tap));
+        assert!(tip.shown, "the tap brought it up");
+        assert!(!step_tip(&mut tip, LIFTED, 1.6, tap));
+        assert!(!tip.shown, "for the show duration");
+
+        // A finger that slid off the child before lifting — a scroll — was no tap.
+        let mut slid = TipIntent::default();
+        step_tip(&mut slid, finger(true, false), 0.0, tap);
+        step_tip(&mut slid, finger(false, false), 0.1, tap);
+        step_tip(&mut slid, LIFTED, 0.2, tap);
+        assert!(!slid.shown);
+
+        let manual = TipDelays {
+            trigger: TooltipTriggerMode::Manual,
+            ..DELAYS
+        };
+        let mut tip = TipIntent::default();
+        step_tip(&mut tip, finger(true, false), 0.0, manual);
+        step_tip(&mut tip, finger(true, true), 0.5, manual);
+        step_tip(&mut tip, LIFTED, 0.6, manual);
+        assert!(!tip.shown, "neither a hold nor a tap");
+        step_tip(&mut tip, mouse(true), 1.0, manual);
+        step_tip(&mut tip, mouse(true), 1.5, manual);
+        assert!(tip.shown, "a mouse still shows it");
+    }
+
+    /// The timing answers to the caller, then the theme, then the reference's numbers.
+    #[test]
+    fn the_timing_answers_to_the_caller_then_the_theme() {
+        let plain = Tooltip::<()>::new("hint").child(child());
+        let timing = Widget::<()>::tooltip_timing(&plain).expect("a tooltip has a timing");
+        assert_eq!(
+            timing.resolve(&Theme::default()),
+            TipDelays {
+                wait: TOOLTIP_WAIT_DURATION,
+                show: TOOLTIP_SHOW_DURATION,
+                exit: TOOLTIP_EXIT_DURATION,
+                trigger: TooltipTriggerMode::LongPress,
+            }
+        );
+        assert_eq!(
+            (
+                TOOLTIP_WAIT_DURATION,
+                TOOLTIP_SHOW_DURATION,
+                TOOLTIP_EXIT_DURATION
+            ),
+            (0.0, 1.5, 0.1)
+        );
+
+        let mut themed = Theme::default();
+        themed.widgets.tooltip.wait_duration = Some(0.4);
+        themed.widgets.tooltip.trigger_mode = Some(TooltipTriggerMode::Tap);
+        let told = Tooltip::<()>::new("hint")
+            .child(child())
+            .wait_duration(0.2)
+            .show_duration(3.0)
+            .exit_duration(-1.0);
+        let resolved = Widget::<()>::tooltip_timing(&told)
+            .unwrap()
+            .resolve(&themed);
+        assert_eq!(resolved.wait, 0.2, "the caller's over the theme's");
+        assert_eq!(resolved.show, 3.0);
+        assert_eq!(resolved.exit, 0.0, "a negative duration is none");
+        assert_eq!(resolved.trigger, TooltipTriggerMode::Tap, "the theme's");
+    }
+
+    /// **Through the walk**: the runtime keeps the clock, frame to frame. A mouse on the
+    /// child shows the bubble after the wait; off it, the bubble lingers the exit duration;
+    /// and [`Tooltip::open`] decides alone.
+    #[test]
+    fn the_walk_keeps_the_tooltip_s_clock() {
+        let size = Size::new(300.0, 200.0);
+        let anchor = crate::WidgetId::ROOT.child(0);
+        let shows = |tip: &Tooltip<()>, rt: &Runtime| {
+            build_ui(tip, size, rt, &Theme::default())
+                .scene()
+                .primitives()
+                .iter()
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text == "HINT"))
+        };
+        let tip = Tooltip::<()>::new("HINT")
+            .wait_duration(0.5)
+            .child(Text::new("x"));
+        let mut rt = Runtime::default();
+        rt.input.hovered = Some(anchor);
+        rt.input.pointer = Some(frus_core::Point::new(5.0, 5.0));
+        rt.time = 10.0;
+        assert!(!shows(&tip, &rt), "the wait has started");
+        rt.time = 10.6;
+        assert!(shows(&tip, &rt), "the wait is over");
+        rt.input.hovered = None;
+        rt.input.pointer = Some(frus_core::Point::new(250.0, 150.0));
+        rt.time = 11.0;
+        assert!(shows(&tip, &rt), "it lingers off the child");
+        rt.time = 11.2;
+        assert!(!shows(&tip, &rt), "and goes");
+        assert!(
+            rt.tooltips.borrow().is_empty(),
+            "a tooltip at rest is forgotten"
+        );
+
+        let pinned = Tooltip::<()>::new("HINT").open(true).child(Text::new("x"));
+        assert!(shows(&pinned, &Runtime::default()), "open(true) shows it");
+        let mut hovered = Runtime::default();
+        hovered.input.hovered = Some(anchor);
+        let shut = Tooltip::<()>::new("HINT").open(false).child(Text::new("x"));
+        assert!(
+            !shows(&shut, &hovered),
+            "open(false) hides it under a mouse"
         );
     }
 

@@ -7125,9 +7125,15 @@ impl<A: Application> App<A> {
             return;
         }
         self.win.tooltip_dwell_deadline = None;
-        let resting = self.win.runtime.input.pointer_touch
-            && self.win.runtime.input.hovered.is_some()
-            && self.win.drag.is_none();
+        // Still down, and not dragging: a press inside a scroll view holds its list from the
+        // start, which is no drag until the finger moves. Whatever it rests on — a button, or
+        // an icon that is no press target — the tooltip decides whether it is its child.
+        let still = matches!(
+            self.win.drag,
+            None | Some(Drag::Scroll { moved: false, .. })
+        );
+        let resting =
+            self.win.runtime.input.pointer_touch && self.win.hover.at().is_some() && still;
         if resting && !self.win.runtime.input.touch_dwell_elapsed {
             self.win.runtime.input.touch_dwell_elapsed = true;
             self.win.build_dirty = true;
@@ -7438,6 +7444,12 @@ impl<A: Application> App<A> {
         let at = point.unwrap_or(self.win.cursor);
         let local = |rect: Rect| Point::new(at.x - rect.x, at.y - rect.y);
         let before = std::mem::replace(&mut self.win.entered, now.clone());
+        // A region entered or left is a frame, whether or not it sends anything: a tooltip's
+        // child that is no press target shows its bubble from the pointer in it.
+        let ids = |list: &[(WidgetId, Rect)]| list.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        if ids(&before) != ids(&now) {
+            self.request_redraw();
+        }
         let mut events = Vec::new();
         for (id, rect) in &before {
             if !now.iter().any(|(n, _)| n == id) {
@@ -16069,6 +16081,10 @@ pub mod testing {
             // The animations' step, at the debugging speed, as the window's frame takes it;
             // the gestures and timers above stay on the driver's own clock.
             let dt = frus_widgets::dilate_frame_time(dt);
+            // The continuous clock the time-driven widgets read — a tooltip's delays, a hover
+            // card's — moved on as the window's frame moves it.
+            s.win.elapsed += dt;
+            s.win.runtime.time = s.win.elapsed;
             let mut app_animating = s.app.tick(dt);
             let settings = s
                 .platform
@@ -22286,5 +22302,110 @@ mod selectable_text_touch_tests {
     #[test]
     fn an_animation_beside_it_does_not_take_the_selection_away() {
         hold_then_drag_the_end_handle(true);
+    }
+}
+
+/// A tooltip's timing through the real event path: the press, the release, and the frames
+/// after them.
+#[cfg(test)]
+mod tooltip_timing_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Point, SizedBox, TargetPlatform, Text, Theme, Tooltip, TooltipTriggerMode, Widget,
+    };
+
+    struct Tip(TooltipTriggerMode);
+
+    impl Application for Tip {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                SizedBox::new(
+                    Tooltip::new("HINT")
+                        .trigger_mode(self.0)
+                        .child(Text::new("info").size(20.0)),
+                )
+                .width(300.0)
+                .height(400.0),
+            )
+        }
+    }
+
+    fn driver(mode: TooltipTriggerMode) -> Driver<Tip> {
+        let mut d = Driver::new(Tip(mode), 300.0, 600.0);
+        d.run(0.2);
+        d
+    }
+
+    fn shows(d: &Driver<Tip>) -> bool {
+        d.texts().iter().any(|(t, _)| t == "HINT")
+    }
+
+    fn at(d: &Driver<Tip>) -> Point {
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == "info")
+            .expect("the child");
+        Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5)
+    }
+
+    /// **A tap brings up a tap-mode tooltip, for the show duration.** The finger's press
+    /// and release reach the walk as frames do on a device, and the runtime's clock takes
+    /// the bubble away a second and a half later with no timer of the application's.
+    #[test]
+    fn a_tap_shows_a_tap_mode_tooltip_for_its_show_duration() {
+        let mut d = driver(TooltipTriggerMode::Tap);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        assert!(!shows(&d), "not while the finger is down");
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d), "the tap brought it up");
+        d.run(1.0);
+        assert!(shows(&d), "it stays after the lift");
+        d.run(0.6);
+        assert!(!shows(&d), "and goes once the show duration is over");
+    }
+
+    /// **The default mode ignores a tap**: the tooltip of a button must not flash over it
+    /// every time the button is pressed.
+    #[test]
+    fn a_tap_shows_nothing_in_the_long_press_mode() {
+        let mut d = driver(TooltipTriggerMode::LongPress);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(!shows(&d));
+    }
+
+    /// **A touch elsewhere hides it at once**, before its show duration is over.
+    #[test]
+    fn a_touch_elsewhere_hides_a_shown_tooltip() {
+        let mut d = driver(TooltipTriggerMode::Tap);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d));
+        let away = Point::new(250.0, 550.0);
+        d.press(away);
+        d.run(0.05);
+        assert!(!shows(&d), "a finger down elsewhere took it away");
+        d.release(away);
     }
 }

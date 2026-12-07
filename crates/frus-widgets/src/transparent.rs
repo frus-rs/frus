@@ -794,6 +794,10 @@ macro_rules! forward_transparent {
                 self.inner.hover_card()
             }
 
+            fn tooltip_timing(&self) -> Option<$crate::TooltipTiming> {
+                self.inner.tooltip_timing()
+            }
+
             fn anim_target(&self) -> Option<f32> {
                 self.inner.anim_target()
             }

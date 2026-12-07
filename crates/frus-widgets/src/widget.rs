@@ -1409,6 +1409,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// The **timing** of this widget's [`Placement::Tooltip`](crate::Placement::Tooltip)
+    /// overlay: how long a pointer rests before it shows, how long it stays, and what a finger
+    /// does to bring it up — see [`crate::Tooltip`]. Default: `None`, the theme's timing.
+    fn tooltip_timing(&self) -> Option<crate::TooltipTiming> {
+        None
+    }
+
     /// Target of the widget's own animated value (e.g. `1.0` for a switch that is on,
     /// `0.0` for off). The runtime drives the retained value towards this target and
     /// hands it back through `Status::value`. `None` = no animated value.
@@ -2809,6 +2816,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn hover_card(&self) -> Option<crate::HoverCardTiming> {
         (**self).hover_card()
+    }
+    fn tooltip_timing(&self) -> Option<crate::TooltipTiming> {
+        (**self).tooltip_timing()
     }
     fn anim_target(&self) -> Option<f32> {
         (**self).anim_target()

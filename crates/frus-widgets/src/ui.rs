@@ -8071,16 +8071,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // A pinned one — a persistent rich tooltip — shows for as long as it is
                 // told to (milestone 786).
                 Placement::Tooltip => {
-                    // A mouse shows a tooltip the moment it hovers the anchor. A finger
-                    // hovers its anchor while it is pressed down, so without this gate a
-                    // tooltip would flash on every tap; it waits instead until the finger
-                    // has rested past the long-press delay (`touch_dwell_elapsed`), as the
-                    // reference shows a tooltip on a hold and not on a tap.
-                    let input = &self.runtime.input;
-                    let anchor_hovered = input.hovered == Some(id.child(0));
-                    let shown =
-                        anchor_hovered && (!input.pointer_touch || input.touch_dwell_elapsed);
-                    widget.overlay_pinned() || shown
+                    widget.overlay_pinned()
+                        || self.tooltip_shown(widget, id, draw_rect.intersect(clip))
                 }
                 // A hover card, while the pointer has rested on it (milestone 809).
                 Placement::Card(..) => self.card_open(
@@ -8786,6 +8778,43 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             open: intent.open,
         });
         intent.open
+    }
+
+    /// **Whether a tooltip's bubble shows this frame**: the application's word if it gave
+    /// one, else the runtime's record of the pointer on its child, moved on to this frame's
+    /// time. A mouse shows it after resting the wait duration and hides it the exit duration
+    /// after leaving. A finger hovers its child while it is pressed down, so a bubble shown
+    /// on every press would flash on every tap; it waits instead for the long press
+    /// (`touch_dwell_elapsed`), or for the tap in the tap mode, and stays the show duration
+    /// once the finger lifts. A delay still running asks for the next frame.
+    ///
+    /// The pointer is on the child when the child is the hovered press target, or — for a
+    /// child that is none, an icon or a label — when it is inside the child's `visible` box
+    /// and no press target is hovered at all: one that is (a dialog's scrim, a button over
+    /// the spot) is in front.
+    fn tooltip_shown(&mut self, widget: &dyn Widget<Msg>, id: WidgetId, visible: Rect) -> bool {
+        let timing = widget.tooltip_timing().unwrap_or_default();
+        if let Some(open) = timing.open {
+            return open;
+        }
+        let delays = timing.resolve(&self.theme);
+        let runtime = self.runtime;
+        let input = &runtime.input;
+        let inside = input.pointer.is_some_and(|p| visible.contains(p));
+        let tip = crate::tooltip::TipInput {
+            over: input.hovered == Some(id.child(0)) || (input.hovered.is_none() && inside),
+            present: input.pointer.is_some(),
+            touch: input.pointer_touch,
+            held: input.touch_dwell_elapsed,
+        };
+        let mut tooltips = runtime.tooltips.borrow_mut();
+        let intent = tooltips.entry(id).or_default();
+        // No paint cache to tell: a widget with an overlay is never part of a kept subtree
+        // (`plain_node`), so the walk passes every tooltip every frame.
+        if crate::tooltip::step_tip(intent, tip, runtime.time, delays) {
+            self.wants_animation = true;
+        }
+        intent.shown
     }
 
     /// Registers a region the mouse enters and leaves, as far as it shows (milestone 583).
@@ -9863,6 +9892,11 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
             .borrow_mut()
             .retain(|id, intent| seen.contains(id) || intent.open || intent.over);
     }
+    // A tooltip at rest keeps nothing a fresh record does not: it is forgotten.
+    runtime
+        .tooltips
+        .borrow_mut()
+        .retain(|_, intent| intent.over || intent.shown);
 
     // End of frame: forget the layout roots and repaint boundaries of widgets that have gone,
     // and freeze the caches' diagnostic counters.

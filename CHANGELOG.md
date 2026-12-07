@@ -258,6 +258,18 @@ any release may break.
 
   Cancelling is an empty list. Checked on a phone: two images picked, read and copied, and a
   cancelled picker.
+- **Tooltip timing** (J911). `Tooltip` gains `wait_duration` (how long a mouse rests before the
+  bubble shows; none by default), `exit_duration` (how long it lingers after the mouse leaves;
+  0.1 s), `show_duration` (how long it stays after a finger lifts; 1.5 s) and `trigger_mode`:
+  `TooltipTriggerMode::LongPress` (the default), `Tap` for a child that does nothing else when
+  tapped, or `Manual`, with `Tooltip::open` showing it from the application. A touch anywhere
+  else hides a shown tooltip at once. All four have `TooltipTheme` fields. The runtime keeps one
+  small clock per tooltip, so an application needs no timer, and forgets it once the tooltip is
+  at rest. A tooltip round a child that is no press target (a bare icon, a
+  label) now shows at all, under a mouse and under a finger, and a hold inside a scroll view
+  now earns a tooltip. The test driver's frames now move the runtime's animation clock as the
+  window's frames do.
+
 - **Touch tooltips wait for a hold, not a tap** (J887). An icon-only control carries its label
   as a tooltip — a `BackButton`, a `CloseButton`, a `DrawerButton`, or anything wrapped in
   `Tooltip`. On a touch screen a finger hovers its target *while it is pressed*, so the tooltip

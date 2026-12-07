@@ -935,6 +935,10 @@ pub struct Runtime {
     /// since when, and whether it is open (milestone 809). Behind a `RefCell` like the
     /// caches: the walk decides it, and it holds only a shared reference.
     pub(crate) hover_cards: RefCell<HashMap<WidgetId, crate::hovercard::Intent>>,
+    /// What the walk keeps about each [`crate::Tooltip`]: whether its child was under the
+    /// pointer and since when, and whether the bubble shows and until when. The same
+    /// arrangement as the hover cards'.
+    pub(crate) tooltips: RefCell<HashMap<WidgetId, crate::tooltip::TipIntent>>,
     /// Where each open hover card was placed, by the card's own id: the pointer on the card
     /// keeps it open, and the next frame's walk needs to know where it was.
     pub(crate) card_rects: RefCell<HashMap<WidgetId, Rect>>,

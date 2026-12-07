@@ -800,7 +800,10 @@ pub use toasthost::{ScaffoldMessenger, SnackBarPosition};
 pub use togglebuttons::{
     ToggleAxis, ToggleButtons, TOGGLE_BUTTONS_BORDER_WIDTH, TOGGLE_BUTTON_MIN_SIZE,
 };
-pub use tooltip::Tooltip;
+pub use tooltip::{
+    Tooltip, TooltipTiming, TooltipTriggerMode, TOOLTIP_EXIT_DURATION, TOOLTIP_SHOW_DURATION,
+    TOOLTIP_WAIT_DURATION,
+};
 pub use transform::{FractionalTranslation, Transform};
 pub use transitions::{
     eased, DecoratedBoxTransition, DecorationPosition, DefaultTextStyleTransition, FadeTransition,
