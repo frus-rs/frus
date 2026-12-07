@@ -1,8 +1,9 @@
-# Playing sound
+# Playing and recording sound
 
 An `AudioPlayer` plays one sound (built into the application, a file, or an address on the
 network) with the platform's own media player: music, a podcast, a voice note, a sound
-effect. It is the `audio` feature of the `frus` crate:
+effect. An `AudioRecorder` records from the microphone. Both are the `audio` feature of the
+`frus` crate:
 
 ```toml
 frus = { version = "0.6", features = ["audio"] }
@@ -62,8 +63,61 @@ comes back. `AudioPlayer::allow_background_playback(true)` keeps it going, while
 lets the application run. On Android a long background playback (music) needs a foreground
 service, which frus does not start: the system may stop the application after a while.
 
+## Recording
+
+An `AudioRecorder` records from the microphone into a file: AAC in an `.m4a`, which every
+platform plays back, at 44.1 kHz, mono, 128 kbit/s unless a `RecordConfig` says otherwise
+(16 kHz and 32 kbit/s are plenty for speech). Ask for the microphone first, and declare it
+with the reason the person reads:
+
+```toml
+[package.metadata.frus.permissions]
+microphone = "Records your voice notes."
+```
+
+```rust,no_run
+use frus::{AudioRecorder, Permission, PermissionStatus, RecordError};
+
+async fn note(recorder: &AudioRecorder) -> Result<(), RecordError> {
+    if Permission::Microphone.request().await != PermissionStatus::Granted {
+        return Err(RecordError::PermissionDenied);
+    }
+    let path = frus::app_data_dir().expect("a data folder").join("note.m4a");
+    recorder.start(path).await?;
+    Ok(())
+}
+
+async fn done(recorder: &AudioRecorder) -> Result<(), RecordError> {
+    let recording = recorder.stop().await?;
+    recording.player().play();
+    let bytes = recording.bytes().await?; // to send it
+    # let _ = bytes;
+    Ok(())
+}
+```
+
+`pause().await` and `resume().await` go on in the same file; `cancel().await` stops and
+deletes it. `is_recording()`, `is_paused()` and `elapsed()` (pauses left out) say where it
+stands, and `amplitude()`, read a few times a second, gives the microphone's level from 0 to 1
+for a meter. A finished `Recording` has its `path()`, `duration()`, `mime_type()`, a
+`player()` and its `bytes()`.
+
+| | Android | Windows | Web | macOS, Linux, iOS |
+| --- | --- | --- | --- | --- |
+| Recorder | `MediaRecorder` | `MediaCapture` | the browser's `MediaRecorder` | — (`RecordError::Unsupported`) |
+| Format | AAC (`.m4a`) | AAC (`.m4a`) | the browser's: AAC in MP4 on Safari, Opus in WebM elsewhere | |
+| Level meter | ✓ | — (`None`) | ✓ | |
+
+On **Android** the manifest must name `RECORD_AUDIO` (the `microphone` key writes it) and the
+person must have granted it, or `start` answers `RecordError::PermissionDenied`. On
+**Windows** the privacy settings must let desktop applications use the microphone. On the
+**web** the page must be secure; the browser asks the person when the recording starts, and
+the recording stays in the page's memory: the path is not used, `path()` is `None`, and the
+player plays it from there.
+
 ## What it costs
 
 Nothing until the first `play` or `initialize`: no thread, no timer. While it plays, the
 platform decodes the sound and the player hears of the position four times a second; paused,
-nothing runs.
+nothing runs. A recorder holds the microphone from `start` to `stop` and nothing else; on
+Android its code is in the same 9 KB dex as the player's.

@@ -37,6 +37,9 @@ struct Origin {
 struct Handle {
     vm: JavaVM,
     class: GlobalRef,
+    /// The dex's own loader, for the other classes in it.
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+    loader: GlobalRef,
 }
 
 // SAFETY: JavaVM and the GlobalRefs are shareable across threads, per the JNI contract.
@@ -138,7 +141,36 @@ fn load(env: &mut JNIEnv, origin: &Origin) -> jni::errors::Result<Handle> {
     Ok(Handle {
         vm: env.get_java_vm()?,
         class: env.new_global_ref(&class)?,
+        loader: env.new_global_ref(&loader)?,
     })
+}
+
+/// Another class of this dex, `name` in Java's dotted form, loaded through the same loader:
+/// the recorder (milestone 903) rides in it. `None` when the dex could not be loaded.
+#[cfg(feature = "audio")]
+pub(crate) fn dex_class(name: &str) -> Option<(&'static JavaVM, GlobalRef)> {
+    let handle = handle()?;
+    let mut env = handle.vm.attach_current_thread_permanently().ok()?;
+    let loaded = (|| -> jni::errors::Result<GlobalRef> {
+        let name = env.new_string(name)?;
+        let class = env
+            .call_method(
+                handle.loader.as_obj(),
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        env.new_global_ref(class)
+    })();
+    match loaded {
+        Ok(class) => Some((&handle.vm, class)),
+        Err(err) => {
+            clear_exception(&mut env);
+            log::warn!("{name} unavailable ({err})");
+            None
+        }
+    }
 }
 
 pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Player>, VideoError> {

@@ -489,6 +489,20 @@ pub use frus_shell::{database, params, Database, DatabaseBuilder, DatabaseError}
 /// ```
 #[cfg(feature = "audio")]
 pub use frus_shell::{AudioError, AudioPlayer, AudioPlayerValue};
+/// **Recording from the microphone** (feature `audio`, milestone 903): an [`AudioRecorder`]
+/// records AAC into an `.m4a` file (on the web, the browser's format, in memory), to keep, send
+/// or play back. Android, Windows and the Web; elsewhere [`RecordError::Unsupported`].
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::RecordError> {
+/// let recorder = frus::AudioRecorder::new();
+/// recorder.start(frus::app_data_dir().unwrap().join("note.m4a")).await?;
+/// let note = recorder.stop().await?;
+/// note.player().play();
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "audio")]
+pub use frus_shell::{AudioRecorder, RecordConfig, RecordError, Recording};
 
 /// **Video playback** (feature `video`, milestone 797): a [`VideoPlayerController`] plays a
 /// clip from the application's bytes, a file or the network with the platform's player;

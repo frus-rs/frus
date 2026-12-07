@@ -221,6 +221,14 @@ any release may break.
   permissions table takes `bluetooth`, `contacts`, `calendar`, `photos`, `activity` and
   `location_always`, writing the `Info.plist` reasons and the Android permissions of every
   version. A `match` on `Permission` outside frus now needs a `_` arm.
+- **Recording sound** (J903, audit T-33). `AudioRecorder` (feature `audio`) records from the
+  microphone into an `.m4a` (AAC): `start(path).await`, `pause`, `resume`, `stop` → a
+  `Recording` with its `path`, `duration`, `player()` and `bytes()`, `cancel`, `elapsed()`
+  and an `amplitude()` level for a meter. Android uses `MediaRecorder` from the video's dex,
+  Windows `MediaCapture`, the web the browser's `MediaRecorder` (its own format, kept in
+  memory). macOS, iOS and Linux answer `Unsupported` for now. The guide becomes "Playing and
+  recording sound".
+
 - **Playing sound** (J902, audit T-33). `AudioPlayer` (feature `audio`) plays a sound from the
   application's bytes, a file or the network: `play()` opens it if needed and plays, with
   `pause`, `stop`, `seek_to`, `set_volume`, `set_looping`, `set_playback_speed`,

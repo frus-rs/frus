@@ -250,6 +250,9 @@ mod video;
 // Audio playback (feature `audio`, milestone 902), through the video's players.
 #[cfg(feature = "audio")]
 mod audio;
+// Recording from the microphone (feature `audio`, milestone 903).
+#[cfg(feature = "audio")]
+mod audio_recorder;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;
@@ -437,6 +440,9 @@ pub use net::{fetch, fetch_bytes, FetchError, Method, Request, Response, MAX_RES
 /// Audio playback (feature `audio`, milestone 902): [`AudioPlayer`].
 #[cfg(feature = "audio")]
 pub use audio::{AudioError, AudioPlayer, AudioPlayerValue};
+/// Recording from the microphone (feature `audio`, milestone 903): [`AudioRecorder`].
+#[cfg(feature = "audio")]
+pub use audio_recorder::{AudioRecorder, RecordConfig, RecordError, Recording};
 #[cfg(all(feature = "auth", feature = "secure-store"))]
 pub use auth::stored_refresh_token;
 /// Signing in through the system's browser (feature `auth`, milestone 795).
