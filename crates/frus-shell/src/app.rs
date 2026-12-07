@@ -22487,3 +22487,133 @@ mod tooltip_timing_tests {
         d.texts().iter().any(|(t, _)| t == "HINT")
     }
 }
+
+/// A nested scroll view through the real event path: the finger, the fling and the wheel
+/// share every movement between the headers and the list in the body (milestone 912).
+#[cfg(test)]
+mod nested_scroll_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, ListView, NestedScrollView, Point, Rect, ScrollPhysics, SliverPersistentHeader,
+        Text, Theme, Widget,
+    };
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                NestedScrollView::new()
+                    .height(400.0)
+                    .physics(ScrollPhysics::CLAMPING)
+                    .header(
+                        SliverPersistentHeader::new(50.0, 150.0, |_| Container::<()>::new())
+                            .pinned(true),
+                    )
+                    .body(
+                        ListView::new(100, 40.0, |i| Text::new(format!("row {i}")))
+                            .physics(ScrollPhysics::CLAMPING),
+                    ),
+            )
+        }
+    }
+
+    fn driver() -> Driver<Page> {
+        let mut d = Driver::new(Page, 300.0, 400.0);
+        d.run(0.2);
+        d
+    }
+
+    /// `(headers collapsed by, list scrolled by)`: the tallest area is the view.
+    fn offsets(d: &Driver<Page>) -> (f32, f32) {
+        let mut all: Vec<(Rect, (f32, f32))> = d.offsets();
+        all.sort_by(|a, b| b.0.height.total_cmp(&a.0.height));
+        assert_eq!(all.len(), 2, "{all:?}");
+        (all[0].1 .1, all[1].1 .1)
+    }
+
+    /// A finger pushing the list up, in steps, from `y` by `by`.
+    fn drag(d: &mut Driver<Page>, y: f32, by: f32) {
+        let x = 150.0;
+        d.press(Point::new(x, y));
+        let steps = 10;
+        for k in 1..=steps {
+            d.move_to(Point::new(x, y + by * k as f32 / steps as f32));
+            d.run(1.0 / 60.0);
+        }
+    }
+
+    /// **The finger collapses the headers before the list moves**, and once they have, the
+    /// list takes the rest; pulling back brings the list home before the headers come out.
+    #[test]
+    fn a_drag_collapses_the_headers_before_scrolling_the_list() {
+        let mut d = driver();
+        drag(&mut d, 350.0, -60.0);
+        let (outer, inner) = offsets(&d);
+        assert!(outer > 40.0 && inner == 0.0, "{outer} {inner}");
+        // On past the collapse: the list takes what the headers cannot.
+        for k in 1..=10 {
+            d.move_to(Point::new(150.0, 290.0 - 12.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0);
+        assert!(inner > 50.0, "{inner}");
+        // And back: the list comes home first, the headers stay collapsed.
+        for k in 1..=5 {
+            d.move_to(Point::new(150.0, 170.0 + 8.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        let (outer, back) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers wait for the list");
+        assert!(back < inner, "{back} < {inner}");
+        d.release(Point::new(150.0, 210.0));
+    }
+
+    /// **A fling up the list collapses the headers and carries the list on.**
+    #[test]
+    fn a_fling_collapses_the_headers_and_carries_the_list_on() {
+        let mut d = driver();
+        let x = 150.0;
+        d.press(Point::new(x, 350.0));
+        for k in 1..=6 {
+            d.move_to(Point::new(x, 350.0 - 25.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        d.release(Point::new(x, 200.0));
+        d.run(2.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers collapsed");
+        assert!(inner > 0.0, "the list went on: {inner}");
+    }
+
+    /// **The wheel shares its notches the same way**: on, the headers first; back, the list.
+    #[test]
+    fn the_wheel_collapses_the_headers_first() {
+        let mut d = driver();
+        let at = Point::new(150.0, 300.0);
+        d.wheel(at, -60.0);
+        d.run(1.0);
+        let (outer, inner) = offsets(&d);
+        assert!(outer > 0.0 && inner == 0.0, "{outer} {inner}");
+        for _ in 0..5 {
+            d.wheel(at, -60.0);
+        }
+        d.run(1.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0);
+        assert!(inner > 0.0, "{inner}");
+        d.wheel(at, 30.0);
+        d.run(1.0);
+        let (outer, back) = offsets(&d);
+        assert_eq!(outer, 100.0, "back: the list first");
+        assert!(back < inner);
+    }
+}

@@ -2036,6 +2036,7 @@ impl Runtime {
                 animating = true;
             }
         }
+        self.share_nested_flings(regions);
 
         let ids: Vec<WidgetId> = self.scroll_target.keys().copied().collect();
         for id in ids {
@@ -2068,6 +2069,55 @@ impl Runtime {
             }
         }
         animating | self.advance_scrollbars(regions, dt)
+    }
+
+    /// The [`NestedScrollView`](crate::NestedScrollView) whose body `area` is in, when it
+    /// shares that view's axis (milestone 912).
+    fn nested_outer(&self, area: &Scrollable, regions: &[Scrollable]) -> Option<Scrollable> {
+        let outer = area.nested?;
+        if area.axis != crate::scroll::Axis::Vertical {
+            return None;
+        }
+        regions.iter().find(|region| region.id == outer).copied()
+    }
+
+    /// **Shares the flings of the lists in a nested scroll view's body** with the view
+    /// (milestone 912), as the finger shares its drag: a list flung on hands the view what it
+    /// travels until the headers have collapsed, and one flung back past its start (a bounce)
+    /// hands the view what it travels until they are out again. What moves keeps its place on
+    /// screen — the list goes back by what the headers give up — so the throw reads as one.
+    fn share_nested_flings(&mut self, regions: &[Scrollable]) {
+        for inner in regions.iter().filter(|area| !area.reverse_y) {
+            let Some(outer) = self.nested_outer(inner, regions) else {
+                continue;
+            };
+            let Some(mut fling) = self.scroll_ballistic.get(&inner.id).copied() else {
+                continue;
+            };
+            let Some(sim) = fling.y.as_ref() else {
+                continue;
+            };
+            let forward = sim.dx(fling.elapsed) > 0.0;
+            let (ix, iy) = self.scroll.get(&inner.id).copied().unwrap_or((0.0, 0.0));
+            let (ox, oy) = self.scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+            let moved = if forward && iy > 0.0 {
+                iy.min((outer.max_y - oy).max(0.0))
+            } else if !forward && iy < 0.0 {
+                -(-iy).min(oy.max(0.0))
+            } else {
+                0.0
+            };
+            if moved == 0.0 {
+                continue;
+            }
+            fling.shift.1 -= moved;
+            self.scroll_ballistic.insert(inner.id, fling);
+            for (id, at) in [(inner.id, (ix, iy - moved)), (outer.id, (ox, oy + moved))] {
+                self.scroll.insert(id, at);
+                self.scroll_target.insert(id, at);
+                self.scroll_velocity.remove(&id);
+            }
+        }
     }
 
     /// Advances every area's **scrollbar fade** by `dt`, and returns `true` while any of
@@ -2180,7 +2230,20 @@ impl Runtime {
         let shift = fling.shift;
         let x = axis(&mut fling.x, current.0, area.max_x, false, shift.0);
         let y = axis(&mut fling.y, current.1, area.max_y, true, shift.1);
+        let mut handed = false;
         for (edge, velocity) in absorbed {
+            // A list in a nested scroll view's body that comes home while flung back hands
+            // what is left of the throw to the view, which brings its headers out with it
+            // (milestone 912). The glow is for an end there is nothing past.
+            if edge == crate::overscroll::GlowEdge::Top && !area.reverse_y {
+                if let Some(outer) = self.nested_outer(&area, regions) {
+                    let at = self.scroll.get(&outer.id).map_or(0.0, |o| o.1);
+                    if at > 0.0 {
+                        handed |= self.fling_scroll(outer, outer.physics, (0.0, velocity));
+                        continue;
+                    }
+                }
+            }
             self.glow_absorb(id, area.overscroll, edge, velocity);
         }
         self.scroll.insert(id, (x, y));
@@ -2192,6 +2255,9 @@ impl Runtime {
         if fling.is_empty() {
             self.scroll_ballistic.remove(&id);
             self.scroll_target.remove(&id);
+            if handed {
+                return true;
+            }
             // Settled on an end the content no longer reaches — it shrank under the fling,
             // whose simulation was built for the old one. Spring on to the end there is now:
             // left to the correction at rest, the offset would jump there in one frame. The
@@ -3288,6 +3354,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
@@ -3318,6 +3385,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: Some(crate::PageSnap {
                 snapping: true,
                 coasting: false,

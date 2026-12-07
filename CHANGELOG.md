@@ -402,6 +402,13 @@ any release may break.
   its delay (10 ms or less read as 100 ms, as browsers do), within a 192 MiB memory limit;
   `is_animated` says whether a picture has more than one frame. SVG pictures draw embedded GIF
   and WebP bitmaps when the build has the decoder.
+- **NestedScrollView** (J912). Collapsing headers over a body that scrolls on its own — a
+  profile whose banner folds away as its tabs of posts scroll. `NestedScrollView::new()
+  .header(sliver).body(widget)`; the body gets the viewport less what the pinned headers keep.
+  Every scroll area in the body shares its gestures with the view: pushing the content on
+  collapses the headers before the list moves, pulling it back brings the list to its start
+  before the headers come out, by finger, wheel and fling alike. `split_nested_scroll` is the
+  rule, public for anyone coordinating scrolls of their own.
 
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following

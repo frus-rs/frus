@@ -107,6 +107,8 @@ pub mod form;
 mod popscope;
 mod shaderview;
 mod sliver;
+// Milestone 912: headers that collapse over a body that scrolls on its own.
+mod nestedscroll;
 mod sticky;
 mod switcher;
 mod system_ui;
@@ -617,6 +619,7 @@ pub use navdrawer::NavigationDrawer;
 pub use navigator::Navigator;
 pub use navrail::{BottomBar, DestinationIcon, NavigationDestination, NavigationRail, RailLabels};
 pub use navscaffold::NavScaffold;
+pub use nestedscroll::{split_nested_scroll, NestedScrollView};
 pub use notifier::{ChangeNotifier, Listenable, Subscription, ValueNotifier};
 pub use opencontainer::{OpenContainer, OpenContainerTheme};
 pub use otpinput::{

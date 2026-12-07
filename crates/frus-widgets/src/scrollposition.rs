@@ -292,6 +292,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,

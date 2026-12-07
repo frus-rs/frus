@@ -215,6 +215,11 @@ pub struct Scrollable {
     /// Movement refused at its **top** edge feeds that area's pull instead of the
     /// overscroll glow.
     pub refresh: Option<WidgetId>,
+    /// The [`crate::NestedScrollView`] whose body this area is in, when there is one
+    /// (milestone 912). The two share a finger, a wheel and a fling along the view's axis: a
+    /// movement that pushes the content on collapses the view's headers first, and one that
+    /// pulls it back scrolls this area back to its start first.
+    pub nested: Option<WidgetId>,
     /// Set when this area rests **only on pages** ([`crate::PageView`]): the release
     /// springs to a page boundary instead of flinging.
     pub page: Option<PageSnap>,
@@ -2453,6 +2458,17 @@ impl<Msg: Clone> Ui<Msg> {
         self.scrollables.iter().find(|area| area.id == id).copied()
     }
 
+    /// The [`NestedScrollView`](crate::NestedScrollView) area that shares its gestures with
+    /// area `id` (milestone 912): the one whose body it is in, when it scrolls down the way
+    /// the view does.
+    pub fn nested_outer(&self, id: WidgetId) -> Option<Scrollable> {
+        let inner = self.scroll_region(id)?;
+        if inner.axis != crate::scroll::Axis::Vertical || inner.reverse_y {
+            return None;
+        }
+        self.scroll_region(inner.nested?)
+    }
+
     /// SingleChildScrollView bounds `(id, max_x, max_y)` of every scrollable area.
     pub fn scrollable_maxes(&self) -> Vec<(WidgetId, f32, f32)> {
         self.scrollables
@@ -4179,6 +4195,9 @@ struct Builder<'a, Msg> {
     /// its physics refuses. Saved and restored around the subtree, so sibling areas do
     /// not inherit one another's.
     refresh_host: Option<WidgetId>,
+    /// The [`crate::NestedScrollView`] whose body is being walked, if any: every scroll area
+    /// registered in it records it, like [`Builder::refresh_host`] (milestone 912).
+    nest_host: Option<WidgetId>,
     /// The scroll region currently being walked, if any: the nearest one enclosing
     /// whatever the walk is looking at. Focus stops record it so the shell can reveal
     /// them, and nested regions record one another. Saved and restored around the
@@ -4455,7 +4474,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.region_bar_placed,
         )
             .hash(h);
-        (self.scroll_host, self.refresh_host, self.hero_screen).hash(h);
+        (
+            self.scroll_host,
+            self.refresh_host,
+            self.nest_host,
+            self.hero_screen,
+        )
+            .hash(h);
         (self.runtime.page_text, self.runtime.focus_visible).hash(h);
         crate::ScrollConfiguration::of().hash(h);
     }
@@ -6361,6 +6386,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                                 .velocity_tracker(&self.theme)
                                 .strategy(),
                             refresh: self.refresh_host,
+                            nested: self.nest_host,
                             page: None,
                             reverse_x: false,
                             reverse_y: false,
@@ -6646,6 +6672,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 overscroll: None,
                 fling: frus_core::VelocityStrategy::Regression,
                 refresh: None,
+                nested: None,
                 page: None,
                 reverse_x: reverse.0,
                 reverse_y: reverse.1,
@@ -6707,6 +6734,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: None,
                 reverse_x: reverse.0,
                 reverse_y: reverse.1,
@@ -6991,6 +7019,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: None,
                 reverse_x: across && reverse,
                 reverse_y: !across && reverse,
@@ -7423,6 +7452,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: Some(snap),
                 reverse_x: snap.horizontal && reverse,
                 reverse_y: !snap.horizontal && reverse,
@@ -9836,6 +9866,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         inspector: inspect.then(Vec::new),
         depth: 0,
         refresh_host: None,
+        nest_host: None,
         scroll_host: None,
         hero_screen: None,
         heroes: Vec::new(),
@@ -11778,6 +11809,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
@@ -11830,6 +11862,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: true,
@@ -11861,6 +11894,7 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,

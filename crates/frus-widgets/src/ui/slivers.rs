@@ -31,6 +31,8 @@ struct Placed<'a, Msg> {
     row: bool,
     /// A header: painted, and touched, over what comes after it.
     raised: bool,
+    /// The body of a nested scroll view: the scroll areas in it name the view as theirs.
+    nest: bool,
 }
 
 /// What every piece of one view shares while it is laid out.
@@ -39,6 +41,9 @@ struct Frame {
     main_extent: f32,
     rtl: bool,
     at_rest: bool,
+    /// What the pinned headers keep of the viewport once collapsed: what a nested scroll
+    /// view's body is not given.
+    pinned: f32,
 }
 
 /// The rows a list built this frame, for what it keeps alive out of view.
@@ -67,6 +72,21 @@ fn exactly(across: bool, main: f32, cross: f32) -> Constraints {
     })
 }
 
+/// A box handed exactly `main` along the scroll and `cross` across it, whatever size the
+/// content gives itself: a nested scroll view's body is the room it is given, and a list in
+/// it that is sized by default (a list's 200) must not keep its own.
+fn forced(across: bool, main: f32, cross: f32) -> Constraints {
+    let size = if across {
+        Size::new(main, cross)
+    } else {
+        Size::new(cross, main)
+    };
+    Constraints {
+        tight: true,
+        ..Constraints::filled(size)
+    }
+}
+
 /// Whether `[from, to)` of a piece reaches the part of it that is built.
 fn in_cache(c: &SliverConstraints, from: f32, to: f32) -> bool {
     to > c.scroll_offset - c.cache_before && from < c.scroll_offset + c.remaining_cache_extent
@@ -91,6 +111,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         };
 
         // How far it all scrolls, which the offset is kept inside of.
+        let pinned = pinned_extent(&view.slivers, &self.theme);
         let mut total = 0.0;
         for (i, sliver) in view.slivers.iter().enumerate() {
             total += self.sliver_extent(
@@ -98,7 +119,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 id.child(i),
                 across,
                 cross_extent,
-                main_extent,
+                (main_extent, pinned),
                 total,
             );
         }
@@ -126,6 +147,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 .velocity_tracker(&self.theme)
                 .strategy(),
             refresh: self.refresh_host,
+            nested: self.nest_host,
             page: None,
             reverse_x: false,
             reverse_y: false,
@@ -149,6 +171,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             main_extent,
             rtl: self.rtl(),
             at_rest: self.runtime.scroll_at_rest(id),
+            pinned,
         };
         let cache = view.cache_extent;
 
@@ -203,6 +226,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 (viewport.x + child.cross, viewport.y + child.main)
             };
             let start = child.raised.then(|| self.barrier_base());
+            let outer_nest = child.nest.then(|| self.nest_host.replace(id));
             let mut index = 0;
             {
                 let _row = child.row.then(|| runtime.states.enter_row(child.id, false));
@@ -214,6 +238,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     &child.rects,
                     &mut index,
                 );
+            }
+            if let Some(outer) = outer_nest {
+                self.nest_host = outer;
             }
             if let Some(start) = start {
                 raised.push((start, self.barrier_base()));
@@ -267,7 +294,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         sid: WidgetId,
         across: bool,
         cross: f32,
-        main_extent: f32,
+        (main_extent, pinned): (f32, f32),
         preceding: f32,
     ) -> f32 {
         match &sliver.kind {
@@ -299,7 +326,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         sid.child(0),
                         across,
                         (cross - cross_pad).max(0.0),
-                        main_extent,
+                        (main_extent, pinned),
                         preceding + before,
                     )
             }
@@ -327,6 +354,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 fill_extent(&c, natural_extent, fill.has_scroll_body)
             }
             SliverKind::Header(header) => (header.extents)(&self.theme).1,
+            SliverKind::Body(child) => {
+                build_deferred_at(child.as_ref(), sid.child(0), &self.theme, self.runtime);
+                (main_extent - pinned).max(0.0)
+            }
         }
     }
 
@@ -362,6 +393,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         cross: cross_start,
                         row: false,
                         raised: false,
+                        nest: false,
                     });
                 }
                 box_geometry(c, extent)
@@ -390,6 +422,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                                 cross: cross_start,
                                 row: row.is_some(),
                                 raised: false,
+                                nest: false,
                             });
                         }
                         box_geometry(c, list.count as f32 * extent)
@@ -424,6 +457,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                                 cross: cross_start,
                                 row: row.is_some(),
                                 raised: false,
+                                nest: false,
                             });
                             start += length;
                             i += 1;
@@ -480,6 +514,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             cross: cross_start + at,
                             row: true,
                             raised: false,
+                            nest: false,
                         });
                     }
                 }
@@ -534,6 +569,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             cross: cross_start,
                             row: false,
                             raised: false,
+                            nest: false,
                         });
                     }
                 }
@@ -585,9 +621,32 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         cross: cross_start,
                         row: false,
                         raised: true,
+                        nest: false,
                     });
                 }
                 laid.geometry
+            }
+            SliverKind::Body(child) => {
+                // The viewport less what the pinned headers keep: once they have collapsed,
+                // the body fills the rest exactly, and the view scrolls no further than the
+                // headers collapse.
+                let cid = sid.child(0);
+                let extent = (f.main_extent - f.pinned).max(0.0);
+                if in_cache(c, 0.0, extent) {
+                    let rects =
+                        self.cached_rects(cid, child.as_ref(), forced(across, extent, cross));
+                    out.push(Placed {
+                        widget: child.as_ref(),
+                        id: cid,
+                        rects,
+                        main: -so,
+                        cross: cross_start,
+                        row: false,
+                        raised: false,
+                        nest: true,
+                    });
+                }
+                box_geometry(c, extent)
             }
         }
     }
@@ -622,4 +681,17 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             }
         }
     }
+}
+
+/// What the pinned headers among `slivers` keep of the viewport once collapsed: the sum of
+/// their smallest extents.
+fn pinned_extent<Msg>(slivers: &[Sliver<Msg>], theme: &crate::theme::Theme) -> f32 {
+    fn of<Msg>(sliver: &Sliver<Msg>, theme: &crate::theme::Theme) -> f32 {
+        match &sliver.kind {
+            SliverKind::Header(header) if header.pinned => (header.extents)(theme).0,
+            SliverKind::Padding(_, inner) => of(inner, theme),
+            _ => 0.0,
+        }
+    }
+    slivers.iter().map(|sliver| of(sliver, theme)).sum()
 }

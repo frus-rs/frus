@@ -261,6 +261,52 @@ fn places() -> Box<dyn Widget> {
   piece, `SliverFillRemaining` for what is left of the viewport, and `SliverPersistentHeader`
   for a header of your own that collapses between two extents.
 
+## Headers that collapse over tabs of lists
+
+`NestedScrollView` puts collapsing headers over a body that scrolls on its own: a profile page
+whose banner folds away while its tabs of posts scroll. The headers are slivers; the body is any
+widget, typically a `TabBar` whose panels are lists.
+
+```rust
+use frus::{
+    FlexibleSpaceBar, ListTile, ListView, NestedScrollView, SliverAppBar, TabBar, Text, Widget,
+};
+
+fn profile(tab: usize) -> Box<dyn Widget<usize>> {
+    Box::new(
+        NestedScrollView::new()
+            .header(
+                SliverAppBar::new()
+                    .pinned(true)
+                    .expanded_height(220.0)
+                    .flexible_space(FlexibleSpaceBar::new().title(Text::new("Ada"))),
+            )
+            .body(
+                TabBar::new(tab, |i| i)
+                    .tab(
+                        "Posts",
+                        ListView::new(200, 56.0, |i| ListTile::new().title(format!("Post {i}"))),
+                    )
+                    .tab(
+                        "Likes",
+                        ListView::new(80, 56.0, |i| ListTile::new().title(format!("Like {i}"))),
+                    ),
+            ),
+    )
+}
+# let _ = profile;
+```
+
+- Pushing the content up collapses the headers first, and only then scrolls the list; pulling
+  back brings the list to its start first, and only then brings the headers out. A finger, the
+  mouse wheel and a fling all follow that rule.
+- A pinned header stays on screen once collapsed, and the body gets the rest of the viewport,
+  so the tab bar at the top of the body stays put under it. A header that is not pinned scrolls
+  away whole.
+- Each list keeps its own offset, so switching tabs does not lose your place.
+- `.on_scroll(..)` says how far the headers have collapsed; `.restoration_id(..)` keeps it
+  across a restart.
+
 ## Moving a list from code
 
 A list wrapped in `keyed(key, list)` can be scrolled from anywhere with `host::scroll_to`: to
