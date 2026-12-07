@@ -323,18 +323,19 @@ calendar = "Adds the booking to your calendar."
 photos = "Sets your profile picture."
 activity = "Counts your steps."
 location_always = "Tracks the run while the screen is off."
+biometrics = "Unlocks your saved cards."
 ```
 
 Every permission but notifications must have a reason: macOS and iOS end an application that
 asks without one. Notifications show none, so `true` declares them; `false` declares nothing.
 `location_always` needs `location` declared too. `frus build` and `frus run` stop with an error
-before building when a reason is missing or a key is not one of these eleven, and write each
+before building when a reason is missing or a key is not one of these twelve, and write each
 platform's declaration from the table:
 
 | Platform | What is written |
 | --- | --- |
-| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription` and `NSLocationAlwaysAndWhenInUseUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
-| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`. What is already there stays. |
+| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription` and `NSFaceIDUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
+| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`, `USE_BIOMETRIC`. What is already there stays. |
 | Web, Windows, Linux | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
@@ -420,6 +421,42 @@ gyroscope come from the page's motion events and the magnetometer from the brows
 API where it has one; the browser sets the pace, a desktop browser sends nothing, and Safari
 asks the person first, only from a tap, so start the watch from a button's handler.
 **macOS, iOS and Linux** answer `SensorError::Unsupported` for now.
+
+## Local authentication
+
+`frus::local_auth` asks the system to check that the person holding the device is its owner
+(a fingerprint, a face, or the screen lock) before the application shows or does something
+sensitive. The dialog, the sensors, the retries and the lockout are the system's; the
+application only learns whether the check succeeded:
+
+```rust,ignore
+use frus::local_auth::{LocalAuth, LocalAuthError};
+
+// In an async handler: the answer comes when the person has answered.
+match LocalAuth::new("Show your saved cards").authenticate().await {
+    Ok(()) => { /* show them */ }
+    Err(LocalAuthError::Cancelled) => {}
+    Err(other) => { /* say why, offer another way in */ }
+}
+```
+
+`LocalAuth` takes a `title`, a `subtitle` and a `cancel_label`; `biometric_only(true)` refuses
+the screen lock as a stand-in, and `confirmation_required(false)` lets a recognised face unlock
+without a tap. `availability()` says whether a check can be made now (`Available`,
+`NoHardware`, `NotEnrolled`, `Unavailable`, `Unsupported`), `available_biometrics()` which
+sensors there are, and `stop_authentication()` calls off the dialog that is up. A second check
+while one is showing answers `LocalAuthError::Busy`. Pair it with `secure_store()` below to keep
+a secret shown only after a check.
+
+On **Android 9 and later** it is the platform's biometric prompt. The screen lock may stand in
+from Android 10; with `biometric_only(true)` the prompt has a cancel button instead. The
+manifest must name `android.permission.USE_BIOMETRIC`: declare
+`biometrics = "Unlocks your saved cards."` among the permissions and `frus build` adds it (it
+also writes the Face ID reason Apple platforms want). On **Windows** it is Windows Hello, its
+dialog attached to the application's window; Hello may answer with a finger, a face or its PIN
+and does not say which, so `available_biometrics()` is empty, `biometric_only` changes nothing,
+and the dialog cannot be called off. **macOS, iOS, Linux, the web** and Android before 9 answer
+`Unsupported` for now.
 
 ## Haptic feedback
 

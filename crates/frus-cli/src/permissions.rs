@@ -17,6 +17,7 @@
 //! photos = "Picks a picture for your profile."
 //! activity = "Counts your steps."
 //! location_always = "Tracks your run with the screen off."
+//! biometrics = "Unlocks your saved cards."
 //! ```
 //!
 //! The text is the reason the person reads in the system's question on macOS and iOS, which end
@@ -60,10 +61,12 @@ pub(crate) enum Kind {
     Photos,
     Activity,
     LocationAlways,
+    /// The system's check of the device's owner (`frus::local_auth`, milestone 900).
+    Biometrics,
 }
 
 impl Kind {
-    const ALL: [Kind; 11] = [
+    const ALL: [Kind; 12] = [
         Kind::Camera,
         Kind::Microphone,
         Kind::Location,
@@ -75,6 +78,7 @@ impl Kind {
         Kind::Photos,
         Kind::Activity,
         Kind::LocationAlways,
+        Kind::Biometrics,
     ];
 
     fn key(self) -> &'static str {
@@ -90,6 +94,7 @@ impl Kind {
             Kind::Photos => "photos",
             Kind::Activity => "activity",
             Kind::LocationAlways => "location_always",
+            Kind::Biometrics => "biometrics",
         }
     }
 
@@ -107,6 +112,7 @@ impl Kind {
             Kind::Photos => "the photos",
             Kind::Activity => "the physical activity",
             Kind::LocationAlways => "the location in the background",
+            Kind::Biometrics => "the fingerprint or face check",
         }
     }
 
@@ -129,6 +135,8 @@ impl Kind {
             Kind::Photos => Some("NSPhotoLibraryUsageDescription"),
             Kind::Activity => Some("NSMotionUsageDescription"),
             Kind::LocationAlways => Some("NSLocationAlwaysAndWhenInUseUsageDescription"),
+            // Face ID's question; iOS ends an application that uses it without one.
+            Kind::Biometrics => Some("NSFaceIDUsageDescription"),
         }
     }
 
@@ -165,6 +173,8 @@ impl Kind {
             ],
             Kind::Activity => &["android.permission.ACTIVITY_RECOGNITION"],
             Kind::LocationAlways => &["android.permission.ACCESS_BACKGROUND_LOCATION"],
+            // Granted at install, with no question asked.
+            Kind::Biometrics => &["android.permission.USE_BIOMETRIC"],
         }
     }
 }
@@ -572,6 +582,25 @@ mod tests {
                 "android.permission.POST_NOTIFICATIONS",
             ]
         );
+    }
+
+    /// **The biometric check declares Android's permission and Face ID's reason** (milestone
+    /// 900), and like the camera it needs its reason: iOS ends an application that uses Face ID
+    /// without one.
+    #[test]
+    fn biometrics_declare_their_permission_and_face_id_reason() {
+        let declared = parse(&lines(&[("biometrics", r#" "Unlocks your cards.""#)])).unwrap();
+        assert_eq!(
+            usage_strings(&declared),
+            [("NSFaceIDUsageDescription", "Unlocks your cards.")]
+        );
+        assert_eq!(
+            android_permissions(&declared),
+            ["android.permission.USE_BIOMETRIC"]
+        );
+        let error = parse(&lines(&[("biometrics", " true")])).unwrap_err();
+        assert!(error.contains("`biometrics` needs the reason"), "{error}");
+        assert!(error.contains("the fingerprint or face check"), "{error}");
     }
 
     /// **A missing reason is an error before anything is built**, naming the key and what to

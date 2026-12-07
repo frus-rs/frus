@@ -137,6 +137,8 @@ mod history;
 mod hover;
 #[cfg(any(desktop, web, android, test))]
 mod live_region;
+// The system's check of the device's owner: fingerprint, face, screen lock (milestone 900).
+pub mod local_auth;
 // The disk cache of fetched images (milestone 795).
 #[cfg(all(feature = "net", not(web)))]
 mod http_cache;

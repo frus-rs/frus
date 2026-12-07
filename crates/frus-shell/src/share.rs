@@ -232,6 +232,8 @@ fn copy_instead(share: &Share) -> Result<ShareOutcome, ShareError> {
     Ok(ShareOutcome::CopiedToClipboard)
 }
 
+/// The application's own top-level window: what a system dialog is attached to (also
+/// Windows Hello's, milestone 900).
 #[cfg(windows)]
 pub(crate) use platform::own_window;
 

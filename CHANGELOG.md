@@ -356,6 +356,18 @@ any release may break.
   trusted ones, and a refusing hook failed every request. Where the platform cannot be asked (a
   run without an activity), the bundled roots still judge. No Kotlin, no Gradle step, no second
   `jni`.
+- **Local authentication** (J900, audit T-31). `frus::local_auth` asks the system to check that
+  the person holding the device is its owner, a fingerprint, a face or the screen lock, before
+  something sensitive: `LocalAuth::new(reason).authenticate().await` (with `title`, `subtitle`,
+  `cancel_label`, `biometric_only`, `confirmation_required`), `availability()`,
+  `is_device_supported()`, `available_biometrics()` and `stop_authentication()`, answering a
+  `LocalAuthError` (`Cancelled`, `NotEnrolled`, `LockedOut`, `Timeout`, `Busy`...). On Android 9
+  and later it is the platform's `BiometricPrompt` through the bundled dex, no support library,
+  with the screen lock standing in from Android 10; on Windows it is Windows Hello, its dialog
+  attached to the application's window. Other platforms answer `Unsupported` for now. The CLI's
+  permission table gains `biometrics = "…"`, which adds `USE_BIOMETRIC` to the Android manifest
+  and writes `NSFaceIDUsageDescription` on Apple platforms.
+
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

@@ -367,6 +367,15 @@ pub use frus_shell::geolocation;
 /// let _ = frus::haptics::success();
 /// ```
 pub use frus_shell::haptics;
+/// **Local authentication** (milestone 900): the system's check that the device's owner is
+/// there, a fingerprint, a face or the screen lock, before something sensitive.
+///
+/// ```no_run
+/// # async fn f() {
+/// if frus::local_auth::authenticate("Show your saved cards").await.is_ok() { /* … */ }
+/// # }
+/// ```
+pub use frus_shell::local_auth;
 /// **NFC tags** (milestone 934): `frus::nfc::scan()` to read the tags held to the device,
 /// `write(&message)` to write an NDEF message to the next one, `availability()`.
 ///

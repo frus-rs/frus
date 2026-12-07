@@ -16,7 +16,8 @@
 # printing, milestone 937; FrusPasskey.java, passkeys, milestone 938; FrusBle.java,
 # Bluetooth Low Energy, milestone 941; FrusSensors.java, the motion sensors, milestone 901;
 # FrusLocation.java, where the device is, milestone 896; FrusTrust.java, the system trust
-# store for the HTTP client, milestone 899) into one
+# store for the HTTP client, milestone 899; FrusBiometrics.java, the check of the device's
+# owner, milestone 900) into one
 # embedded dex, and the web views of milestone 799 (dev.frus.webview) into a second one.
 # Only re-run this when a Java file changes; the resulting dex is checked in
 # (crates/frus-shell/assets/frus_input.dex) so that `cargo apk` never needs javac.

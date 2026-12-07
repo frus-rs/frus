@@ -137,6 +137,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // The system's trust store, for the HTTP client's certificates (milestone 899).
     #[cfg(feature = "net")]
     crate::android_trust::install(&mut env, &loader);
+    // The check of the device's owner (milestone 900).
+    crate::local_auth::install(&mut env, &loader, &activity);
     #[cfg(feature = "notifications")]
     crate::android_notification::install(&mut env, &loader, &activity);
     crate::android_permission::install(&mut env, &loader, &activity);
