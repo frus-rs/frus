@@ -367,6 +367,13 @@ any release may break.
   attached to the application's window. Other platforms answer `Unsupported` for now. The CLI's
   permission table gains `biometrics = "…"`, which adds `USE_BIOMETRIC` to the Android manifest
   and writes `NSFaceIDUsageDescription` on Apple platforms.
+- **`AnimatedImage`** (J909) plays an animated GIF, WebP or PNG: `AnimatedImage::memory(bytes)`
+  or `::network(url)`, each frame shown for the file's own delay, looping by default
+  (`repeat(false)`, `speed`, `animate(false)`), sized and fitted like `Image`. The frames are
+  decoded once per process for a source and a size, at the size shown, off the interface's
+  thread. `Image` still shows the first frame, and says once in the console that
+  `AnimatedImage` plays it.
+
 - **GIF and WebP pictures, and the frames of an animation** (J908). The new `gif` and `webp`
   features (off by default, on `frus`, `frus-widgets` and `frus-image`) let `Image` show those
   formats; without them, a GIF or WebP is refused with a console message naming the feature to

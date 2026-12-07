@@ -44,7 +44,18 @@ fn decode_at(bytes: &[u8], size: DecodeSize) -> Result<frus_core::ImageData, Str
 
 #[cfg(feature = "images")]
 fn decode_in_this_build(bytes: &[u8], size: DecodeSize) -> Result<frus_core::ImageData, String> {
-    frus_image::decode_at(bytes, size).map_err(|e| e.message().to_string())
+    let decoded = frus_image::decode_at(bytes, size).map_err(|e| e.message().to_string())?;
+    // An animation shown by `Image` stands still on its first frame, which looks like a bug
+    // unless somebody says why: once per process is enough to point at the widget that plays.
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.load(std::sync::atomic::Ordering::Relaxed) && frus_image::is_animated(bytes) {
+        SAID.store(true, std::sync::atomic::Ordering::Relaxed);
+        log::info!(
+            "frus: an animated picture is shown by `Image`, which draws its first frame; \
+             `AnimatedImage` plays it"
+        );
+    }
+    Ok(decoded)
 }
 
 /// Without the `images` feature there is no decoder, and saying so is the whole job.
@@ -262,6 +273,9 @@ impl Image {
     /// decoded at once, since it takes less time than the thread would to pick it up and
     /// a blink as it came in would be the only difference. The Web, which has no threads,
     /// decodes every picture at once.
+    ///
+    /// An animated GIF, WebP or PNG shows its first frame: [`AnimatedImage`](crate::AnimatedImage)
+    /// plays it.
     ///
     /// Needs the `images` feature, which is on by default. Without it this reports a
     /// missing decoder rather than panicking — the same rule the bundled fonts follow.

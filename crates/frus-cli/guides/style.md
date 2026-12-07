@@ -337,17 +337,6 @@ change it. `Image::network(url)` shows a picture from the network,
 `Image::memory(bytes)` one already in memory, and `asset!("photo.png")` one embedded in the
 program from a file beside the source. `.fit(BoxFit::Cover)` fills its box.
 
-PNG and JPEG are read out of the box. GIF and WebP need the `gif` and `webp` features,
-off by default so an application that ships neither does not carry their decoders:
-
-```toml
-frus = { version = "0.6", features = ["gif", "webp"] }
-```
-
-An animated GIF or WebP shows its first frame. AVIF and HEIC are not read; convert such
-pictures to WebP or JPEG. A picture in a format the build cannot read paints nothing, and the
-console names the format and the feature that reads it.
-
 ```rust
 use frus::{Colors, Icon, Icons, Image, Row, Widget};
 
@@ -360,3 +349,26 @@ fn icons_and_a_picture() -> Box<dyn Widget> {
     )
 }
 ```
+
+PNG and JPEG are read out of the box. GIF and WebP need the `gif` and `webp` features,
+off by default so an application that ships neither does not carry their decoders:
+
+```toml
+frus = { version = "0.6", features = ["gif", "webp"] }
+```
+
+`Image` shows the first frame of an animated GIF, WebP or PNG; `AnimatedImage` plays it,
+looping as such files are made to, with `.repeat(false)` to play it once, `.speed()` and
+`.animate(false)`:
+
+```rust
+use frus::{AnimatedImage, Widget};
+
+fn spinner() -> Box<dyn Widget> {
+    Box::new(AnimatedImage::network("https://example.com/loader.gif").size(48.0, 48.0))
+}
+```
+
+AVIF and HEIC are not read; convert such pictures to WebP or JPEG. A picture in a format the
+build cannot read paints nothing, and the console names the format and the feature that
+reads it.

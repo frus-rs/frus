@@ -119,6 +119,10 @@ pub fn images_in_flight() -> usize {
     {
         count += crate::lottie::in_flight();
     }
+    #[cfg(feature = "images")]
+    {
+        count += crate::animated_image::in_flight();
+    }
     count
 }
 

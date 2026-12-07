@@ -60,5 +60,4 @@ The suite runs with no feature, with `gif`, with `webp` and with both.
 
 ## What is left
 
-- A widget that plays the frames (milestone 909).
 - AVIF and HEIC, which need native decoders.

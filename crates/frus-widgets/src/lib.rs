@@ -23,6 +23,8 @@ mod actionbutton;
 mod alert;
 mod align;
 mod animated;
+#[cfg(feature = "images")]
+mod animated_image;
 mod animatedsize;
 mod appbar;
 mod aspectratio;
@@ -201,6 +203,7 @@ mod rebuilds;
 pub mod refresh;
 mod region;
 mod relayout;
+// The fetch store is svg's and lottie's; `Remote` alone is also `AnimatedImage`'s.
 #[cfg_attr(not(any(feature = "svg", feature = "lottie")), allow(dead_code))]
 mod remote;
 mod reorder;
@@ -532,6 +535,10 @@ macro_rules! plain {
         $literal
     };
 }
+/// Animated GIF, WebP and PNG pictures, played (the `images` feature; GIF and WebP need
+/// `gif` and `webp`).
+#[cfg(feature = "images")]
+pub use animated_image::AnimatedImage;
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};
