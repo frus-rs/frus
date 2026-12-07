@@ -298,8 +298,9 @@ fn dark_panel() -> Box<dyn Widget> {
 ## Apple-style widgets
 
 Beside the widgets above, frus has Apple-style ones that look and move as iOS's do:
-`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoNavigationBar` (with a
-large title), `CupertinoTabBar`, `CupertinoAlertDialog`, `CupertinoActionSheet`,
+`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoSlider` (dragged by its
+thumb only), `CupertinoNavigationBar` (with a large title), `CupertinoTabBar`,
+`CupertinoAlertDialog`, `CupertinoActionSheet`,
 `CupertinoListSection` with its `CupertinoListTile` rows, `CupertinoFormSection` with its
 `CupertinoFormRow` fields, `CupertinoScrollbar`, `CupertinoContextMenu` with its
 `CupertinoContextMenuAction` rows, and `CupertinoActivityIndicator`. They work on every

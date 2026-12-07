@@ -69,6 +69,7 @@ mod cupertinoformsection;
 mod cupertinolistsection;
 mod cupertinonavbar;
 mod cupertinoscrollbar;
+mod cupertinoslider;
 mod cupertinoswitch;
 mod cupertinotabbar;
 mod cupertinotheme;
@@ -444,6 +445,7 @@ pub use cupertinonavbar::{
     CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
 };
 pub use cupertinoscrollbar::CupertinoScrollbar;
+pub use cupertinoslider::CupertinoSlider;
 pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
 pub use cupertinotabbar::{
     CupertinoTabBar, CupertinoTabBarItem, CUPERTINO_TAB_BAR_BORDER, CUPERTINO_TAB_BAR_HEIGHT,

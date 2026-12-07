@@ -410,6 +410,11 @@ any release may break.
   before the headers come out, by finger, wheel and fling alike. `split_nested_scroll` is the
   rule, public for anyone coordinating scrolls of their own.
 
+- **`CupertinoSlider`** (J913). The Apple-style slider: a 2-pixel track, covered up to the
+  thumb in the theme's primary colour, and a white 28-pixel thumb with the platform's shadows.
+  Only a press on the thumb starts a drag, which moves the value by its own length; with
+  `divisions` the value snaps and the thumb eases to it. `range`, `on_change`,
+  `on_change_start`, `on_change_end`, colours and width can all be set; arrows move it a step.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

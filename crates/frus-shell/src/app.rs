@@ -19471,6 +19471,120 @@ mod range_slider_drag_tests {
     }
 }
 
+/// An Apple-style slider dragged through the shell (milestone 913): only a press on the thumb
+/// takes it, and the drag moves the value by its own length.
+#[cfg(test)]
+mod cupertino_slider_drag_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoSlider, Point, Rect, Theme, Widget};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Value(f32),
+        Start(f32),
+        End(f32),
+    }
+
+    struct Page {
+        value: f32,
+        heard: Vec<Msg>,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) -> Command<Msg> {
+            if let Msg::Value(v) | Msg::End(v) = message {
+                self.value = v;
+            }
+            self.heard.push(message);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            Box::new(
+                Container::new().width(300.0).height(200.0).child(
+                    CupertinoSlider::new(self.value)
+                        .width(176.0)
+                        .on_change(Msg::Value)
+                        .on_change_start(Msg::Start)
+                        .on_change_end(Msg::End),
+                ),
+            )
+        }
+    }
+
+    fn driver(value: f32) -> Driver<Page> {
+        let page = Page {
+            value,
+            heard: Vec::new(),
+        };
+        let mut d = Driver::new(page, 300.0, 200.0);
+        d.run(0.2);
+        d
+    }
+
+    /// The thumb the last frame drew: the 28-pixel sharp circle.
+    fn thumb(d: &Driver<Page>) -> Rect {
+        let (ui, _) = d.frame_parts().expect("a frame");
+        ui.scene()
+            .primitives()
+            .iter()
+            .find_map(|p| match p {
+                frus_widgets::Primitive::Rect { rect, blur, .. }
+                    if *blur == 0.0 && rect.width == 28.0 && rect.height == 28.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("a thumb")
+    }
+
+    /// A finger pressed at `from`, moved by `dx` in four steps, and lifted.
+    fn drag(d: &mut Driver<Page>, from: Point, dx: f32) {
+        d.press(from);
+        d.run(0.02);
+        for step in 1..=4 {
+            d.move_to(Point::new(from.x + dx * step as f32 / 4.0, from.y));
+            d.run(0.02);
+        }
+        d.release(Point::new(from.x + dx, from.y));
+        d.run(0.02);
+    }
+
+    /// **Grabbed off its centre, the thumb does not jump**: the value moves by the drag's
+    /// length over the 132-pixel travel, bracketed by the value before and after.
+    #[test]
+    fn a_drag_on_the_thumb_moves_it_by_its_length() {
+        let mut d = driver(0.5);
+        let t = thumb(&d);
+        let at = Point::new(t.x + t.width * 0.5 + 10.0, t.y + t.height * 0.5);
+        drag(&mut d, at, 33.0);
+        let heard = d.app().heard.clone();
+        assert_eq!(heard.first(), Some(&Msg::Start(0.5)), "{heard:?}");
+        let Some(Msg::End(v)) = heard.last().cloned() else {
+            panic!("no end: {heard:?}");
+        };
+        assert!((v - 0.75).abs() < 1e-3, "{v}");
+        let t = thumb(&d);
+        assert!((t.x + 14.0 - (22.0 + 0.75 * 132.0)).abs() < 0.5, "{t:?}");
+    }
+
+    /// **A press off the thumb does nothing**, on the track or not.
+    #[test]
+    fn a_press_off_the_thumb_does_nothing() {
+        let mut d = driver(0.5);
+        let t = thumb(&d);
+        let cy = t.y + t.height * 0.5;
+        drag(&mut d, Point::new(20.0, cy), 40.0);
+        drag(&mut d, Point::new(160.0, cy), -40.0);
+        assert!(d.app().heard.is_empty(), "{:?}", d.app().heard);
+        assert_eq!(d.app().value, 0.5);
+    }
+}
+
 /// The focus moving, through the shell (milestone 660): a group told when it arrives and
 /// leaves, and a field told of a press outside it.
 #[cfg(test)]
