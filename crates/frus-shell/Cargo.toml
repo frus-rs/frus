@@ -101,6 +101,9 @@ camera = [
 scanner = ["camera", "dep:rxing", "dep:async-channel"]
 # Every format rxing reads: EAN, UPC, Code 128, Data Matrix, PDF417, Aztec...
 scanner-all-formats = ["scanner", "rxing/full_barcode_format_support"]
+# Audio playback: `AudioPlayer` (milestone 902). Off by default. The video's platform players,
+# with no picture.
+audio = ["video"]
 # Video playback: `VideoPlayerController`, `VideoPlayer` (milestone 797). Off by default. The
 # platform's own player does the work (Android's MediaPlayer, Windows' Media Foundation, the
 # browser's <video>), so nothing is compiled in but the bindings.

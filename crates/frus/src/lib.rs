@@ -81,6 +81,9 @@ pub struct GuideCamera;
 #[cfg(all(doctest, feature = "video"))]
 #[doc = include_str!("../../../docs/guide/video.md")]
 pub struct GuideVideo;
+#[cfg(all(doctest, feature = "audio"))]
+#[doc = include_str!("../../../docs/guide/audio.md")]
+pub struct GuideAudio;
 #[cfg(all(doctest, feature = "purchases"))]
 #[doc = include_str!("../../../docs/guide/purchases.md")]
 pub struct GuidePurchases;
@@ -475,6 +478,17 @@ pub use frus_shell::{image_cache, ImageCache};
 /// ```
 #[cfg(feature = "sqlite")]
 pub use frus_shell::{database, params, Database, DatabaseBuilder, DatabaseError};
+
+/// **Audio playback** (feature `audio`, milestone 902): an [`AudioPlayer`] plays a sound from
+/// the application's bytes, a file or the network with the platform's media player. Android,
+/// Windows and the Web; elsewhere it answers [`AudioError::Unsupported`](VideoError::Unsupported).
+///
+/// ```no_run
+/// let note = frus::AudioPlayer::file("voice-note.m4a");
+/// note.play();
+/// ```
+#[cfg(feature = "audio")]
+pub use frus_shell::{AudioError, AudioPlayer, AudioPlayerValue};
 
 /// **Video playback** (feature `video`, milestone 797): a [`VideoPlayerController`] plays a
 /// clip from the application's bytes, a file or the network with the platform's player;

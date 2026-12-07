@@ -221,6 +221,14 @@ any release may break.
   permissions table takes `bluetooth`, `contacts`, `calendar`, `photos`, `activity` and
   `location_always`, writing the `Info.plist` reasons and the Android permissions of every
   version. A `match` on `Permission` outside frus now needs a `_` arm.
+- **Playing sound** (J902, audit T-33). `AudioPlayer` (feature `audio`) plays a sound from the
+  application's bytes, a file or the network: `play()` opens it if needed and plays, with
+  `pause`, `stop`, `seek_to`, `set_volume`, `set_looping`, `set_playback_speed`,
+  `initialize().await` to open ahead, and a `Listenable` value (`position`, `duration`,
+  `is_playing`, `progress()`...). It is the video's platform player with no picture (Android's
+  `MediaPlayer`, Windows's media engine, the page's media element), so it streams, seeks and
+  plays the platform's formats; macOS, iOS and Linux answer `Unsupported` for now. A new guide,
+  "Playing sound".
 
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following

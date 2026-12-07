@@ -247,6 +247,9 @@ mod tray;
 // Video playback (feature `video`, milestone 797).
 #[cfg(feature = "video")]
 mod video;
+// Audio playback (feature `audio`, milestone 902), through the video's players.
+#[cfg(feature = "audio")]
+mod audio;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;
@@ -431,6 +434,9 @@ pub use window::Window;
 #[cfg(feature = "net")]
 pub use net::{fetch, fetch_bytes, FetchError, Method, Request, Response, MAX_RESPONSE_BYTES};
 
+/// Audio playback (feature `audio`, milestone 902): [`AudioPlayer`].
+#[cfg(feature = "audio")]
+pub use audio::{AudioError, AudioPlayer, AudioPlayerValue};
 #[cfg(all(feature = "auth", feature = "secure-store"))]
 pub use auth::stored_refresh_token;
 /// Signing in through the system's browser (feature `auth`, milestone 795).

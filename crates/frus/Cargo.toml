@@ -93,6 +93,9 @@ l10n = ["dep:frus-l10n"]
 # Every barcode format rxing reads (EAN, UPC, Code 128, Data Matrix, PDF417, Aztec...), not
 # only QR codes: about 1 MB more than `scanner`.
 scanner-all-formats = ["frus-shell/scanner-all-formats"]
+# Audio playback: `AudioPlayer` (milestone 902). Off by default. Android, Windows and the Web,
+# through the video's players (it turns `video` on); elsewhere `AudioError::Unsupported`.
+audio = ["video", "frus-shell/audio"]
 # Video playback: `VideoPlayerController`, `VideoPlayer`, `VideoProgressIndicator`,
 # `VideoControls` (milestone 797). Off by default. Android, Windows and the Web; elsewhere
 # `initialize` answers `VideoError::Unsupported`.
