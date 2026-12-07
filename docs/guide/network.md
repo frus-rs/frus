@@ -253,6 +253,14 @@ a certificate's SHA-256, `pin_public_keys([sha256])` a public key. `on_bad_certi
 …)` is asked about a certificate the system trust store refused and may accept it (a self-signed
 certificate on a development server) — when no pin is set.
 
+**Which trust store.** With no pin, a certificate is checked against the system's own store on
+every native platform, as the platform's own clients check it. On Android that is the platform's
+trust manager: it follows your application's network security configuration, so certificates the
+person installed count only where that configuration accepts them (for instance a debug override
+for a proxy you inspect traffic through). Where the system's store cannot be asked — a Linux
+without a CA bundle, an Android run without an activity — a bundled copy of the Mozilla root
+certificates judges instead.
+
 Pinning and the hook raise the cost of intercepting your traffic; they are not secrecy. A real
 secret belongs on the server, not in the app. **On the web the browser owns certificates**, so
 pinning and the hook are not available there and setting them is ignored.

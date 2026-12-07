@@ -4,7 +4,7 @@
 //! Certificate **pinning** and the **bad-certificate hook** for the native engine.
 //!
 //! By default the native engine checks a server's certificate against the system's trust
-//! store (a bundled copy of the Mozilla roots on Android). Two controls change that, both
+//! store. Two controls change that, both
 //! set on the client ([`Dio::pin_certificates`](super::Dio::pin_certificates),
 //! [`Dio::pin_public_keys`](super::Dio::pin_public_keys),
 //! [`Dio::on_bad_certificate`](super::Dio::on_bad_certificate)):
@@ -375,9 +375,8 @@ mod native {
     }
 
     /// The system (platform) certificate verifier — the chain verifier used when no pin is
-    /// set. `None` when a pin is set (it is not consulted then), and always `None` on
-    /// Android, whose platform verifier needs a Java component: there the bad-certificate
-    /// hook, with no pin, is asked about every certificate instead.
+    /// set. `None` when a pin is set (it is not consulted then), or where the system's
+    /// store cannot be read.
     #[cfg(not(target_os = "android"))]
     fn platform_verifier(
         provider: &Arc<rustls::crypto::CryptoProvider>,
@@ -391,12 +390,115 @@ mod native {
             .map(|v| Arc::new(v) as Arc<dyn ServerCertVerifier>)
     }
 
+    /// On Android, the system's trust store through frus's own bridge (milestone 899): the
+    /// platform's verifier crate needs a Java component built and loaded by a build system
+    /// frus does not use.
     #[cfg(target_os = "android")]
     fn platform_verifier(
-        _provider: &Arc<rustls::crypto::CryptoProvider>,
-        _pins: &[Pin],
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+        pins: &[Pin],
     ) -> Option<Arc<dyn ServerCertVerifier>> {
-        None
+        if !pins.is_empty() {
+            return None;
+        }
+        Some(Arc::new(AndroidVerifier {
+            fallback: bundled_roots_verifier(provider),
+            algorithms: provider.signature_verification_algorithms,
+        }))
+    }
+
+    /// The bundled Mozilla roots, for when the platform cannot be asked.
+    #[cfg(target_os = "android")]
+    fn bundled_roots_verifier(
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+    ) -> Option<Arc<dyn ServerCertVerifier>> {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .ok()
+        .map(|v| v as Arc<dyn ServerCertVerifier>)
+    }
+
+    /// **The system's verdict on Android.** The host name is checked here, against the
+    /// server's certificate, as every verifier does; the chain goes to the platform's trust
+    /// manager (`android_trust`), which applies the system's certificates, the person's when
+    /// the application accepts them, and its network security configuration. Where the
+    /// platform cannot be asked — no activity, a failed call — the bundled roots judge
+    /// instead of every connection being refused.
+    #[cfg(target_os = "android")]
+    #[derive(Debug)]
+    struct AndroidVerifier {
+        fallback: Option<Arc<dyn ServerCertVerifier>>,
+        algorithms: WebPkiSupportedAlgorithms,
+    }
+
+    #[cfg(target_os = "android")]
+    impl ServerCertVerifier for AndroidVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp_response: &[u8],
+            now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            use crate::android_trust::Verdict;
+            let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
+            rustls::client::verify_server_name(&parsed, server_name)?;
+            let host = match server_name {
+                ServerName::DnsName(name) => name.as_ref().to_string(),
+                ServerName::IpAddress(ip) => std::net::IpAddr::from(*ip).to_string(),
+                _ => String::new(),
+            };
+            let chain: Vec<&[u8]> = std::iter::once(end_entity.as_ref())
+                .chain(intermediates.iter().map(|c| c.as_ref()))
+                .collect();
+            let refused = |error| Err(rustls::Error::InvalidCertificate(error));
+            match crate::android_trust::check(&chain, &host) {
+                Verdict::Trusted => Ok(ServerCertVerified::assertion()),
+                Verdict::UnknownIssuer => refused(CertificateError::UnknownIssuer),
+                Verdict::Expired => refused(CertificateError::Expired),
+                Verdict::NotValidYet => refused(CertificateError::NotValidYet),
+                Verdict::BadEncoding => refused(CertificateError::BadEncoding),
+                Verdict::Unavailable => match &self.fallback {
+                    Some(fallback) => fallback.verify_server_cert(
+                        end_entity,
+                        intermediates,
+                        server_name,
+                        ocsp_response,
+                        now,
+                    ),
+                    None => refused(CertificateError::UnknownIssuer),
+                },
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls12_signature(message, cert, dss, &self.algorithms)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls13_signature(message, cert, dss, &self.algorithms)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.algorithms.supported_schemes()
+        }
     }
 
     /// Builds the rustls client configuration enforcing `pins` and asking `bad_certificate`
@@ -407,9 +509,8 @@ mod native {
     ) -> Arc<ClientConfig> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let algorithms = provider.signature_verification_algorithms;
-        // The chain verifier (needed only when no pin is set): the system's, where the
-        // platform verifier is built (not Android, whose verifier needs a Java component —
-        // there the hook, with no pin, is asked about every certificate).
+        // The chain verifier (needed only when no pin is set): the system's — on Android
+        // through frus's own bridge to the platform's trust manager.
         let inner: Option<Arc<dyn ServerCertVerifier>> = platform_verifier(&provider, &pins);
         let verifier = Arc::new(PinningVerifier {
             inner,

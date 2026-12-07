@@ -347,6 +347,15 @@ any release may break.
   never draws them, so the shell now paints a stated colour, the divider and the contrast scrim
   over its frame in each bar's strip. With nothing stated, nothing changes. Android only; the
   other platforms accept the calls and do nothing. `SystemBars` has three new fields.
+- **Dio checks certificates against Android's trust store** (J899). On Android, `dio` now
+  asks the platform's trust manager about a server's chain, through a bridge of frus's own,
+  instead of a bundled copy of the Mozilla roots. That means the system's certificates, plus
+  the person's where the network security configuration accepts them, and that configuration's
+  per-domain rules. The host name and signatures stay with rustls. **Fixed:** with a
+  bad-certificate hook and no pin, the hook was asked about every certificate on Android, even
+  trusted ones, and a refusing hook failed every request. Where the platform cannot be asked (a
+  run without an activity), the bundled roots still judge. No Kotlin, no Gradle step, no second
+  `jni`.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

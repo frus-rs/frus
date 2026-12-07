@@ -134,6 +134,9 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     crate::android_clipboard::install(&mut env, &loader, &activity);
     // The motion sensors (milestone 901).
     crate::android_sensors::install(&mut env, &loader, &activity);
+    // The system's trust store, for the HTTP client's certificates (milestone 899).
+    #[cfg(feature = "net")]
+    crate::android_trust::install(&mut env, &loader);
     #[cfg(feature = "notifications")]
     crate::android_notification::install(&mut env, &loader, &activity);
     crate::android_permission::install(&mut env, &loader, &activity);

@@ -74,6 +74,9 @@ mod android_share;
 mod android_system_bars;
 #[cfg(android)]
 mod android_text_services;
+// The system trust store, for the HTTP client (milestone 899).
+#[cfg(all(android, feature = "net"))]
+mod android_trust;
 mod app;
 mod application;
 /// Back, Escape and the back swipe close the topmost overlay (milestone 860).

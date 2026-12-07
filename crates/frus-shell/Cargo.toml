@@ -59,7 +59,7 @@ global-shortcuts = ["dep:global-hotkey"]
 # as it brings the Secret Service's D-Bus client on Linux and Security.framework's bindings on
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
-net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier"]
+net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-roots"]
 json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
@@ -225,7 +225,8 @@ ring = { version = "0.17", optional = true }
 sys-locale = "0.3"
 # `dio` checks certificates against the system's own trust store on the desktop and iOS, as the
 # platform's clients do (milestone 872). Android keeps the bundled roots: its verifier needs a
-# Java component and an initialisation of its own.
+# Java component and an initialisation of its own; frus asks the platform's trust manager
+# through its own bridge there instead (milestone 899).
 # Held to 3.5.x, like the dependency above.
 ureq = { version = "~3.5", optional = true, features = ["platform-verifier"] }
 # Built once by `dio` to learn whether the system trust store can be read: a Linux without a
@@ -454,6 +455,9 @@ jni = "0.21"
 # The Java VM a texture surface's `android.view.Surface` is made in (milestone 793); already
 # in the tree through winit.
 ndk-context = "0.1"
+# `dio`'s fallback when the system trust store cannot be asked (a run without an activity):
+# the bundled Mozilla roots. Already in the tree through ureq.
+webpki-roots = { version = "1", optional = true }
 
 # `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
 [dev-dependencies]

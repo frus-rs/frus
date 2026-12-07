@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
-    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, ShutdownHandle, Transport,
+    Buffers, ConnectionDetails, Connector, NextTimeout, ShutdownHandle, Transport,
 };
 
 use super::adapter::{DioFuture, HttpClientAdapter, RequestBody};
@@ -49,10 +49,11 @@ use super::tls::CertificateVerification;
 ///   [`persistent_connection`](super::BaseOptions::persistent_connection) is off.
 /// - **Status text**: the server's own reason phrase is not kept by the client; the
 ///   [`status_message`](super::Response::status_message) is the standard text of the code.
-/// - **Certificates** are checked against the system's trust store on Windows, macOS,
-///   Linux and iOS, and against a bundled copy of the Mozilla root certificates on Android
-///   (and wherever the system's cannot be read, a Linux without a CA bundle: a warning
-///   says so once).
+/// - **Certificates** are checked against the system's trust store everywhere: on Android
+///   the platform's trust manager, with the certificates the person installed when the
+///   application's network security configuration accepts them. Where the system's store
+///   cannot be read — a Linux without a CA bundle (a warning says so once), an Android run
+///   without an activity — a bundled copy of the Mozilla root certificates is used.
 ///   A certificate refused (unknown issuer, expired, another name) fails the request with a
 ///   [`BadCertificate`](super::DioExceptionType::BadCertificate).
 /// - **`close(true)`** fails the requests under way at once and closes their sockets. On
@@ -87,8 +88,9 @@ impl std::fmt::Debug for IoHttpClientAdapter {
     }
 }
 
-/// The trust store certificates are checked against: the system's where the platform
-/// verifier is built in, the bundled roots elsewhere (Android).
+/// The trust store the engine's own TLS checks certificates against: the system's where the
+/// platform verifier is built in. On Android the engine's TLS is not used: frus's verifier
+/// asks the platform (milestone 899), and this is only the setting it leaves unused.
 fn tls_config() -> ureq::tls::TlsConfig {
     #[cfg(not(target_os = "android"))]
     let roots = if system_trust_store_readable() {
@@ -124,9 +126,15 @@ fn system_trust_store_readable() -> bool {
 impl IoHttpClientAdapter {
     /// An engine with its own pool of connections, the system trust store.
     pub fn new() -> Self {
+        // On Android the system's store is asked through frus's own verifier (milestone
+        // 899): the engine's built-in one would only know the bundled roots.
+        #[cfg(target_os = "android")]
+        let connector = super::tls::custom_agent(Vec::new(), None);
+        #[cfg(not(target_os = "android"))]
+        let connector = ureq::unversioned::transport::DefaultConnector::new();
         Self::from_agent(ureq::Agent::with_parts(
             engine_config(),
-            TrackingConnector(DefaultConnector::new()),
+            TrackingConnector(connector),
             DefaultResolver::default(),
         ))
     }
