@@ -61,6 +61,8 @@ mod android_platform_view;
 #[cfg(android)]
 mod android_printing;
 #[cfg(android)]
+mod android_sensors;
+#[cfg(android)]
 mod android_settings;
 #[cfg(android)]
 mod android_share;
@@ -267,6 +269,8 @@ pub(crate) mod runtime;
 #[cfg(feature = "secure-store")]
 mod secure_store;
 mod selection;
+// The device's motion sensors (milestone 901).
+pub mod sensors;
 // What other applications share into this one (milestone 801).
 mod received_share;
 // Sharing through the system's share sheet (milestone 775).

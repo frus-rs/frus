@@ -302,6 +302,37 @@ a refusal is final (`Blocked`). The application's `Info.plist` must say why it w
 not ask, and the status is `Blocked` with a line in the log. That includes a program run outside
 a bundle.
 
+## Motion sensors
+
+`frus::sensors` reads the accelerometer, the gyroscope, the magnetometer and the barometer as
+they report. A watch starts on its first read and lets the sensor go when it is dropped, so a
+sensor costs battery only while a page reads it:
+
+```rust,ignore
+use frus::sensors::{self, Sensor, SensorWatch};
+
+// In an async handler.
+let mut tilt = sensors::watch(Sensor::Accelerometer).interval(SensorWatch::GAME);
+while let Ok(reading) = tilt.next().await {
+    // Lying flat, face up: x ≈ 0, y ≈ 0, z ≈ 9.8.
+}
+```
+
+The axes are the device's own in its natural orientation (x toward the right edge, y toward
+the top, z out of the screen) and do not turn with the interface. Every platform's numbers are
+brought to the same units: m/s² for `Accelerometer` (gravity included) and `UserAccelerometer`
+(gravity taken out), rad/s for `Gyroscope`, µT for `Magnetometer`, hPa for `Barometer` (in
+`x`, or `reading.pressure()`). `interval` is a ceiling (`SensorWatch::NORMAL`, `UI`, `GAME`,
+or any duration): readings come no faster, and may come slower. `is_available(sensor)` says
+whether the device has one.
+
+On **Android** it is the system's sensor manager, with no permission. On **Windows** it is
+the sensors tablets and many laptops carry. On the **web** the accelerometers and the
+gyroscope come from the page's motion events and the magnetometer from the browser's sensor
+API where it has one; the browser sets the pace, a desktop browser sends nothing, and Safari
+asks the person first, only from a tap, so start the watch from a button's handler.
+**macOS, iOS and Linux** answer `SensorError::Unsupported` for now.
+
 ## Haptic feedback
 
 `frus::haptics` gives the short vibrations that answer a gesture or mark an outcome:

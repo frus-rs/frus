@@ -130,6 +130,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     crate::android_system_bars::install(&mut env, &loader, &activity);
     // And the clipboard (#22), on the same terms.
     crate::android_clipboard::install(&mut env, &loader, &activity);
+    // The motion sensors (milestone 901).
+    crate::android_sensors::install(&mut env, &loader, &activity);
     #[cfg(feature = "notifications")]
     crate::android_notification::install(&mut env, &loader, &activity);
     crate::android_permission::install(&mut env, &loader, &activity);

@@ -296,8 +296,9 @@ image = { workspace = true, optional = true }
 # bindings below do not carry; the system's share window (milestone 775), a WinRT interface;
 # the connectivity (milestone 777): the connection profile Windows uses for the internet, and
 # its network events; the game controllers (milestone 933); and the pages of a document to
-# print, rendered by Windows' own PDF renderer on a software Direct3D device (milestone 937).
-windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Data_Pdf", "Foundation", "Gaming_Input", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Pdf", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# print, rendered by Windows' own PDF renderer on a software Direct3D device (milestone 937);
+# the motion sensors (milestone 901).
+windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Data_Pdf", "Devices_Sensors", "Foundation", "Gaming_Input", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Pdf", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The share window's list of files, and waiting for a file to be found (milestone 775).
 windows-collections = "0.101"
 # The media engine's callback (feature `video`, milestone 797): `#[implement]` names this crate.

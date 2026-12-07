@@ -196,6 +196,16 @@ any release may break.
   `CupertinoListTileChevron` is the grey chevron that ends a row which opens a page. Margins,
   colours, corners, clipping and the hairlines' start are all overridable, and both follow the
   dark theme and a right-to-left reading direction.
+- **Motion sensors** (J901, audit T-32). `frus::sensors::watch(sensor)` reads the
+  accelerometer (with or without gravity), the gyroscope, the magnetometer or the barometer as
+  it reports: `.interval()` caps the pace (`NORMAL`, `UI`, `GAME`), `next().await` answers a
+  `Reading` with `x`, `y`, `z` and a timestamp, and dropping the watch lets the sensor go.
+  Axes and units are the same everywhere (the device's own axes, m/s², rad/s, µT, hPa). Android
+  uses the `SensorManager` through the bundled dex, its readings pushed to Rust as they come;
+  Windows uses `Windows.Devices.Sensors`, converted from g and degrees; the web uses
+  `devicemotion` and the browser's `Magnetometer`, asking Safari's permission. macOS, iOS and
+  Linux answer `Unsupported` for now. `is_available(sensor)` says whether the device has one.
+
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

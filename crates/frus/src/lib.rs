@@ -385,6 +385,16 @@ pub use frus_shell::plugin;
 /// # Ok(()) }
 /// ```
 pub use frus_shell::printing;
+/// **The motion sensors** (milestone 901): the accelerometer, the gyroscope, the magnetometer
+/// and the barometer, read as they report.
+///
+/// ```no_run
+/// # async fn f() {
+/// let mut watch = frus::sensors::watch(frus::sensors::Sensor::Gyroscope);
+/// if let Ok(turn) = watch.next().await { let _ = turn.z; }
+/// # }
+/// ```
+pub use frus_shell::sensors;
 pub use frus_shell::HapticsError;
 #[cfg(feature = "secure-store")]
 pub use frus_shell::{secure_store, SecureStore, SecureStoreError};
