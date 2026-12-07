@@ -28,7 +28,7 @@ This is a small project maintained in people's own time. There is no bug bounty.
 Things that are in scope:
 
 - Memory-safety issues — any `unsafe` block that can be made to misbehave, and any soundness hole in a safe API.
-- Crashes or undefined behaviour reachable from untrusted input: decoding a malicious PNG/JPEG (`frus-image`), shaping hostile text (`frus-text`), parsing a malformed HTTP or JSON response (`frus-shell` `net`/`json` features).
+- Crashes or undefined behaviour reachable from untrusted input: decoding a malicious PNG, JPEG, GIF or WebP (`frus-image`), shaping hostile text (`frus-text`), parsing a malformed HTTP or JSON response (`frus-shell` `net`/`json` features).
 - Anything in the `net` feature that could leak credentials, ignore TLS validation, or be induced to send a request somewhere unintended.
 - Resource exhaustion that a remote input can trigger — unbounded allocation from a hostile response or asset.
 - Vulnerabilities in the platform adapters (Android IME/activity, wasm bindings) reachable from another app or a web page.

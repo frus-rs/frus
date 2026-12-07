@@ -19,13 +19,14 @@
 //! colour matrices and component transfers that are straight lines, dilations and erosions,
 //! and every other filter — lighting, turbulence, convolutions, displacement maps,
 //! arithmetic composites, colour operations in linear light — by drawing its group as a
-//! bitmap (see below); embedded PNG and JPEG bitmaps, decoded once, when the picture is
-//! parsed, and embedded SVG pictures, drawn as vectors like the rest; and **text** —
-//! `<text>`, `<tspan>` and their positions, anchors and fonts — shaped by frus's own text
-//! stack, with the fonts the application has, and drawn as glyph outlines filled, stroked,
-//! transformed and clipped like any other shape. What is not yet: a filter that needs a
+//! bitmap (see below); embedded PNG and JPEG bitmaps, and GIF and WebP ones in a build with
+//! the `gif` and `webp` features, decoded once, when the picture is parsed, and embedded SVG
+//! pictures, drawn as vectors like the rest; and **text** — `<text>`, `<tspan>` and their
+//! positions, anchors and fonts — shaped by frus's own text stack, with the fonts the
+//! application has, and drawn as glyph outlines filled, stroked, transformed and clipped like
+//! any other shape. What is not yet: a filter that needs a
 //! bitmap over text or over a bitmap, a pattern so fine that one shape holds thousands of its
-//! tiles (a texture, better drawn as a bitmap), GIF and WebP bitmaps, and text on a path,
+//! tiles (a texture, better drawn as a bitmap), and text on a path,
 //! rotated glyphs, `textLength`, decorations and vertical text — each is skipped, and named
 //! in [`Svg::unsupported`], so an application can say why a picture looks incomplete.
 //!
@@ -330,7 +331,7 @@ impl Svg {
     /// filter that needs a bitmap over text or a bitmap, its group then drawn unfiltered —,
     /// `"pattern"` — a
     /// pattern whose tiles over one shape are too many to draw, the shape then left out —,
-    /// `"image"` — a GIF, a WebP or a broken bitmap —, and for text
+    /// `"image"` — a broken bitmap, or a GIF or WebP one in a build without its decoder —, and for text
     /// `"text on a path"`, `"rotated glyphs"`, `"text length"`, `"text decoration"`,
     /// `"vertical text"`, each drawn as plain text along its line): empty when the whole
     /// picture is drawn.
@@ -685,7 +686,7 @@ fn bitmap(_: &usvg::Node, _: (f32, f32)) -> Option<Item> {
     None
 }
 
-/// An embedded picture: a PNG or a JPEG decoded now, once, or an SVG drawn as vectors.
+/// An embedded picture: a bitmap decoded now, once, or an SVG drawn as vectors.
 fn image_items(image: &usvg::Image, items: &mut Vec<Item>, cx: &mut Cx) {
     if !image.is_visible() {
         return;
@@ -693,7 +694,12 @@ fn image_items(image: &usvg::Image, items: &mut Vec<Item>, cx: &mut Cx) {
     // The picture fills `(0, 0)` to its size, in the space `abs_transform` takes to ours.
     let to_root = affine(image.abs_transform());
     let bytes = match image.kind() {
-        usvg::ImageKind::PNG(bytes) | usvg::ImageKind::JPEG(bytes) => bytes,
+        // A GIF or a WebP decodes when the build carries its decoder (the `gif` and `webp`
+        // features); otherwise `decode` refuses it and the picture is named unsupported.
+        usvg::ImageKind::PNG(bytes)
+        | usvg::ImageKind::JPEG(bytes)
+        | usvg::ImageKind::GIF(bytes)
+        | usvg::ImageKind::WEBP(bytes) => bytes,
         usvg::ImageKind::SVG(tree) => {
             let inner: Vec<Item> = group_items(tree.root(), cx)
                 .into_iter()
@@ -705,10 +711,6 @@ fn image_items(image: &usvg::Image, items: &mut Vec<Item>, cx: &mut Cx) {
             } else {
                 items.extend(inner);
             }
-            return;
-        }
-        usvg::ImageKind::GIF(_) | usvg::ImageKind::WEBP(_) => {
-            cx.push("image");
             return;
         }
     };
@@ -1926,14 +1928,22 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_is_named_and_not_drawn() {
-        let svg = parse(
+    fn a_gif_is_drawn_with_its_decoder_and_named_without() {
+        const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        let svg = parse(&format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
-            <image width="4" height="4"
-                   href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"/></svg>"##,
-        );
-        assert_eq!(svg.unsupported(), &["image"]);
-        assert!(painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill).is_empty());
+            <image width="4" height="4" href="data:image/gif;base64,{GIF}"/></svg>"##
+        ));
+        // Whether this build reads GIF is frus-image's `gif` feature, which a workspace
+        // build with every feature turns on: both answers are checked.
+        let drawn = !painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill).is_empty();
+        if frus_image::decode(&base64_decode(GIF)).is_ok() {
+            assert!(svg.unsupported().is_empty());
+            assert!(drawn);
+        } else {
+            assert_eq!(svg.unsupported(), &["image"]);
+            assert!(!drawn);
+        }
     }
 
     /// Standard base64, for writing the test PNG out as a file.

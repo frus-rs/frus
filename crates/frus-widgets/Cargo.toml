@@ -24,6 +24,10 @@ hot-reload = ["dep:subsecond"]
 # droppable: without it those two report a missing decoder rather than panicking, exactly
 # as dropping a bundled font leaves text to fall back rather than crash.
 images = ["dep:frus-image"]
+# GIF and WebP pictures for `Image` (milestone 908). Off by default: most applications ship
+# neither, and each decoder is weight. Either one brings `images` with it.
+gif = ["images", "frus-image/gif"]
+webp = ["images", "frus-image/webp"]
 # SVG pictures (`SvgPicture`), drawn as vector paths. Off by default: the parser is weight an
 # application without SVG artwork should not carry.
 svg = ["dep:frus-svg"]

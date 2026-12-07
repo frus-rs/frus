@@ -1,6 +1,7 @@
 # frus-image
 
-PNG and JPEG decoding into frus's `ImageData`.
+PNG and JPEG decoding into frus's `ImageData`, GIF and WebP behind features, and every
+frame of an animated picture.
 
 **Layer:** Foundations. A deliberately narrow crate: `frus-core` holds raw pixels and no
 decoder, and this one adds [`image`](https://crates.io/crates/image), with only the PNG
@@ -13,7 +14,16 @@ and JPEG formats turned on, so nothing else inherits its dependency tree. See
 - `dimensions`: an image's size, read from its header without decoding it.
 - `decode_at`: the same at a `DecodeSize`, the size the picture is shown at. A JPEG is
   decoded scaled straight from the file; other formats are downsampled once.
-- `DecodeError`: an unrecognised format or corrupt data.
+- `decode_frames` / `decode_frames_at`: every frame of an animated GIF, WebP or PNG
+  (APNG), each with its delay, downsampled as it is decoded; `is_animated` says whether
+  there is more than one.
+- `DecodeError`: an unrecognised format or corrupt data. A format the build has no decoder
+  for is named, with the feature that reads it.
+
+## Features
+
+`gif` and `webp`, off by default, add those formats. AVIF and HEIC are not read: their
+decoders are native libraries; convert such pictures to WebP or JPEG.
 
 ## Example
 

@@ -111,6 +111,9 @@ default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]
 # Decoding embedded PNG/JPEG: `Image::memory` and `asset!`. Part of `default`;
 # dropping it leaves both reporting a missing decoder rather than panicking.
 images = ["frus-widgets/images"]
+# GIF and WebP pictures for `Image`. Off by default; each brings `images` with it.
+gif = ["frus-widgets/gif"]
+webp = ["frus-widgets/webp"]
 # SVG pictures: `SvgPicture`. Off by default.
 svg = ["frus-widgets/svg"]
 # SVG filters that work on pixels — lighting, turbulence, convolution, displacement, arithmetic

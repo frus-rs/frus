@@ -367,6 +367,14 @@ any release may break.
   attached to the application's window. Other platforms answer `Unsupported` for now. The CLI's
   permission table gains `biometrics = "…"`, which adds `USE_BIOMETRIC` to the Android manifest
   and writes `NSFaceIDUsageDescription` on Apple platforms.
+- **GIF and WebP pictures, and the frames of an animation** (J908). The new `gif` and `webp`
+  features (off by default, on `frus`, `frus-widgets` and `frus-image`) let `Image` show those
+  formats; without them, a GIF or WebP is refused with a console message naming the feature to
+  turn on, and AVIF/HEIC are refused by name. `frus_image::decode_frames_at` gives every frame
+  of an animated GIF, WebP or PNG (APNG), each composed and downsampled as it is decoded, with
+  its delay (10 ms or less read as 100 ms, as browsers do), within a 192 MiB memory limit;
+  `is_animated` says whether a picture has more than one frame. SVG pictures draw embedded GIF
+  and WebP bitmaps when the build has the decoder.
 
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following

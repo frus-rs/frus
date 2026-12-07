@@ -66,8 +66,8 @@ fn parse(bytes: &[u8]) -> Result<SvgHandle, String> {
 /// Parsed once per process for a given source, whatever the number of frames that show
 /// it. Paths, fills, strokes (caps, joins, dashes), gradients, patterns, group opacity and
 /// blend modes, clip paths, masks, text, filters, and embedded PNG, JPEG and SVG pictures
-/// are drawn; what is not yet (GIF and WebP bitmaps, text on a path, among others) the
-/// console names when a picture uses it.
+/// are drawn, and GIF and WebP ones with the `gif` and `webp` features; what is not yet
+/// (text on a path, among others) the console names when a picture uses it.
 ///
 /// Needs the `svg` feature. Filters that work on pixels (lighting, turbulence, convolution,
 /// displacement, arithmetic compositing, colour operations in linear light) also need

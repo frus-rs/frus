@@ -1,6 +1,6 @@
 [package]
 name = "frus-image"
-description = "frus — image decoding (PNG/JPEG) into ImageData"
+description = "frus — image decoding (PNG/JPEG, optional GIF/WebP, animated frames) into ImageData"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -12,7 +12,19 @@ documentation = "https://docs.rs/frus-image"
 keywords = ["image", "png", "jpeg", "gui"]
 categories = ["multimedia::images", "gui"]
 
+[features]
+# GIF pictures, still and animated (milestone 908). Off by default: PNG and JPEG are what most
+# applications ship, and a decoder they never call is weight they carry.
+gif = ["image/gif"]
+# WebP pictures, lossy, lossless and animated (milestone 908). Off by default, as `gif` is.
+webp = ["image/webp"]
+
 [dependencies]
 frus-core = { path = "../frus-core", version = "0.6" }
 image.workspace = true
 jpeg-decoder.workspace = true
+
+[dev-dependencies]
+# Writes the animated PNGs the frame tests read: `image` has no APNG encoder. Already in the
+# tree, through `image`.
+png = "0.18"

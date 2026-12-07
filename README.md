@@ -332,7 +332,7 @@ Four layers. Dependencies only ever point downward, and only `frus-shell` knows 
 | [`frus-layout`](crates/frus-layout) | Flexbox layout over [`taffy`](https://github.com/DioxusLabs/taffy). |
 | [`frus-text`](crates/frus-text) | Shaping and measurement via [`cosmic-text`](https://github.com/pop-os/cosmic-text). |
 | [`frus-gpu`](crates/frus-gpu) | `wgpu` device, 2D painter, path tessellation, glyph atlas, compositor, offscreen rendering. |
-| [`frus-image`](crates/frus-image) | PNG/JPEG decoding to `ImageData`. |
+| [`frus-image`](crates/frus-image) | PNG/JPEG decoding to `ImageData`; GIF/WebP and animation frames behind features. |
 | [`frus-svg`](crates/frus-svg) | SVG pictures drawn as vector paths (`svg` feature; `svg-filters` for the filters that work on pixels). |
 | [`frus-lottie`](crates/frus-lottie) | Lottie animations drawn as vector paths (`lottie` feature). |
 | [`frus-l10n`](crates/frus-l10n) | i18n via Fluent bundles + locale negotiation. |
