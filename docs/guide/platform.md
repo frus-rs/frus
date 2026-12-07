@@ -218,7 +218,9 @@ says where each one goes.
 
 ## Permissions
 
-The camera, the microphone and the location are the person's to give. `Permission` says where
+The camera, the microphone, the location, notifications, Bluetooth, the contacts, the calendar,
+the photos, the physical activity and the location in the background are the person's to give
+(`Permission::ALL` lists them). `Permission` says where
 one stands and asks for it; both calls are `async`, because the web answers no other way, so
 they run in an `async` handler:
 
@@ -268,18 +270,23 @@ location = "Shows the shops near you."
 notifications = true
 nfc = "Reads the tag on your locker."
 bluetooth = "Reads your heart-rate strap."
+contacts = "Lets you invite a friend."
+calendar = "Adds the booking to your calendar."
+photos = "Sets your profile picture."
+activity = "Counts your steps."
+location_always = "Tracks the run while the screen is off."
 ```
 
-The camera, the microphone, the location, NFC and Bluetooth must have a reason: macOS and iOS end an
-application that asks without one. Notifications show none, so `true` declares them; `false`
-declares nothing. `frus build` and `frus run` stop with an error before building when a reason
-is missing or a key is not one of these six, and write each platform's declaration from the
-table:
+Every permission but notifications must have a reason: macOS and iOS end an application that
+asks without one. Notifications show none, so `true` declares them; `false` declares nothing.
+`location_always` needs `location` declared too. `frus build` and `frus run` stop with an error
+before building when a reason is missing or a key is not one of these eleven, and write each
+platform's declaration from the table:
 
 | Platform | What is written |
 | --- | --- |
-| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`) and `NSBluetoothAlwaysUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
-| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, and for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before). What is already there stays. |
+| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription` and `NSLocationAlwaysAndWhenInUseUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
+| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`. What is already there stays. |
 | Web, Windows, Linux | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
@@ -301,6 +308,15 @@ a refusal is final (`Blocked`). The application's `Info.plist` must say why it w
 `NSLocationWhenInUseUsageDescription`, written from the table above): macOS ends a process that asks without it, so frus does
 not ask, and the status is `Blocked` with a line in the log. That includes a program run outside
 a bundle.
+
+The wider permissions follow each platform's version. On **Android** a version that has nothing
+to ask for one reads `Granted` (Bluetooth before Android 12, the activity before Android 10), and
+the location in the background is asked after the location, as the system wants. The **web**
+grants Bluetooth where the browser offers it (it asks when a device is chosen) and the photos (a
+page reads only what the person picks); the contacts, the calendar, the activity and the
+location in the background are `Unavailable`. **Windows** and **Linux** have no contacts,
+calendar or activity to give: `Unavailable`. On **macOS** the wider permissions are
+`Unavailable` for now.
 
 ## Motion sensors
 

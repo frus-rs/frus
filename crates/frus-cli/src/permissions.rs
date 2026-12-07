@@ -12,11 +12,17 @@
 //! notifications = true
 //! nfc = "Reads the tag on your locker."
 //! bluetooth = "Reads your heart-rate strap."
+//! contacts = "Invites your friends."
+//! calendar = "Adds the concert to your calendar."
+//! photos = "Picks a picture for your profile."
+//! activity = "Counts your steps."
+//! location_always = "Tracks your run with the screen off."
 //! ```
 //!
 //! The text is the reason the person reads in the system's question on macOS and iOS, which end
-//! an application that asks without one: the camera, the microphone and the location must have
-//! it. Notifications need none, so `true` declares them.
+//! an application that asks without one: every permission but notifications must have it.
+//! Notifications need none, so `true` declares them. `location_always` (milestone 904) needs
+//! `location` declared too: the background is only asked for after it.
 //!
 //! What is written from it:
 //!
@@ -49,16 +55,26 @@ pub(crate) enum Kind {
     /// Bluetooth Low Energy (`frus::ble`, milestone 941): "Nearby devices" from Android 12, the
     /// precise location before it, a reason shown on iOS and macOS.
     Bluetooth,
+    Contacts,
+    Calendar,
+    Photos,
+    Activity,
+    LocationAlways,
 }
 
 impl Kind {
-    const ALL: [Kind; 6] = [
+    const ALL: [Kind; 11] = [
         Kind::Camera,
         Kind::Microphone,
         Kind::Location,
         Kind::Notifications,
         Kind::Nfc,
         Kind::Bluetooth,
+        Kind::Contacts,
+        Kind::Calendar,
+        Kind::Photos,
+        Kind::Activity,
+        Kind::LocationAlways,
     ];
 
     fn key(self) -> &'static str {
@@ -69,6 +85,28 @@ impl Kind {
             Kind::Notifications => "notifications",
             Kind::Nfc => "nfc",
             Kind::Bluetooth => "bluetooth",
+            Kind::Contacts => "contacts",
+            Kind::Calendar => "calendar",
+            Kind::Photos => "photos",
+            Kind::Activity => "activity",
+            Kind::LocationAlways => "location_always",
+        }
+    }
+
+    /// What the application wants, in the words of the error that asks for a reason.
+    fn wants(self) -> &'static str {
+        match self {
+            Kind::Camera => "the camera",
+            Kind::Microphone => "the microphone",
+            Kind::Location => "the location",
+            Kind::Notifications => "notifications",
+            Kind::Nfc => "NFC",
+            Kind::Bluetooth => "Bluetooth",
+            Kind::Contacts => "the contacts",
+            Kind::Calendar => "the calendar",
+            Kind::Photos => "the photos",
+            Kind::Activity => "the physical activity",
+            Kind::LocationAlways => "the location in the background",
         }
     }
 
@@ -86,10 +124,16 @@ impl Kind {
             Kind::Notifications => None,
             Kind::Nfc => Some("NFCReaderUsageDescription"),
             Kind::Bluetooth => Some("NSBluetoothAlwaysUsageDescription"),
+            Kind::Contacts => Some("NSContactsUsageDescription"),
+            Kind::Calendar => Some("NSCalendarsUsageDescription"),
+            Kind::Photos => Some("NSPhotoLibraryUsageDescription"),
+            Kind::Activity => Some("NSMotionUsageDescription"),
+            Kind::LocationAlways => Some("NSLocationAlwaysAndWhenInUseUsageDescription"),
         }
     }
 
-    /// What Android's manifest must name — the shell asks for the same ones.
+    /// What Android's manifest must name, for every version the application runs on: the
+    /// shell asks for the ones the device's version has.
     fn android_names(self) -> &'static [&'static str] {
         match self {
             Kind::Camera => &["android.permission.CAMERA"],
@@ -108,6 +152,19 @@ impl Kind {
                 "android.permission.BLUETOOTH_ADMIN",
                 "android.permission.ACCESS_FINE_LOCATION",
             ],
+            Kind::Contacts => &["android.permission.READ_CONTACTS"],
+            Kind::Calendar => &[
+                "android.permission.READ_CALENDAR",
+                "android.permission.WRITE_CALENDAR",
+            ],
+            // Android 13's pair, and the storage before it.
+            Kind::Photos => &[
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_EXTERNAL_STORAGE",
+            ],
+            Kind::Activity => &["android.permission.ACTIVITY_RECOGNITION"],
+            Kind::LocationAlways => &["android.permission.ACCESS_BACKGROUND_LOCATION"],
         }
     }
 }
@@ -145,13 +202,7 @@ pub(crate) fn parse(lines: &[(String, String)]) -> Result<Vec<Declared>, String>
                 "[{SECTION}] `{key}` needs the reason the person is shown, as text: \
                  {key} = \"Why the application wants {}.\" macOS and iOS end an application \
                  that asks without one",
-                match kind {
-                    Kind::Camera => "the camera",
-                    Kind::Microphone => "the microphone",
-                    Kind::Nfc => "NFC",
-                    Kind::Bluetooth => "Bluetooth",
-                    _ => "the location",
-                }
+                kind.wants()
             )
         };
         let reason = match value(raw).map_err(|why| format!("[{SECTION}] `{key}`: {why}"))? {
@@ -179,6 +230,14 @@ pub(crate) fn parse(lines: &[(String, String)]) -> Result<Vec<Declared>, String>
             }
         };
         declared.push(Declared { kind, reason });
+    }
+    let has = |kind: Kind| declared.iter().any(|d| d.kind == kind);
+    if has(Kind::LocationAlways) && !has(Kind::Location) {
+        return Err(format!(
+            "[{SECTION}] declares `location_always` without `location`: the location in the \
+             background is only asked for once the location is granted, and iOS reads both \
+             reasons. Add location = \"Why the application wants the location.\""
+        ));
     }
     Ok(declared)
 }
@@ -600,11 +659,63 @@ mod tests {
         assert_eq!(android_flags("<manifest><application/></manifest>"), None);
     }
 
+    /// **The permissions of milestone 904** declare their Android names for every version and
+    /// their usage strings; the background location needs the location.
+    #[test]
+    fn the_wider_permissions_declare_what_each_platform_reads() {
+        let declared = parse(&lines(&[
+            ("bluetooth", r#" "Finds your strap.""#),
+            ("contacts", r#" "Invites friends.""#),
+            ("calendar", r#" "Adds the concert.""#),
+            ("photos", r#" "Picks a picture.""#),
+            ("activity", r#" "Counts steps.""#),
+            ("location", r#" "Shows the map.""#),
+            ("location_always", r#" "Tracks your run.""#),
+        ]))
+        .unwrap();
+        let keys: Vec<&str> = usage_strings(&declared).iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            keys,
+            [
+                "NSBluetoothAlwaysUsageDescription",
+                "NSContactsUsageDescription",
+                "NSCalendarsUsageDescription",
+                "NSPhotoLibraryUsageDescription",
+                "NSMotionUsageDescription",
+                "NSLocationWhenInUseUsageDescription",
+                "NSLocationAlwaysAndWhenInUseUsageDescription",
+            ]
+        );
+        let android = android_permissions(&declared);
+        for name in [
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH",
+            "android.permission.READ_CONTACTS",
+            "android.permission.WRITE_CALENDAR",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.ACTIVITY_RECOGNITION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+        ] {
+            assert!(android.contains(&name), "{name}");
+        }
+        let error = parse(&lines(&[("location_always", r#" "x""#)])).unwrap_err();
+        assert!(error.contains("without `location`"), "{error}");
+        let error = parse(&lines(&[("contacts", " true")])).unwrap_err();
+        assert!(error.contains("wants the contacts"), "{error}");
+    }
+
     #[test]
     fn what_the_table_cannot_hold_is_said() {
-        let error = parse(&lines(&[("contacts", r#" "x""#)])).unwrap_err();
-        assert!(error.contains("`contacts`"), "{error}");
-        assert!(error.contains("camera, microphone, location, notifications"));
+        let error = parse(&lines(&[("address_book", r#" "x""#)])).unwrap_err();
+        assert!(error.contains("`address_book`"), "{error}");
+        assert!(
+            error.contains(
+                "camera, microphone, location, notifications, nfc, bluetooth, contacts, \
+                 calendar, photos, activity, location_always"
+            ),
+            "{error}"
+        );
         let error = parse(&lines(&[("camera", r#" "a""#), ("camera", r#" "b""#)])).unwrap_err();
         assert!(error.contains("twice"), "{error}");
         for (raw, says) in [

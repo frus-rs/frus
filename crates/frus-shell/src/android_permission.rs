@@ -114,14 +114,18 @@ struct Wanted {
 }
 
 impl Wanted {
+    /// What stands for `permission` on this device's version of Android.
     fn of(permission: Permission) -> Wanted {
         Wanted {
-            names: android_names(permission),
+            names: android_names(permission, sdk()),
             combine: match permission {
-                Permission::Camera => |codes| combine(Permission::Camera, codes),
-                Permission::Microphone => |codes| combine(Permission::Microphone, codes),
+                // Granted by either of its two.
                 Permission::Location => |codes| combine(Permission::Location, codes),
-                Permission::Notifications => |codes| combine(Permission::Notifications, codes),
+                Permission::LocationAlways if sdk() < 29 => {
+                    |codes| combine(Permission::Location, codes)
+                }
+                // Every one of the others.
+                _ => |codes| combine(Permission::Camera, codes),
             },
         }
     }
@@ -155,9 +159,9 @@ fn code(
 
 /// Where `permission` stands.
 pub(crate) fn status(permission: Permission) -> PermissionStatus {
-    // Notifications before Android 13 need no permission: the manifest does not name it, and
-    // they are on unless the person turned them off for the application.
-    if permission == Permission::Notifications && sdk() < 33 {
+    // Nothing to ask on this version: notifications before Android 13 (on unless the person
+    // turned them off), Bluetooth before 12, the activity before 10.
+    if android_names(permission, sdk()).is_empty() {
         return PermissionStatus::Granted;
     }
     status_of(Wanted::of(permission), &permission.to_string())
@@ -168,7 +172,8 @@ fn status_of(wanted: Wanted, what: &str) -> PermissionStatus {
     match answer {
         Some(-3) => {
             log::warn!(
-                "{what} is refused without asking: the application's manifest does not ask                  for {}",
+                "{what} is refused without asking: the application's manifest does not ask \
+                 for {}",
                 wanted.names.join(" and ")
             );
             PermissionStatus::Blocked
@@ -181,13 +186,23 @@ fn status_of(wanted: Wanted, what: &str) -> PermissionStatus {
 /// Asks for `permission` when there is something to ask, and waits for the answer — on a
 /// thread made for waiting.
 pub(crate) async fn request(permission: Permission) -> PermissionStatus {
-    blocking::unblock(move || {
-        if permission == Permission::Notifications && sdk() < 33 {
-            return PermissionStatus::Granted;
-        }
-        ask(Wanted::of(permission), &permission.to_string())
-    })
-    .await
+    blocking::unblock(move || request_blocking(permission)).await
+}
+
+fn request_blocking(permission: Permission) -> PermissionStatus {
+    if android_names(permission, sdk()).is_empty() {
+        return PermissionStatus::Granted;
+    }
+    // Android asks for the background location only once the location is granted, and only
+    // on its own (from Android 11, in its settings page).
+    if permission == Permission::LocationAlways
+        && sdk() >= 29
+        && status(Permission::Location) != PermissionStatus::Granted
+        && request_blocking(Permission::Location) != PermissionStatus::Granted
+    {
+        return status(permission);
+    }
+    ask(Wanted::of(permission), &permission.to_string())
 }
 
 /// Asks for every one of `names` (Bluetooth's, milestone 941) when there is something to ask,
@@ -264,11 +279,19 @@ pub(crate) fn open_settings() {
     }
 }
 
-/// The device's Android version, as its API level.
+/// The device's Android version, as its API level: read once.
 pub(crate) fn sdk() -> i32 {
-    with_bridge(|env, _, _| {
+    static SDK: OnceLock<i32> = OnceLock::new();
+    if let Some(&sdk) = SDK.get() {
+        return sdk;
+    }
+    let sdk = with_bridge(|env, _, _| {
         env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
             .i()
     })
-    .unwrap_or(0)
+    .unwrap_or(0);
+    if sdk > 0 {
+        let _ = SDK.set(sdk);
+    }
+    sdk
 }

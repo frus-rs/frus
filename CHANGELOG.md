@@ -205,6 +205,15 @@ any release may break.
   Windows uses `Windows.Devices.Sensors`, converted from g and degrees; the web uses
   `devicemotion` and the browser's `Magnetometer`, asking Safari's permission. macOS, iOS and
   Linux answer `Unsupported` for now. `is_available(sensor)` says whether the device has one.
+- **Wider permissions** (J904). `Permission` gains `Bluetooth`, `Contacts`, `Calendar`,
+  `Photos`, `ActivityRecognition` and `LocationAlways`, and becomes `#[non_exhaustive]`;
+  `Permission::ALL` lists the ten. Android asks for the names its version knows
+  (`BLUETOOTH_SCAN` from 12, `READ_MEDIA_IMAGES` from 13, `ACTIVITY_RECOGNITION` from 10, …) and
+  reads `Granted` where a version has nothing to ask; the background location is asked after the
+  location. The web, Windows and Linux say honestly what they can give. The `frus` tool's
+  permissions table takes `bluetooth`, `contacts`, `calendar`, `photos`, `activity` and
+  `location_always`, writing the `Info.plist` reasons and the Android permissions of every
+  version. A `match` on `Permission` outside frus now needs a `_` arm.
 
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following

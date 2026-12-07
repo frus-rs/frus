@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! **Permissions** (milestone 730): asking the person for the camera, the microphone, the
-//! location and notifications, and knowing what they said.
+//! **Permissions** (milestones 730, 904): asking the person for the camera, the microphone,
+//! the location, notifications, Bluetooth, the contacts, the calendar, the photos and the
+//! activity, and knowing what they said.
 //!
 //! [`Permission::status`] says where a permission stands without asking anything;
 //! [`Permission::request`] asks when there is something to ask, and waits for the answer. Both
@@ -23,7 +24,12 @@
 //!
 //! - **Android**: the system's runtime permissions — `CAMERA`, `RECORD_AUDIO`,
 //!   `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, and `POST_NOTIFICATIONS` from Android
-//!   13. The application's manifest must ask for each one it uses (for cargo-apk,
+//!   13. The wider ones follow the version too: `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` from
+//!   Android 12, `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with
+//!   `READ_MEDIA_VIDEO` from Android 13 (`READ_EXTERNAL_STORAGE` before),
+//!   `ACTIVITY_RECOGNITION` and `ACCESS_BACKGROUND_LOCATION` from Android 10. Where a version has
+//!   nothing to ask, the status is [`PermissionStatus::Granted`]; the background location is
+//!   asked after the location, as the system wants. The application's manifest must ask for each one it uses (for cargo-apk,
 //!   `[[package.metadata.android.uses_permission]]`), or the system refuses without asking: the
 //!   status is then [`PermissionStatus::Blocked`] and the log says which is missing. A
 //!   NativeActivity is not told the answer, so it is read from the permission once the
@@ -33,12 +39,17 @@
 //!   request is what the browser asks on — the camera or the microphone opened for a moment, the
 //!   position read once, notifications asked for. A page served over plain `http` from anywhere
 //!   but `localhost` gets [`PermissionStatus::Unavailable`] for the camera, the microphone and
-//!   the location: browsers keep them for secure pages.
+//!   the location: browsers keep them for secure pages. Bluetooth is granted where the browser
+//!   has `navigator.bluetooth` (it asks when a device is chosen), the photos are granted (a page
+//!   reads only what the person picks), and the contacts, the calendar, the activity and the
+//!   background location are [`PermissionStatus::Unavailable`].
 //! - **Windows**: a desktop application is not asked; the person's privacy settings say whether
 //!   desktop applications may use the camera, the microphone and the location, and the status
 //!   reads them ([`PermissionStatus::Blocked`] when they say no). [`open_permission_settings`] opens the
-//!   page for that permission.
+//!   page for that permission. The background location reads the location's setting.
 //! - **Linux**: nothing to ask: [`PermissionStatus::Granted`].
+//! - On **Windows** and **Linux** the contacts, the calendar and the activity are
+//!   [`PermissionStatus::Unavailable`]: a desktop holds none to give.
 //! - **macOS**: the system's own question, for the camera, the microphone and the location. The
 //!   application's `Info.plist` must say why it wants each one (`NSCameraUsageDescription`,
 //!   `NSMicrophoneUsageDescription`, `NSLocationWhenInUseUsageDescription`): macOS ends a process
@@ -47,7 +58,8 @@
 //!   tool writes them from `[package.metadata.frus.permissions]` (milestone 744). A refusal is
 //!   final: [`PermissionStatus::Blocked`], and [`open_permission_settings`] is the way left.
 //!   Notifications are [`PermissionStatus::Granted`]: the notification centre asks by itself the
-//!   first time one is shown.
+//!   first time one is shown. The wider permissions are [`PermissionStatus::Unavailable`] on
+//!   macOS for now.
 //!
 //! A request must not be made on the interface's thread natively, where it would stop every
 //! frame while the question is up: call it from an `async` handler
@@ -56,16 +68,45 @@
 use std::fmt;
 
 /// Something an application asks the person's permission for.
+///
+/// Not every platform has every one: a platform that has no such question, or no such thing,
+/// answers [`PermissionStatus::Granted`] when nothing stands in the way and
+/// [`PermissionStatus::Unavailable`] when there is nothing to grant (see each variant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Permission {
     /// The camera.
     Camera,
     /// The microphone.
     Microphone,
-    /// Where the device is.
+    /// Where the device is, while the application is in use.
     Location,
     /// Showing notifications.
     Notifications,
+    /// Finding and connecting to Bluetooth devices nearby. Android asks from Android 12
+    /// (`BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT`); before, a Bluetooth Low Energy scan needs
+    /// [`Permission::Location`] instead. Granted on Windows and Linux, which do not ask; on the
+    /// web, granted where the browser has Bluetooth, which asks in its own device chooser.
+    Bluetooth,
+    /// Reading the person's contacts (Android's `READ_CONTACTS`). Unavailable where frus has no
+    /// contacts to read: Windows, Linux, the web.
+    Contacts,
+    /// Reading and adding to the person's calendars (`READ_CALENDAR` and `WRITE_CALENDAR`).
+    /// Unavailable on Windows, Linux and the web.
+    Calendar,
+    /// Reading the person's photos and videos (`READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` from
+    /// Android 13, `READ_EXTERNAL_STORAGE` before). Granted on Windows, Linux and the web,
+    /// where a file chooser is the person's consent.
+    Photos,
+    /// The person's physical activity: steps, walking, cycling (`ACTIVITY_RECOGNITION`, from
+    /// Android 10; granted before). Unavailable on Windows, Linux and the web.
+    ActivityRecognition,
+    /// The location while the application is in the background too
+    /// (`ACCESS_BACKGROUND_LOCATION`, from Android 10; before, the location is enough).
+    /// [`Permission::Location`] is asked first when it is not granted: Android only lets the
+    /// background be asked for after it, and from Android 11 asks in its settings page.
+    /// Windows answers as for the location; unavailable on the web.
+    LocationAlways,
 }
 
 /// Where a permission stands.
@@ -98,8 +139,30 @@ impl fmt::Display for Permission {
             Permission::Microphone => "the microphone",
             Permission::Location => "the location",
             Permission::Notifications => "notifications",
+            Permission::Bluetooth => "Bluetooth",
+            Permission::Contacts => "the contacts",
+            Permission::Calendar => "the calendar",
+            Permission::Photos => "the photos",
+            Permission::ActivityRecognition => "the physical activity",
+            Permission::LocationAlways => "the location in the background",
         })
     }
+}
+
+impl Permission {
+    /// Every permission frus knows.
+    pub const ALL: [Permission; 10] = [
+        Permission::Camera,
+        Permission::Microphone,
+        Permission::Location,
+        Permission::Notifications,
+        Permission::Bluetooth,
+        Permission::Contacts,
+        Permission::Calendar,
+        Permission::Photos,
+        Permission::ActivityRecognition,
+        Permission::LocationAlways,
+    ];
 }
 
 impl Permission {
@@ -209,9 +272,11 @@ pub(crate) fn question(
     }
 }
 
-/// The Android permissions that stand for `permission`, every one of which must be granted.
+/// The Android runtime permissions that stand for `permission` on Android `sdk`, every one of
+/// which must be granted. None: nothing to ask there, so granted (notifications before Android
+/// 13, Bluetooth before 12, the activity and the background location before 10).
 #[cfg_attr(not(any(android, test)), allow(dead_code))]
-pub(crate) fn android_names(permission: Permission) -> &'static [&'static str] {
+pub(crate) fn android_names(permission: Permission, sdk: i32) -> &'static [&'static str] {
     match permission {
         Permission::Camera => &["android.permission.CAMERA"],
         Permission::Microphone => &["android.permission.RECORD_AUDIO"],
@@ -219,7 +284,30 @@ pub(crate) fn android_names(permission: Permission) -> &'static [&'static str] {
             "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.ACCESS_COARSE_LOCATION",
         ],
-        Permission::Notifications => &["android.permission.POST_NOTIFICATIONS"],
+        Permission::Notifications if sdk >= 33 => &["android.permission.POST_NOTIFICATIONS"],
+        Permission::Bluetooth if sdk >= 31 => &[
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT",
+        ],
+        Permission::Contacts => &["android.permission.READ_CONTACTS"],
+        Permission::Calendar => &[
+            "android.permission.READ_CALENDAR",
+            "android.permission.WRITE_CALENDAR",
+        ],
+        Permission::Photos if sdk >= 33 => &[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+        ],
+        Permission::Photos => &["android.permission.READ_EXTERNAL_STORAGE"],
+        Permission::ActivityRecognition if sdk >= 29 => {
+            &["android.permission.ACTIVITY_RECOGNITION"]
+        }
+        Permission::LocationAlways if sdk >= 29 => {
+            &["android.permission.ACCESS_BACKGROUND_LOCATION"]
+        }
+        // Before Android 10 the location in use is the location always.
+        Permission::LocationAlways => android_names(Permission::Location, sdk),
+        Permission::Notifications | Permission::Bluetooth | Permission::ActivityRecognition => &[],
     }
 }
 
@@ -304,6 +392,19 @@ pub(crate) fn from_macos_location(enabled: bool, status: i32) -> PermissionStatu
     }
 }
 
+/// What a desktop application in frus has no such thing to be granted for: no contacts,
+/// calendars or activity it can read on Windows and Linux.
+#[cfg_attr(
+    not(any(all(desktop, not(target_os = "macos")), test)),
+    allow(dead_code)
+)]
+pub(crate) fn nothing_to_grant_on_desktop(permission: Permission) -> bool {
+    matches!(
+        permission,
+        Permission::Contacts | Permission::Calendar | Permission::ActivityRecognition
+    )
+}
+
 #[cfg(desktop)]
 mod desktop {
     use super::{Permission, PermissionStatus};
@@ -319,8 +420,11 @@ mod desktop {
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let _ = permission;
-            PermissionStatus::Granted
+            if super::nothing_to_grant_on_desktop(permission) {
+                PermissionStatus::Unavailable
+            } else {
+                PermissionStatus::Granted
+            }
         }
     }
 
@@ -330,8 +434,8 @@ mod desktop {
         match permission {
             Permission::Camera => Some("webcam"),
             Permission::Microphone => Some("microphone"),
-            Permission::Location => Some("location"),
-            Permission::Notifications => None,
+            Permission::Location | Permission::LocationAlways => Some("location"),
+            _ => None,
         }
     }
 
@@ -340,6 +444,9 @@ mod desktop {
     /// machine. Either saying no blocks it.
     #[cfg(windows)]
     fn windows_status(permission: Permission) -> PermissionStatus {
+        if super::nothing_to_grant_on_desktop(permission) {
+            return PermissionStatus::Unavailable;
+        }
         let Some(capability) = capability(permission) else {
             return PermissionStatus::Granted;
         };
@@ -457,11 +564,66 @@ mod tests {
 
     #[test]
     fn a_location_is_asked_with_both_android_permissions() {
-        assert_eq!(android_names(Permission::Location).len(), 2);
+        assert_eq!(android_names(Permission::Location, 34).len(), 2);
         assert_eq!(
-            android_names(Permission::Camera),
+            android_names(Permission::Camera, 34),
             ["android.permission.CAMERA"]
         );
+    }
+
+    #[test]
+    fn the_android_names_follow_the_version() {
+        // Nothing to ask before the version that brought the question.
+        assert!(android_names(Permission::Notifications, 32).is_empty());
+        assert_eq!(android_names(Permission::Notifications, 33).len(), 1);
+        assert!(android_names(Permission::Bluetooth, 30).is_empty());
+        assert_eq!(
+            android_names(Permission::Bluetooth, 31),
+            [
+                "android.permission.BLUETOOTH_SCAN",
+                "android.permission.BLUETOOTH_CONNECT"
+            ]
+        );
+        assert!(android_names(Permission::ActivityRecognition, 28).is_empty());
+        assert_eq!(android_names(Permission::ActivityRecognition, 29).len(), 1);
+        // The photos changed names in Android 13.
+        assert_eq!(
+            android_names(Permission::Photos, 32),
+            ["android.permission.READ_EXTERNAL_STORAGE"]
+        );
+        assert_eq!(android_names(Permission::Photos, 33).len(), 2);
+        // The background location is its own question from Android 10; the location before.
+        assert_eq!(
+            android_names(Permission::LocationAlways, 29),
+            ["android.permission.ACCESS_BACKGROUND_LOCATION"]
+        );
+        assert_eq!(
+            android_names(Permission::LocationAlways, 28),
+            android_names(Permission::Location, 28)
+        );
+        // Every permission has its names, or nothing to ask, on every version.
+        for permission in Permission::ALL {
+            for sdk in [24, 29, 31, 33, 35] {
+                let names = android_names(permission, sdk);
+                assert!(names.iter().all(|n| n.starts_with("android.permission.")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_desktop_has_no_contacts_calendar_or_activity_to_grant() {
+        assert!(nothing_to_grant_on_desktop(Permission::Contacts));
+        assert!(nothing_to_grant_on_desktop(Permission::Calendar));
+        assert!(nothing_to_grant_on_desktop(Permission::ActivityRecognition));
+        assert!(!nothing_to_grant_on_desktop(Permission::Bluetooth));
+        assert!(!nothing_to_grant_on_desktop(Permission::Photos));
+    }
+
+    #[test]
+    fn every_permission_has_a_name_for_people() {
+        for permission in Permission::ALL {
+            assert!(!permission.to_string().is_empty());
+        }
     }
 
     #[test]
