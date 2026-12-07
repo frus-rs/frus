@@ -267,6 +267,9 @@ pub struct TextSelectionTheme {
     /// A text field's caret (milestone 659) — the reference keeps it here too. Unset, the
     /// scheme's `primary`.
     pub cursor_color: Option<Color>,
+    /// The magnifier shown above the finger while a selection handle is dragged
+    /// (milestone 910): whether it shows, and how it looks.
+    pub magnifier: crate::MagnifierTheme,
 }
 
 impl TextSelectionTheme {

@@ -367,6 +367,14 @@ any release may break.
   attached to the application's window. Other platforms answer `Unsupported` for now. The CLI's
   permission table gains `biometrics = "…"`, which adds `USE_BIOMETRIC` to the Android manifest
   and writes `NSFaceIDUsageDescription` on Apple platforms.
+- **The text magnifier** (J910). While a finger drags a selection handle — a text field's or a
+  `SelectionArea`'s — on Android and iOS, a lens above it shows the text under the finger
+  enlarged, placed by the platform's rule (centred on the finger but not past the text, above the
+  line, kept on screen). Android's look is a pill enlarging by a quarter with a soft shadow;
+  iOS's a ringed lens. `theme.widgets.text_selection.magnifier` (`MagnifierTheme`) turns it off
+  or changes it through a `MagnifierStyle`; `place_magnifier` and `paint_magnifier` are public
+  for a custom selection gesture.
+
 - **`AnimatedImage`** (J909) plays an animated GIF, WebP or PNG: `AnimatedImage::memory(bytes)`
   or `::network(url)`, each frame shown for the file's own delay, looping by default
   (`repeat(false)`, `speed`, `animate(false)`), sized and fitted like `Image`. The frames are

@@ -164,6 +164,7 @@ pub mod locale;
 pub mod localizations;
 #[cfg(feature = "lottie")]
 mod lottie;
+mod magnifier;
 mod marquee;
 mod media;
 mod mediascope;
@@ -843,6 +844,11 @@ pub use widgetstate::{StateFilter, WidgetState, WidgetStateProperty, WidgetState
 // they cannot name the type — so `AppBar::icon_theme` took an `IconTheme` no caller
 // could build from milestone 396 until now. A property that ships unusable is a property
 // that did not ship.
+/// The text magnifier shown while a selection handle is dragged (milestone 910).
+pub use magnifier::{
+    paint_magnifier, place_magnifier, MagnifierPlacement, MagnifierStyle, MagnifierTarget,
+    MagnifierTheme,
+};
 pub use widgettheme::resolve_shape;
 pub use widgettheme::{
     AppBarTheme, BadgeTheme, ButtonTheme, CaptionButtonsTheme, CardTheme, CheckboxTheme, ChipTheme,

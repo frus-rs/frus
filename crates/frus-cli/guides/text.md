@@ -112,6 +112,25 @@ let copy_only: SelectionArea<()> = SelectionArea::around(Text::new("A1B2-C3D4"))
 
 `.selection_color(..)` and `.handle_color(..)` change how the selection looks; `theme.widgets.text_selection` changes it everywhere.
 
+While a finger drags a handle, on Android and iOS, a magnifier above it shows the text under the
+finger enlarged, in each platform's own look. `theme.widgets.text_selection.magnifier` turns it
+off or changes it:
+
+```rust
+use frus::{MagnifierStyle, Theme};
+
+let mut theme = Theme::default();
+// A larger lens that enlarges more.
+theme.widgets.text_selection.magnifier.style = Some(MagnifierStyle {
+    scale: 1.5,
+    ..MagnifierStyle::material()
+});
+// Or none at all.
+let mut plain = Theme::default();
+plain.widgets.text_selection.magnifier.enabled = Some(false);
+# let _ = (theme, plain);
+```
+
 ## The fonts frus draws with
 
 frus bundles a small set of faces, so that text looks the same everywhere and nothing is

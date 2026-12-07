@@ -4949,6 +4949,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     } else {
                         ui.scene().clone()
                     };
+                    if let Some(target) = self.magnifier_target(&theme, Size::new(width, height)) {
+                        self.paint_magnifier(target, &theme, &mut scene);
+                    }
                     if self.inspector || self.debug.outlines {
                         frus_widgets::paint_inspector_overlay(
                             &nodes,
@@ -4986,6 +4989,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     } else if matches!(self.win.drag, Some(Drag::Item { moved: true, .. })) {
                         let mut scene = ui.scene().clone();
                         self.paint_drag_ghost(&ui, &theme, &mut scene);
+                        scene.scaled(scale)
+                    } else if let Some(target) =
+                        self.magnifier_target(&theme, Size::new(width, height))
+                    {
+                        let mut scene = ui.scene().clone();
+                        self.paint_magnifier(target, &theme, &mut scene);
                         scene.scaled(scale)
                     } else {
                         // Scene: logical → physical (DPI × density), for a crisp render.
@@ -10484,6 +10493,88 @@ impl<A: Application> App<A> {
         draw_ghost_card(scene, theme, src.translate(gx, gy), &ghost);
     }
 
+    /// **What the text magnifier shows** (milestone 910): while a finger drags a selection
+    /// handle — a field's or a selection area's — on a platform that shows one, the finger, the
+    /// line the dragged end is on, and the text it is in. `None` otherwise: a mouse, a desktop,
+    /// a theme that turned it off, or no handle held.
+    fn magnifier_target(
+        &self,
+        theme: &Theme,
+        screen: Size,
+    ) -> Option<frus_widgets::MagnifierTarget> {
+        if !self.win.pointer_touch
+            || !theme
+                .widgets
+                .text_selection
+                .magnifier
+                .enabled_on(theme.platform)
+        {
+            return None;
+        }
+        let (line_center, bounds) = match self.win.drag.as_ref()? {
+            // The field's box as the drag took it: a handle moves the selection, not the field.
+            Drag::SelectionHandle {
+                id, handle, rect, ..
+            } => {
+                let rect = *rect;
+                let edit = self.win.runtime.edits.get(id).copied()?;
+                let scroll_y = self.win.runtime.scroll.get(id).map(|s| s.1).unwrap_or(0.0);
+                let handles = frame_widget(&self.win.tree, &self.win.ui, *id)?
+                    .selection_handles(rect.width, &edit, scroll_y)?;
+                let at = handles[handle.index()].line_center;
+                (Point::new(rect.x + at.x, rect.y + at.y), rect)
+            }
+            Drag::RegionHandle { area, handle, .. } => {
+                let (_, slots) = self.region_handle_slots()?;
+                let at = slots[handle.index()]?.line_center;
+                // The texts the area holds: an area is no focus stop, so it has no box of its
+                // own to ask for.
+                let bounds = self
+                    .win
+                    .ui
+                    .as_ref()?
+                    .text_stops_in(*area)
+                    .map(|stop| stop.rect)
+                    .reduce(|a, b| {
+                        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                        let right = (a.x + a.width).max(b.x + b.width);
+                        let bottom = (a.y + a.height).max(b.y + b.height);
+                        frus_widgets::Rect::new(x, y, right - x, bottom - y)
+                    })?;
+                (at, bounds)
+            }
+            _ => return None,
+        };
+        Some(frus_widgets::MagnifierTarget {
+            gesture: self.win.cursor,
+            line_center,
+            bounds,
+            screen,
+        })
+    }
+
+    /// The text magnifier over the frame, when one shows.
+    fn paint_magnifier(
+        &self,
+        target: frus_widgets::MagnifierTarget,
+        theme: &Theme,
+        scene: &mut Scene,
+    ) {
+        let style = theme
+            .widgets
+            .text_selection
+            .magnifier
+            .style_on(theme.platform);
+        let placement = frus_widgets::place_magnifier(target, &style);
+        frus_widgets::paint_magnifier(
+            scene,
+            placement,
+            &style,
+            theme.background,
+            theme.scheme.primary,
+        );
+    }
+
     /// The lifted item: its own primitives dimmed where it sits, and a copy of them
     /// floating under the pointer.
     ///
@@ -15567,6 +15658,42 @@ pub mod testing {
             Some((s.win.ui.as_ref()?, s.win.tree.as_deref()?))
         }
 
+        /// The handles under the focused field's touch selection, on the surface.
+        pub fn field_handles(&self) -> Option<[frus_widgets::SelectionHandle; 2]> {
+            let s = &self.shell;
+            let id = s.win.runtime.selection_handles?;
+            let rect = s.win.ui.as_ref()?.widget_rect(id)?;
+            let edit = s.win.runtime.edits.get(&id).copied()?;
+            let scroll_y = s.win.runtime.scroll.get(&id).map(|s| s.1).unwrap_or(0.0);
+            let handles = frame_widget(&s.win.tree, &s.win.ui, id)?
+                .selection_handles(rect.width, &edit, scroll_y)?;
+            Some(handles.map(|h| frus_widgets::SelectionHandle {
+                rect: h.rect.translate(rect.x, rect.y),
+                line_center: Point::new(h.line_center.x + rect.x, h.line_center.y + rect.y),
+            }))
+        }
+
+        /// Whether a finger holds a field's selection handle.
+        pub fn holds_field_handle(&self) -> bool {
+            matches!(
+                self.shell.win.drag,
+                Some(super::Drag::SelectionHandle { .. })
+            )
+        }
+
+        /// Where the text magnifier is drawn this frame, under `theme`, or `None` when none
+        /// shows (milestone 910).
+        pub fn magnifier(&self, theme: &Theme) -> Option<frus_widgets::MagnifierPlacement> {
+            let s = &self.shell;
+            let target = s.magnifier_target(theme, self.size)?;
+            let style = theme
+                .widgets
+                .text_selection
+                .magnifier
+                .style_on(theme.platform);
+            Some(frus_widgets::place_magnifier(target, &style))
+        }
+
         /// The words the last frame drew and the box each was drawn in, in paint order.
         pub fn texts(&self) -> Vec<(String, Rect)> {
             // Into the layers too: text under an opacity or a transform is on screen, and
@@ -17562,6 +17689,34 @@ mod selection_area_tests {
         assert!("third line ends here".starts_with(lines[1]), "{copied:?}");
         assert!(!lines[1].is_empty());
         assert!(bar_button(&d, "Copy").is_some(), "the bar is back");
+    }
+
+    /// **An area's handle shows the magnifier too** (milestone 910), over the line the
+    /// handle's end is on, and only while a finger holds it.
+    #[test]
+    fn an_area_handle_shows_the_magnifier() {
+        let phone = Theme {
+            platform: frus_widgets::TargetPlatform::Android,
+            ..Theme::default()
+        };
+        let mut d = driver();
+        let at = on(&d, "second line", 12.0);
+        hold(&mut d, at);
+        assert!(d.magnifier(&phone).is_none());
+        let [_, end] = d.area_handles().expect("handles");
+        let from = middle(end.rect);
+        d.press(from);
+        d.run(0.05);
+        d.move_to(Point::new(from.x + 6.0, from.y));
+        d.run(0.05);
+        let shown = d
+            .magnifier(&phone)
+            .expect("a magnifier while the handle moves");
+        let [_, end] = d.area_handles().expect("handles");
+        assert!((shown.focal.y - end.line_center.y).abs() < 0.5);
+        d.release(Point::new(from.x + 6.0, from.y));
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_none());
     }
 
     /// **The start handle carries the start of it back up**: dragged to the first line, the
@@ -21167,6 +21322,96 @@ mod field_drag_tests {
         assert!(d.focused().is_some(), "the hold still selected");
         assert_eq!(crate::haptics::take_given(), vec![], "the theme said no");
         crate::haptics::pretend_system(None);
+    }
+
+    /// **A finger on a handle shows the magnifier** (milestone 910): above the line the
+    /// dragged end is on, on a phone, while the handle moves, and gone once it is let go. Not
+    /// on a desktop, and not when the theme turns it off.
+    #[test]
+    fn a_dragged_handle_shows_the_magnifier_above_its_line() {
+        use frus_widgets::TargetPlatform;
+        let phone = Theme {
+            platform: TargetPlatform::Android,
+            ..Theme::default()
+        };
+        let desk = Theme {
+            platform: TargetPlatform::Windows,
+            ..Theme::default()
+        };
+        // A phone's theme — the desktop's menu hangs from the selection over its handles — and
+        // the field halfway down, so the bar over the selected word has room above it.
+        struct Lower;
+        impl Application for Lower {
+            type Message = Msg;
+            fn update(&mut self, _message: Msg) -> Command<Msg> {
+                Command::none()
+            }
+            fn theme(&self) -> Theme {
+                Theme::default().with_platform(TargetPlatform::Android)
+            }
+            fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+                Box::new(
+                    Flex::column()
+                        .child(frus_widgets::SizedBox::empty().height(300.0))
+                        .child(TextField::new("bravo second words").on_input(|_| Msg::Typed)),
+                )
+            }
+        }
+        let mut d = Driver::new(Lower, W, H);
+        d.simulate("android-phone");
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t.contains("bravo"))
+            .expect("the field's text");
+        let word = Point::new(r.x + 12.0, r.y + r.height * 0.5);
+        d.focus_hit(word).expect("the field");
+        d.press(word);
+        assert!(d.hold_deadline(), "the hold fired");
+        d.run(0.05);
+        d.release(word);
+        d.run(0.1);
+        assert!(d.magnifier(&phone).is_none(), "no handle is held yet");
+        let [_, end] = d.field_handles().expect("the word's handles");
+        let from = Point::new(
+            end.rect.x + end.rect.width / 2.0,
+            end.rect.y + end.rect.height / 2.0,
+        );
+        d.press(from);
+        assert!(
+            d.holds_field_handle(),
+            "the press takes the handle: {from:?} {end:?}"
+        );
+        d.run(0.05);
+        d.move_to(Point::new(from.x + 12.0, from.y));
+        d.run(0.05);
+        assert!(d.holds_field_handle(), "still held after a move");
+        let shown = d
+            .magnifier(&phone)
+            .expect("the magnifier, while the handle moves");
+        let [_, end] = d.field_handles().expect("still handles");
+        assert!(
+            (shown.focal.y - end.line_center.y).abs() < 0.5,
+            "it shows the line"
+        );
+        assert!(
+            shown.lens.y + shown.lens.height < end.line_center.y,
+            "it sits above the line: {shown:?} {end:?}"
+        );
+        assert!(d.magnifier(&desk).is_none(), "a desktop shows none");
+        let mut off = phone.clone();
+        off.widgets.text_selection.magnifier.enabled = Some(false);
+        assert!(
+            d.magnifier(&off).is_none(),
+            "nor a theme that turned it off"
+        );
+        d.release(Point::new(from.x + 12.0, from.y));
+        d.run(0.05);
+        assert!(
+            d.magnifier(&phone).is_none(),
+            "gone once the handle is let go"
+        );
     }
 
     /// **A hold selects the word**, focusing the field, and the form does not scroll.
