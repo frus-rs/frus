@@ -22594,6 +22594,30 @@ mod nested_scroll_tests {
         assert!(inner > 0.0, "the list went on: {inner}");
     }
 
+    /// **A short fast throw that ends while the headers are still collapsing goes on.** The
+    /// finger moved only the headers, so the list had not moved when it lifted; the throw
+    /// must still carry the headers shut and the list on, as it did on a phone.
+    #[test]
+    fn a_short_fling_inside_the_collapse_carries_on() {
+        let mut d = driver();
+        let x = 150.0;
+        d.press(Point::new(x, 350.0));
+        for k in 1..=6 {
+            d.move_to(Point::new(x, 350.0 - 10.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        let (outer, inner) = offsets(&d);
+        assert!(
+            outer > 0.0 && outer < 100.0 && inner == 0.0,
+            "{outer} {inner}"
+        );
+        d.release(Point::new(x, 290.0));
+        d.run(2.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers collapsed");
+        assert!(inner > 0.0, "the list went on: {inner}");
+    }
+
     /// **The wheel shares its notches the same way**: on, the headers first; back, the list.
     #[test]
     fn the_wheel_collapses_the_headers_first() {
