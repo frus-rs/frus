@@ -1,9 +1,49 @@
 name: CI
 
+# What runs where (2026-12): the hosted macOS and Windows runners are the costly ones,
+# and running them on every push of every pull request made the repository's usage
+# heavy enough for GitHub to stop starting runs. So a pull request runs the Linux jobs
+# only; the full matrix (the suite on Windows and macOS, the iOS builds) runs on every
+# push to master, on a manual run, and on a pull request labelled `ci:full` -- add it
+# to a change that touches platform code. The tooling on the maintainer's machine
+# covers Windows between merges.
+#
+# Changes that compile nothing do not start this workflow at all: the root's Markdown,
+# the milestone notes and pictures at the top of docs/ (docs/guide/ is compiled into
+# the guide's doctests, so it is not ignored), the editor extensions and the example
+# apps (each has its own workflow, or is outside the workspace), and the other
+# workflows. No status check is required by the ruleset, so a skipped run blocks no
+# merge.
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - "*.md"
+      - "docs/*.md"
+      - "docs/*.txt"
+      - "docs/*.html"
+      - "docs/media/**"
+      - "editors/**"
+      - "frus-examples/**"
+      - ".github/workflows/intellij.yml"
+      - ".github/workflows/vscode.yml"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/watch-copies.yml"
   pull_request:
+    # `labeled`, so that adding `ci:full` starts the full run at once.
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore:
+      - "*.md"
+      - "docs/*.md"
+      - "docs/*.txt"
+      - "docs/*.html"
+      - "docs/media/**"
+      - "editors/**"
+      - "frus-examples/**"
+      - ".github/workflows/intellij.yml"
+      - ".github/workflows/vscode.yml"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/watch-copies.yml"
   workflow_dispatch:
 
 env:
@@ -35,7 +75,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Linux only on a pull request, all three otherwise (see the note under `on:`).
+        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -507,9 +548,12 @@ jobs:
   # Blocking: both targets compile today, so a break here is a real regression.
   # Note this proves iOS *compiles*, not that it *runs* — lifecycle, safe-area
   # insets, IME and soft keyboard are still unwired. See ROADMAP.md.
+  #
+  # On a pull request only with the `ci:full` label (see the note under `on:`).
   # ---------------------------------------------------------------------------
   ios:
     name: Build iOS
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
     runs-on: macos-latest
     strategy:
       fail-fast: false
