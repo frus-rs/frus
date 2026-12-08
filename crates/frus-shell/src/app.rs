@@ -19718,6 +19718,54 @@ mod cupertino_slider_drag_tests {
     }
 }
 
+/// An Apple-style search field through the shell (milestone 915): a query typed in it reaches
+/// the application, and its clear circle empties it.
+#[cfg(test)]
+mod cupertino_search_field_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CupertinoSearchTextField, Theme, Widget};
+
+    #[derive(Default)]
+    struct Finder {
+        query: String,
+    }
+
+    impl Application for Finder {
+        type Message = String;
+
+        fn update(&mut self, message: String) -> Command<String> {
+            self.query = message;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<String>> {
+            Box::new(
+                CupertinoSearchTextField::new(self.query.clone()).on_input(|text: String| text),
+            )
+        }
+    }
+
+    #[test]
+    fn a_query_is_typed_and_cleared() {
+        let mut d = Driver::new(Finder::default(), 400.0, 300.0);
+        d.frame(0.016);
+        assert!(!d.assistive_click("Clear"), "no clear circle while empty");
+        assert!(
+            d.assistive_set_value("Search", "rust"),
+            "the field is in the tree, under its placeholder"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().query, "rust");
+        assert!(
+            d.assistive_click("Clear"),
+            "the clear circle came with the query"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().query, "");
+    }
+}
+
 /// The focus moving, through the shell (milestone 660): a group told when it arrives and
 /// leaves, and a field told of a press outside it.
 #[cfg(test)]

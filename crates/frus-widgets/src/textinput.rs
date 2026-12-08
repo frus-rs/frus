@@ -175,8 +175,11 @@ pub struct TextFieldStyle {
     pub error_hover_color: Option<frus_core::Color>,
     /// The value's colour.
     pub text_color: Option<frus_core::Color>,
-    /// The label and the hint, at rest.
+    /// The label, at rest.
     pub label_color: Option<frus_core::Color>,
+    /// The hint (the placeholder) shown while the field is empty (milestone 915). Unset, the
+    /// theme's muted text colour.
+    pub hint_color: Option<frus_core::Color>,
     /// The label once focused.
     pub focused_label_color: Option<frus_core::Color>,
     /// The helper line.
@@ -1206,6 +1209,7 @@ impl<Msg> TextField<Msg> {
                 t.label_color,
                 theme.scheme.on_surface_variant,
             ),
+            hint_color: pick(self.style.hint_color, None, theme.muted),
             focused_label_color: pick(
                 self.style.focused_label_color,
                 t.focused_label_color,
@@ -2650,7 +2654,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for TextField<Msg> {
                         Point::new(content_x + hint_align, text_y),
                         placeholder.clone(),
                         &style,
-                        theme.muted.fade(ph_alpha),
+                        self.style.hint_color.unwrap_or(theme.muted).fade(ph_alpha),
                     );
                 }
             }

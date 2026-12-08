@@ -347,9 +347,8 @@ impl<Msg: Clone + 'static> SearchBar<Msg> {
             .enabled(self.enabled)
             .style(crate::TextFieldStyle {
                 text_color: text_style.color.or(Some(theme.scheme.on_surface)),
-                // A field's hint and its floating label are one colour here, and a search
-                // bar has no label — so this is the hint's colour and nothing else's.
-                label_color: hint_style.color.or(Some(theme.scheme.on_surface_variant)),
+                // A search bar has no label, so this is the hint's colour alone.
+                hint_color: hint_style.color.or(Some(theme.scheme.on_surface_variant)),
                 // The reference pads the field **again**, inside the row it already padded
                 // (`search_anchor.dart:1790`), so the gap from a leading icon to the first
                 // letter is twice the gap from the bar's edge to that icon.

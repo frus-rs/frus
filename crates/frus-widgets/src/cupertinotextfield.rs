@@ -108,9 +108,13 @@ pub struct CupertinoTextField<Msg = crate::callback::Callback> {
     suffix_mode: OverlayVisibilityMode,
     clear_button_mode: OverlayVisibilityMode,
     clear_label: Option<String>,
-    padding: f32,
+    padding_x: f32,
+    padding_y: f32,
     decorated: bool,
     background: Option<Color>,
+    /// The fill when none was given, enabled or not, in place of the white box's: a
+    /// widget built on this one (the search field) has its own.
+    default_background: Option<CupertinoDynamicColor>,
     border: Option<Option<Color>>,
     radius: f32,
     text_style: Option<TextStyle>,
@@ -150,9 +154,11 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
             suffix_mode: OverlayVisibilityMode::Always,
             clear_button_mode: OverlayVisibilityMode::Never,
             clear_label: None,
-            padding: PADDING,
+            padding_x: PADDING,
+            padding_y: PADDING,
             decorated: true,
             background: None,
+            default_background: None,
             border: None,
             radius: RADIUS,
             text_style: None,
@@ -259,8 +265,14 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
     }
 
     /// The room round the text, 7 by default. The prefix and the suffix sit outside it.
-    pub fn padding(mut self, padding: f32) -> Self {
-        self.padding = padding.max(0.0);
+    pub fn padding(self, padding: f32) -> Self {
+        self.padding_symmetric(padding, padding)
+    }
+
+    /// The room either side of the text and above and below it.
+    pub fn padding_symmetric(mut self, horizontal: f32, vertical: f32) -> Self {
+        self.padding_x = horizontal.max(0.0);
+        self.padding_y = vertical.max(0.0);
         self.rebuild();
         self
     }
@@ -268,6 +280,13 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
     /// The box's fill. White, or black in the dark, by default.
     pub fn background_color(mut self, color: Color) -> Self {
         self.background = Some(color);
+        self
+    }
+
+    /// The fill used when `background_color` is not given, resolved against the theme at
+    /// paint, enabled or not.
+    pub(crate) fn default_background(mut self, color: CupertinoDynamicColor) -> Self {
+        self.default_background = Some(color);
         self
     }
 
@@ -323,10 +342,11 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
         if !self.decorated {
             return None;
         }
-        Some(match self.background {
-            Some(color) => color,
-            None if !self.enabled => DISABLED_BACKGROUND.resolve(theme),
-            None => BACKGROUND.resolve(theme),
+        Some(match (self.background, self.default_background) {
+            (Some(color), _) => color,
+            (None, Some(own)) => own.resolve(theme),
+            (None, None) if !self.enabled => DISABLED_BACKGROUND.resolve(theme),
+            (None, None) => BACKGROUND.resolve(theme),
         })
     }
 
@@ -366,9 +386,10 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
                     .color
                     .or_else(|| Some(CupertinoColors::LABEL.resolve(theme))),
                 label_color: Some(placeholder_colour),
+                hint_color: Some(placeholder_colour),
                 cursor_color: Some(cursor),
-                padding_x: Some(self.padding),
-                padding_y: Some(self.padding),
+                padding_x: Some(self.padding_x),
+                padding_y: Some(self.padding_y),
                 ..Default::default()
             })
             .cursor_width(CURSOR_WIDTH)
@@ -480,12 +501,13 @@ struct ClearButton<Msg> {
     label: String,
 }
 
-/// The `clear_thick_circled` glyph in an 18-pixel box at `centre`: a circle with a thick
+/// The `clear_thick_circled` glyph in a `size`-pixel box at `centre`: a circle with a thick
 /// cross cut out, the cut showing whatever is behind.
-fn clear_glyph(centre: Point) -> Path {
-    // The circle fills most of the glyph's box; the cross's arms are 3.4 from the middle
-    // and 1.8 thick, as the platform's.
-    let (r, arm, half) = (CLEAR_SIZE * 0.43, 3.4_f32, 0.9_f32);
+pub(crate) fn clear_glyph(centre: Point, size: f32) -> Path {
+    // The circle fills most of the glyph's box; in an 18-pixel box the cross's arms are 3.4
+    // from the middle and 1.8 thick, as the platform's.
+    let k = size / CLEAR_SIZE;
+    let (r, arm, half) = (size * 0.43, 3.4 * k, 0.9 * k);
     let (cx, cy) = (centre.x, centre.y);
     let cross = [
         (half, arm),
@@ -529,7 +551,10 @@ impl<Msg: Clone> Widget<Msg> for ClearButton<Msg> {
             bounds.x + bounds.width * 0.5,
             bounds.y + bounds.height * 0.5,
         );
-        scene.fill_path(&clear_glyph(centre), self.color.fade(status.opacity));
+        scene.fill_path(
+            &clear_glyph(centre, CLEAR_SIZE),
+            self.color.fade(status.opacity),
+        );
     }
 
     fn on_click(&self) -> Option<Msg> {
@@ -674,6 +699,27 @@ mod tests {
         let theme = Theme::light();
         let empty: CupertinoTextField<Msg> = CupertinoTextField::new("").placeholder("Name");
         assert_eq!(texts(&lay(&empty, &theme)), vec!["Name".to_string()]);
+        // In the placeholder grey, or the colour its style gives.
+        let colour = |field: &CupertinoTextField<Msg>| {
+            lay(field, &theme)
+                .scene()
+                .primitives()
+                .iter()
+                .find_map(|p| match p {
+                    Primitive::Text { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            colour(&empty),
+            CupertinoColors::PLACEHOLDER_TEXT.resolve(&theme)
+        );
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let styled: CupertinoTextField<Msg> = CupertinoTextField::new("")
+            .placeholder("Name")
+            .placeholder_style(TextStyle::default().color(red));
+        assert_eq!(colour(&styled), red);
         let filled: CupertinoTextField<Msg> = CupertinoTextField::new("Ada").placeholder("Name");
         assert_eq!(texts(&lay(&filled, &theme)), vec!["Ada".to_string()]);
     }
@@ -762,7 +808,7 @@ mod tests {
 
     #[test]
     fn the_clear_glyph_cuts_its_cross_out() {
-        let glyph = clear_glyph(Point::new(9.0, 9.0));
+        let glyph = clear_glyph(Point::new(9.0, 9.0), CLEAR_SIZE);
         assert_eq!(glyph.fill_rule(), FillRule::EvenOdd);
         assert!(!glyph.is_empty());
     }

@@ -415,6 +415,17 @@ any release may break.
   Only a press on the thumb starts a drag, which moves the value by its own length; with
   `divisions` the value snaps and the thumb eases to it. `range`, `on_change`,
   `on_change_start`, `on_change_end`, colours and width can all be set; arrows move it a step.
+- **`CupertinoSearchTextField`** (J915). The Apple-style search field: a `CupertinoTextField` in
+  a grey pill (the tertiary system fill) with 9-pixel corners and no border, a magnifier before
+  the query, a filled clear circle after it while there is one, the localized "Search" as its
+  placeholder and *Search* on the keyboard's action key. The circle sends the empty query, or
+  `on_suffix_tap`'s message. The icons grow with the text scale; each icon, its insets, colour
+  and size, the fill, corners and padding can be changed. `CupertinoTextField` gains
+  `padding_symmetric`.
+- **`TextFieldStyle::hint_color`** (J915). The placeholder's colour. `TextField` used to paint
+  its placeholder in the theme's muted colour whatever the style said, so
+  `CupertinoTextField`'s placeholder style and the `SearchBar`'s hint style had no effect on
+  the colour; both now take. Unset, the hint stays muted.
 - **`CupertinoTextField`** (J914). The Apple-style text field: a white box (black in the dark)
   with 5-pixel corners and a hairline border, the text padded by 7 in the theme's 17-pixel type,
   a grey placeholder and a caret in the primary colour. A prefix, a suffix and a clear button
