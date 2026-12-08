@@ -72,6 +72,7 @@ mod cupertinoscrollbar;
 mod cupertinoslider;
 mod cupertinoswitch;
 mod cupertinotabbar;
+mod cupertinotextfield;
 mod cupertinotheme;
 mod customlayout;
 mod custompaint;
@@ -450,6 +451,7 @@ pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
 pub use cupertinotabbar::{
     CupertinoTabBar, CupertinoTabBarItem, CUPERTINO_TAB_BAR_BORDER, CUPERTINO_TAB_BAR_HEIGHT,
 };
+pub use cupertinotextfield::{CupertinoTextField, OverlayVisibilityMode};
 pub use cupertinotheme::{
     CupertinoTextTheme, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
 };

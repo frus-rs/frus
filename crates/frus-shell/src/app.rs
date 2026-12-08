@@ -19471,6 +19471,57 @@ mod range_slider_drag_tests {
     }
 }
 
+/// An Apple-style text field through the shell (milestone 914): what is put in it reaches
+/// the application, and its clear button empties it.
+#[cfg(test)]
+mod cupertino_text_field_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CupertinoTextField, OverlayVisibilityMode, Theme, Widget};
+
+    #[derive(Default)]
+    struct Form {
+        name: String,
+    }
+
+    impl Application for Form {
+        type Message = String;
+
+        fn update(&mut self, message: String) -> Command<String> {
+            self.name = message;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<String>> {
+            Box::new(
+                CupertinoTextField::new(self.name.clone())
+                    .placeholder("Name")
+                    .clear_button_mode(OverlayVisibilityMode::Editing)
+                    .on_input(|text: String| text),
+            )
+        }
+    }
+
+    #[test]
+    fn it_is_filled_and_cleared() {
+        let mut d = Driver::new(Form::default(), 400.0, 300.0);
+        d.frame(0.016);
+        assert!(!d.assistive_click("Clear"), "no clear button while empty");
+        assert!(
+            d.assistive_set_value("Name", "Ada"),
+            "the field is in the tree"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().name, "Ada");
+        assert!(
+            d.assistive_click("Clear"),
+            "the clear button came with the text"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().name, "");
+    }
+}
+
 /// An Apple-style slider dragged through the shell (milestone 913): only a press on the thumb
 /// takes it, and the drag moves the value by its own length.
 #[cfg(test)]

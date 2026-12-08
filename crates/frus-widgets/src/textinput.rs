@@ -201,6 +201,9 @@ pub struct TextFieldStyle {
     pub icon_size: Option<f32>,
     /// Padding either side of the content.
     pub padding_x: Option<f32>,
+    /// Padding above and below the content, in place of the variant's own (milestone 914).
+    /// The room a floating label takes is added to it, not replaced by it.
+    pub padding_y: Option<f32>,
     /// The line under a word the spell checker says is misspelled (milestone 829). Unset,
     /// the platform's red.
     pub misspelled_color: Option<frus_core::Color>,
@@ -223,7 +226,7 @@ pub const MAX_SPELL_SUGGESTIONS: usize = 3;
 ///
 /// [`error`]: TextField::error
 pub struct TextField<Msg = crate::callback::Callback> {
-    value: String,
+    pub(crate) value: String,
     size: f32,
     width: Dimension,
     /// Whether the width was given; if not, the field takes the width on offer, as the
@@ -1092,6 +1095,9 @@ impl<Msg> TextField<Msg> {
     /// Padding above the content: an outlined field gives its floating label room on the
     /// border, a filled one floats it inside the box and needs none.
     fn pad_top(&self) -> f32 {
+        if let Some(y) = self.style.padding_y {
+            return y;
+        }
         match (self.is_outlined(), self.dense) {
             (true, false) => FIELD_OUTLINED_PADDING_TOP,
             (true, true) => FIELD_DENSE_OUTLINED_PADDING_TOP,
@@ -1102,6 +1108,9 @@ impl<Msg> TextField<Msg> {
 
     /// Padding below the content.
     fn pad_bottom(&self) -> f32 {
+        if let Some(y) = self.style.padding_y {
+            return y;
+        }
         match (self.is_outlined(), self.dense) {
             (true, false) => FIELD_OUTLINED_PADDING_BOTTOM,
             (true, true) => FIELD_DENSE_OUTLINED_PADDING_BOTTOM,
@@ -1247,6 +1256,7 @@ impl<Msg> TextField<Msg> {
             ),
             icon_size: Some(self.icon_size()),
             padding_x: Some(self.pad_x()),
+            padding_y: self.style.padding_y,
             misspelled_color: pick(
                 self.style.misspelled_color,
                 t.misspelled_color,

@@ -415,6 +415,13 @@ any release may break.
   Only a press on the thumb starts a drag, which moves the value by its own length; with
   `divisions` the value snaps and the thumb eases to it. `range`, `on_change`,
   `on_change_start`, `on_change_end`, colours and width can all be set; arrows move it a step.
+- **`CupertinoTextField`** (J914). The Apple-style text field: a white box (black in the dark)
+  with 5-pixel corners and a hairline border, the text padded by 7 in the theme's 17-pixel type,
+  a grey placeholder and a caret in the primary colour. A prefix, a suffix and a clear button
+  each show always, never, only with text or only without (`OverlayVisibilityMode`); the clear
+  button sends the empty text. `borderless`, the fill, border, corners, padding and type can be
+  set, and `field(|f| ...)` reaches everything else a `TextField` does. `TextFieldStyle` gains
+  `padding_y`.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
