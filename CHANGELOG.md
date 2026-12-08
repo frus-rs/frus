@@ -439,6 +439,18 @@ any release may break.
   the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
   application changes starts the keyboard again on the new text, so a predicting keyboard no
   longer types its stale copy of the field back in.
+- **`CupertinoPicker`** (J916). The iOS wheel of choices: rows built by index in the theme's
+  picker type, packed 1.45 times tighter round a cylinder 1.07 times the picker's height, dimmed
+  to 44.7 % outside the middle row's band, and a grey band with rounded ends across the middle
+  (`CupertinoPickerDefaultSelectionOverlay`, its ends uncapped for pickers side by side). It is
+  controlled like `ListWheel`; a tapped row is chosen too. The band can be replaced or left out,
+  and the fill, curve, packing, dimming, height and haptic ticks can be changed.
+- **`ListWheel` turns its rows as the reference's wheel does** (J916). A row at the viewport's
+  edge now turns to where the cylinder meets that edge, so the drawn wheel fills its window;
+  before, the turn followed the arc length and the cylinder fell short of the edges. Unsqueezed
+  wheels therefore spread their middle rows a little and show fewer rows. `WheelGeometry` gains
+  `squeeze` and `off_centre_opacity` (and `ListWheel` the builders of the same names), and
+  `horizon`; a struct literal of `WheelGeometry` needs `..Default::default()`.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

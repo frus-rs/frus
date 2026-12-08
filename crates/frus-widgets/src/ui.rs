@@ -7523,7 +7523,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // over the horizon are dropped below — before they are built.
                 let (first, last) = match pages.wheel {
                     Some(wheel) => {
-                        let span = wheel.radius(viewport_along) * std::f32::consts::FRAC_PI_2;
+                        let span = wheel.horizon(viewport_along);
                         let extra = (span / snap.extent).ceil().max(0.0) as usize + 1;
                         (first.saturating_sub(extra), (last + extra).min(pages.count))
                     }
@@ -7597,15 +7597,74 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             // And then up or down to where the cylinder actually put it.
                             .then(Affine::translation(0.0, row.offset - flat));
                         let group = self.split_scene(before);
-                        self.scene.push_primitive(Primitive::Layer {
-                            primitives: group,
-                            opacity: row.opacity.clamp(0.0, 1.0),
-                            clip: content_clip,
+                        let opacity = row.opacity.clamp(0.0, 1.0);
+                        let layer = |primitives, opacity, clip| Primitive::Layer {
+                            primitives,
+                            opacity,
+                            clip,
                             clip_shape: ClipShape::Rect,
                             transform: Some(LayerTransform::new(matrix)),
                             filter: LayerFilter::NONE,
                             owner: id.child(index).as_u64(),
-                        });
+                        };
+                        let dim = pages
+                            .wheel
+                            .map_or(1.0, |w| w.off_centre_opacity.clamp(0.0, 1.0));
+                        if dim >= 1.0 {
+                            self.scene
+                                .push_primitive(layer(group, opacity, content_clip));
+                        } else {
+                            // Dimmed outside the middle row's band (milestone 916), as the
+                            // reference's picker is: a row crossing the band's edge is drawn
+                            // twice, whole inside the band and dimmed past it, the way its
+                            // own lines are cut by the band's edge.
+                            let middle = viewport.y + viewport_along / 2.0;
+                            let band = Rect::new(
+                                viewport.x,
+                                middle - snap.extent / 2.0,
+                                viewport.width,
+                                snap.extent,
+                            );
+                            // Where the row's top is on the unrolled strip: the reference
+                            // decides with it which rows touch the band.
+                            let top = middle + flat - snap.extent / 2.0;
+                            let crosses =
+                                top >= band.y - snap.extent && top <= band.y + band.height;
+                            if crosses {
+                                let outside = if top <= band.y {
+                                    Rect::new(
+                                        viewport.x,
+                                        viewport.y,
+                                        viewport.width,
+                                        band.y - viewport.y,
+                                    )
+                                } else {
+                                    let below = band.y + band.height;
+                                    Rect::new(
+                                        viewport.x,
+                                        below,
+                                        viewport.width,
+                                        viewport.y + viewport_along - below,
+                                    )
+                                };
+                                self.scene.push_primitive(layer(
+                                    group.clone(),
+                                    opacity,
+                                    content_clip.intersect(band),
+                                ));
+                                self.scene.push_primitive(layer(
+                                    group,
+                                    opacity * dim,
+                                    content_clip.intersect(outside),
+                                ));
+                            } else {
+                                self.scene.push_primitive(layer(
+                                    group,
+                                    opacity * dim,
+                                    content_clip,
+                                ));
+                            }
+                        }
                         self.transform_interaction_registries(&base, matrix);
                     }
                 }

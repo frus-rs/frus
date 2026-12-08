@@ -68,6 +68,7 @@ mod cupertinodialog;
 mod cupertinoformsection;
 mod cupertinolistsection;
 mod cupertinonavbar;
+mod cupertinopicker;
 mod cupertinoscrollbar;
 mod cupertinosearchfield;
 mod cupertinoslider;
@@ -445,6 +446,10 @@ pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, Cupertin
 pub use cupertinonavbar::{
     CupertinoNavigationBar, CUPERTINO_NAV_BAR_BORDER, CUPERTINO_NAV_BAR_HEIGHT,
     CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
+};
+pub use cupertinopicker::{
+    CupertinoPicker, CupertinoPickerDefaultSelectionOverlay, CUPERTINO_PICKER_DIAMETER_RATIO,
+    CUPERTINO_PICKER_HEIGHT, CUPERTINO_PICKER_OFF_CENTRE_OPACITY, CUPERTINO_PICKER_SQUEEZE,
 };
 pub use cupertinoscrollbar::CupertinoScrollbar;
 pub use cupertinosearchfield::CupertinoSearchTextField;

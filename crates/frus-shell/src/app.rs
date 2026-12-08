@@ -23013,3 +23013,95 @@ mod nested_scroll_tests {
         assert!(back < inner);
     }
 }
+
+/// A [`CupertinoPicker`](frus_widgets::CupertinoPicker) driven through the shell
+/// (milestone 916): a tapped row is chosen and glides to the middle, and a drag still spins
+/// the wheel.
+#[cfg(test)]
+mod cupertino_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoPicker, Point, Text, Theme, Widget};
+
+    const W: f32 = 320.0;
+    const H: f32 = 400.0;
+    const FRUITS: [&str; 8] = [
+        "Apple", "Mango", "Banana", "Orange", "Pear", "Plum", "Cherry", "Lemon",
+    ];
+
+    #[derive(Default)]
+    struct Picker {
+        chosen: usize,
+    }
+
+    impl Application for Picker {
+        type Message = usize;
+
+        fn update(&mut self, index: usize) -> Command<usize> {
+            self.chosen = index;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<usize>> {
+            Box::new(
+                Container::new().width(W).height(H).child(
+                    CupertinoPicker::new(FRUITS.len(), 32.0, |i| Text::new(FRUITS[i]))
+                        .selected(self.chosen)
+                        .on_selected(|i: usize| i),
+                ),
+            )
+        }
+    }
+
+    fn driver(chosen: usize) -> Driver<Picker> {
+        let mut d = Driver::new(Picker { chosen }, W, H);
+        d.run(0.2);
+        d
+    }
+
+    /// The middle of the row showing `label`, on the unrolled strip: the driver reports a
+    /// text's top-left there, and a row centres its line of 21-pixel type.
+    fn centre_of(d: &Driver<Picker>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label:?} is on screen"));
+        let line = frus_widgets::TextStyle::new(21.0).resolved().line_height();
+        Point::new(rect.x + 20.0, rect.y + line / 2.0)
+    }
+
+    #[test]
+    fn a_tapped_row_is_chosen_and_comes_to_the_middle() {
+        let mut d = driver(2);
+        let middle = frus_widgets::CUPERTINO_PICKER_HEIGHT / 2.0;
+        assert!(
+            (centre_of(&d, "Banana").y - middle).abs() < 2.0,
+            "{:?}",
+            d.texts()
+        );
+        let orange = centre_of(&d, "Orange");
+        assert!(orange.y > middle + 16.0, "below the middle: {orange:?}");
+        d.press(orange);
+        d.run(0.02);
+        d.release(orange);
+        d.run(1.0);
+        assert_eq!(d.app().chosen, 3, "the tapped row is chosen");
+        let now = centre_of(&d, "Orange");
+        assert!((now.y - middle).abs() < 2.0, "and in the middle: {now:?}");
+    }
+
+    #[test]
+    fn a_drag_still_turns_the_wheel() {
+        let mut d = driver(2);
+        let from = centre_of(&d, "Banana");
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 10.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 80.0));
+        d.run(2.0);
+        assert!(d.app().chosen > 2, "turned onwards: {}", d.app().chosen);
+    }
+}

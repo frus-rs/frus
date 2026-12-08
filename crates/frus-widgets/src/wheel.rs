@@ -63,6 +63,14 @@ pub struct WheelGeometry {
     /// How much a row narrows per pixel it has receded. `0.0` leaves every row the full
     /// width, which reads as a fold rather than a turn.
     pub perspective: f32,
+    /// How tightly the rows are packed round the cylinder (milestone 916). `1.0` turns a row
+    /// at the viewport's edge to where the cylinder meets that edge; `2.0` turns it half as
+    /// far, so twice as many rows are in front. A picker styled for iOS packs them `1.45`.
+    pub squeeze: f32,
+    /// The opacity of what lies outside the middle row's band (milestone 916): the rows
+    /// above and below, and the part of a row crossing the band's edge that is past it.
+    /// `1.0` dims nothing.
+    pub off_centre_opacity: f32,
 }
 
 impl Default for WheelGeometry {
@@ -79,6 +87,8 @@ impl Default for WheelGeometry {
         Self {
             diameter_ratio: 1.07,
             perspective: 0.003,
+            squeeze: 1.0,
+            off_centre_opacity: 1.0,
         }
     }
 }
@@ -105,6 +115,23 @@ impl WheelGeometry {
         (extent * self.diameter_ratio / 2.0).max(1.0)
     }
 
+    /// How far round the cylinder a row at the viewport's edge has turned: as far as puts
+    /// it where the cylinder's outline meets that edge, or a quarter turn for a cylinder
+    /// narrower than the viewport.
+    fn edge_angle(&self) -> f32 {
+        if self.diameter_ratio < 1.0 {
+            FRAC_PI_2
+        } else {
+            (1.0 / self.diameter_ratio).asin()
+        }
+    }
+
+    /// The flat distance from the middle at which a row has turned a quarter and gone over
+    /// the horizon: the strip a wheel has to lay out either side of its middle.
+    pub fn horizon(&self, extent: f32) -> f32 {
+        extent.max(1.0) * self.squeeze.max(0.01) * FRAC_PI_2 / (2.0 * self.edge_angle())
+    }
+
     /// Where a row goes, given the viewport's extent and where the row's centre would
     /// sit on an **unrolled** strip, measured from the viewport's centre.
     ///
@@ -112,9 +139,10 @@ impl WheelGeometry {
     /// a row drawn there would be a line of text lying edge-on.
     pub fn row(&self, extent: f32, flat: f32) -> Option<RowOnWheel> {
         let radius = self.radius(extent);
-        // Arc length over radius: the strip is what is wrapped round the cylinder, so the
-        // flat distance **is** the arc, and this is the angle it subtends.
-        let angle = flat / radius;
+        // The reference's turn: a row at the viewport's edge turns to where the cylinder
+        // meets that edge, so the drawn wheel fills its viewport exactly, and a squeeze
+        // turns every row less, packing more of them in front.
+        let angle = flat / extent.max(1.0) * 2.0 * self.edge_angle() / self.squeeze.max(0.01);
         if angle.abs() >= FRAC_PI_2 {
             return None;
         }
@@ -126,7 +154,13 @@ impl WheelGeometry {
             offset: radius * angle.sin(),
             scale_x: 1.0 / (1.0 + self.perspective * z),
             scale_y: cos,
-            opacity: cos,
+            // A wheel dimmed outside its band the reference's way is dimmed by that alone,
+            // as the reference's picker is; the fade stands in for it otherwise.
+            opacity: if self.off_centre_opacity < 1.0 {
+                1.0
+            } else {
+                cos
+            },
         })
     }
 }
@@ -305,6 +339,20 @@ impl<Msg> ListWheel<Msg> {
     /// How much a receding row narrows. `0.0` for none.
     pub fn perspective(mut self, perspective: f32) -> Self {
         self.geometry.perspective = perspective.max(0.0);
+        self
+    }
+
+    /// How tightly the rows are packed round the cylinder (milestone 916): `2.0` shows twice
+    /// as many in front as `1.0`, the default. See [`WheelGeometry::squeeze`].
+    pub fn squeeze(mut self, squeeze: f32) -> Self {
+        self.geometry.squeeze = squeeze.max(0.01);
+        self
+    }
+
+    /// The opacity of everything outside the middle row's band (milestone 916). `1.0`, the
+    /// default, dims nothing. See [`WheelGeometry::off_centre_opacity`].
+    pub fn off_centre_opacity(mut self, opacity: f32) -> Self {
+        self.geometry.off_centre_opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
@@ -660,14 +708,14 @@ mod tests {
     /// is normal, and one that built three thousand rows a frame would be a picker
     /// nobody could open.
     ///
-    /// It is more than a flat strip would show, and that is the point: rows a quarter
-    /// turn away are compressed into the last pixels at either end, so their flat
-    /// positions are well outside the viewport and the window has to be widened to
-    /// reach them. What it must not do is widen without limit.
+    /// Squeezed as a picker's is, it is more than a flat strip would show, and that is the
+    /// point: rows a quarter turn away are compressed into the last pixels at either end,
+    /// so their flat positions are outside the viewport and the window has to be widened
+    /// to reach them. What it must not do is widen without limit.
     #[test]
     fn a_wheel_of_three_thousand_builds_a_dozen() {
         let built = Rc::new(Cell::new(0));
-        let wheel = wheel(3000, 1500, built.clone());
+        let wheel = wheel(3000, 1500, built.clone()).squeeze(1.45);
         let runtime = Runtime::default();
         ui_of(&wheel, &runtime);
         let flat = (VIEWPORT / EXTENT).ceil() as usize + 1;
@@ -902,14 +950,16 @@ mod tests {
         assert!((middle.scale_y - 1.0).abs() < 1e-6);
         assert!((middle.opacity - 1.0).abs() < 1e-6);
 
-        // A row a third of a radian round: nearer the middle than the flat strip put it,
-        // shorter, narrower and fainter — each of those in the same direction.
-        let flat = radius / 3.0;
+        // A row a sixth of the viewport down has turned a third of the way to the edge's
+        // angle, and sits where the cylinder puts it, `r·sin θ` from the middle: shorter,
+        // narrower and fainter, each of those in the same direction.
+        let edge = (1.0 / g.diameter_ratio).asin();
+        let flat = VIEWPORT / 6.0;
         let turned = g.row(VIEWPORT, flat).expect("still in front");
-        assert!((turned.angle - 1.0 / 3.0).abs() < 1e-5);
+        assert!((turned.angle - edge / 3.0).abs() < 1e-5);
         assert!(
-            turned.offset < flat && turned.offset > 0.0,
-            "packed towards the middle: {} of {flat}",
+            (turned.offset - radius * turned.angle.sin()).abs() < 1e-3,
+            "on the cylinder: {} of {flat}",
             turned.offset
         );
         assert!(turned.scale_y < 1.0 && turned.scale_y > 0.9);
@@ -923,10 +973,73 @@ mod tests {
 
         // A quarter turn is the horizon: exactly there and beyond it, a row is a line
         // seen edge-on and is not drawn.
-        let horizon = radius * std::f32::consts::FRAC_PI_2;
-        assert!(g.row(VIEWPORT, horizon).is_none());
+        let horizon = g.horizon(VIEWPORT);
+        assert!(g.row(VIEWPORT, horizon * 1.001).is_none());
         assert!(g.row(VIEWPORT, horizon * 1.5).is_none());
         assert!(g.row(VIEWPORT, horizon * 0.99).is_some());
+
+        // A row at the viewport's edge is where the cylinder's outline meets that edge, as
+        // the reference draws it: the wheel fills its window, no more and no less.
+        let at_edge = g.row(VIEWPORT, VIEWPORT / 2.0).expect("in front");
+        assert!(
+            (at_edge.offset - VIEWPORT / 2.0).abs() < 0.01,
+            "{} of {radius}",
+            at_edge.offset
+        );
+    }
+
+    /// **A squeeze packs the rows** (milestone 916): the same row turns less, so more of them
+    /// are in front, and the horizon moves out with it.
+    #[test]
+    fn a_squeeze_packs_more_rows_in_front() {
+        let plain = WheelGeometry::default();
+        let squeezed = WheelGeometry {
+            squeeze: 1.45,
+            ..Default::default()
+        };
+        let a = plain.row(VIEWPORT, 60.0).unwrap();
+        let b = squeezed.row(VIEWPORT, 60.0).unwrap();
+        assert!((b.angle - a.angle / 1.45).abs() < 1e-5);
+        assert!(b.offset < a.offset);
+        assert!((squeezed.horizon(VIEWPORT) - plain.horizon(VIEWPORT) * 1.45).abs() < 0.01);
+    }
+
+    /// **Outside the band, the rows are dimmed** (milestone 916): a row clear of the band is
+    /// one dimmed layer; the row in the middle is drawn whole inside the band and dimmed
+    /// past it. Undimmed, each row is one layer at its own opacity.
+    #[test]
+    fn rows_outside_the_band_are_dimmed() {
+        let layers = |dim: f32| -> Vec<(f32, Rect)> {
+            let w = wheel(60, 30, Rc::new(Cell::new(0))).off_centre_opacity(dim);
+            let runtime = Runtime::default();
+            ui_of(&w, &runtime)
+                .scene()
+                .primitives()
+                .iter()
+                .filter_map(|p| match p {
+                    Primitive::Layer { opacity, clip, .. } => Some((*opacity, *clip)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let plain = layers(1.0);
+        let dimmed = layers(0.447);
+        // The rows touching the band (the middle one and, as in the reference, the two whose
+        // edges meet it) are drawn twice: clipped to the band, and dimmed past it.
+        assert_eq!(dimmed.len(), plain.len() + 3, "{plain:?}\n{dimmed:?}");
+        let band_top = (VIEWPORT - EXTENT) / 2.0;
+        let in_band = |clip: &Rect| (clip.y - band_top).abs() < 0.01 && clip.height == EXTENT;
+        let whole: Vec<_> = dimmed.iter().filter(|(_, clip)| in_band(clip)).collect();
+        assert_eq!(whole.len(), 3, "{whole:?}");
+        assert!(
+            whole.iter().all(|(o, _)| (o - 1.0).abs() < 1e-5),
+            "not dimmed in the band, and not faded either: {whole:?}"
+        );
+        for (opacity, clip) in &dimmed {
+            if !in_band(clip) {
+                assert!((opacity - 0.447).abs() < 1e-5, "dimmed outside: {opacity}");
+            }
+        }
     }
 
     /// **A flatter wheel is a bigger cylinder**, and the numbers have to move that way
@@ -957,8 +1070,8 @@ mod tests {
             curved.scale_y
         );
         assert!(
-            flatter.offset > curved.offset,
-            "and packed towards the middle less: {} vs {}",
+            (flatter.offset - 60.0).abs() < (curved.offset - 60.0).abs(),
+            "and it sits nearer where a flat strip would: {} vs {}",
             flatter.offset,
             curved.offset
         );
