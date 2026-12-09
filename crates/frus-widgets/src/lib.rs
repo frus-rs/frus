@@ -439,7 +439,7 @@ pub use cupertinocolors::{
 pub use cupertinocontextmenu::{CupertinoContextMenu, CupertinoContextMenuState};
 pub use cupertinocontextmenuaction::CupertinoContextMenuAction;
 pub use cupertinodatepicker::{
-    CupertinoDatePicker, CupertinoDatePickerMode, CUPERTINO_DATE_PICKER_HEIGHT,
+    CupertinoDatePicker, CupertinoDatePickerMode, DateAndTime, CUPERTINO_DATE_PICKER_HEIGHT,
     CUPERTINO_DATE_PICKER_ITEM_EXTENT, CUPERTINO_DATE_PICKER_MAGNIFICATION,
     CUPERTINO_DATE_PICKER_SQUEEZE, CUPERTINO_DATE_PICKER_WIDTH,
 };
@@ -611,8 +611,8 @@ pub use local_task::{
 };
 pub use locale::Locale;
 pub use localizations::{
-    DatePickerDateOrder, English, French, German, Japanese, Localizations, Spanish, Thai,
-    Vietnamese,
+    DatePickerDateOrder, DatePickerDateTimeOrder, English, French, German, Japanese, Localizations,
+    Spanish, Thai, Vietnamese,
 };
 #[cfg(feature = "lottie")]
 pub use lottie::Lottie;

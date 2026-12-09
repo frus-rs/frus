@@ -439,6 +439,16 @@ any release may break.
   the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
   application changes starts the keyboard again on the new text, so a predicting keyboard no
   longer types its stale copy of the field back in.
+- **`CupertinoDatePicker` tells the time** (J918). `CupertinoDatePickerMode::Time` shows an
+  hour, a minute and AM/PM; `DateAndTime` adds a date column ("Fri Aug 31", or "Today") before
+  them, in the order the language puts them (`Localizations::date_picker_date_time_order`, the
+  new `DatePickerDateTimeOrder`). On the twelve-hour clock the hour wheel turns AM into PM past
+  11, as the platform's does; `use_24h_format(true)` drops the AM/PM column. `time(hour,
+  minute)` sets the time shown, `minute_interval` the minute wheel's step, and
+  `minimum_date_time`/`maximum_date_time` bound it to the minute, greying and never resting on
+  what is outside. The new `DateAndTime` is what `on_date_time_changed` sends, in every mode.
+  `Localizations` gains `date_picker_hour`, `date_picker_minute` and
+  `date_picker_medium_date`.
 - **`CupertinoDatePicker`** (J917). The iOS date wheels: day, month and year columns in the
   locale's order (`Localizations::date_picker_date_order`, overridable with `date_order`), or a
   month and a year (`CupertinoDatePickerMode::MonthYear`). Each column is as wide as its widest

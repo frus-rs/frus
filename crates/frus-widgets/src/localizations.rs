@@ -422,6 +422,33 @@ pub trait Localizations {
         year.to_string()
     }
 
+    /// Where a wheel date-and-time picker puts its date and its AM/PM column (milestone 918):
+    /// the date first and AM/PM last in English.
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    /// A wheel time picker's hour row (milestone 918): `hour` as the clock face shows it, 1
+    /// to 12 on a twelve-hour clock, 0 to 23 on a twenty-four hour one.
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    /// A wheel time picker's minute row (milestone 918): always two digits.
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    /// A wheel date-and-time picker's date row (milestone 918): "Fri Aug 31". `weekday`
+    /// counts from Sunday, `month` from one.
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {} {day}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
+    }
+
     /// The months, January first.
     fn months(&self) -> [&str; 12] {
         [
@@ -686,6 +713,20 @@ pub enum DatePickerDateOrder {
     Ydm,
 }
 
+/// Where a wheel date-and-time picker puts its date and its AM/PM column (milestone 918),
+/// around the hour and the minute.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DatePickerDateTimeOrder {
+    /// The date, the time, then AM/PM.
+    DateTimeDayPeriod,
+    /// The date, AM/PM, then the time.
+    DateDayPeriodTime,
+    /// The time, AM/PM, then the date.
+    TimeDayPeriodDate,
+    /// AM/PM, the time, then the date.
+    DayPeriodTimeDate,
+}
+
 /// **The English table**: every method left as the trait wrote it.
 ///
 /// It is what [`of`] answers when nothing has been installed, and the sensible thing for
@@ -732,6 +773,26 @@ impl Localizations for French {
 
     fn date_picker_year(&self, year: i32) -> String {
         year.to_string()
+    }
+
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {day} {}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
     }
 
     fn back_button_label(&self) -> &str {
@@ -1162,6 +1223,26 @@ impl Localizations for German {
         year.to_string()
     }
 
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {day}. {}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "Benachrichtigung"
     }
@@ -1570,6 +1651,26 @@ impl Localizations for Spanish {
 
     fn date_picker_year(&self, year: i32) -> String {
         year.to_string()
+    }
+
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {day} {}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
     }
 
     fn alert_dialog_label(&self) -> &str {
@@ -1987,6 +2088,22 @@ impl Localizations for Japanese {
         format!("{year}年")
     }
 
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateDayPeriodTime
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!("{month}月{day}日({})", self.short_weekdays()[weekday % 7])
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "通知"
     }
@@ -2386,6 +2503,26 @@ impl Localizations for Thai {
 
     fn date_picker_year(&self, year: i32) -> String {
         year.to_string()
+    }
+
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {day} {}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
     }
 
     fn alert_dialog_label(&self) -> &str {
@@ -2805,6 +2942,26 @@ impl Localizations for Vietnamese {
 
     fn date_picker_year(&self, year: i32) -> String {
         year.to_string()
+    }
+
+    fn date_picker_date_time_order(&self) -> DatePickerDateTimeOrder {
+        DatePickerDateTimeOrder::DateTimeDayPeriod
+    }
+
+    fn date_picker_hour(&self, hour: u32) -> String {
+        hour.to_string()
+    }
+
+    fn date_picker_minute(&self, minute: u32) -> String {
+        format!("{minute:02}")
+    }
+
+    fn date_picker_medium_date(&self, weekday: usize, month: u32, day: u32) -> String {
+        format!(
+            "{} {day} {}",
+            self.short_weekdays()[weekday % 7],
+            self.short_months()[month_index(month)]
+        )
     }
 
     fn alert_dialog_label(&self) -> &str {

@@ -23327,6 +23327,64 @@ mod cupertino_date_picker_tests {
         );
     }
 
+    struct Clock {
+        at: frus_widgets::DateAndTime,
+    }
+
+    impl Application for Clock {
+        type Message = frus_widgets::DateAndTime;
+
+        fn update(&mut self, at: frus_widgets::DateAndTime) -> Command<frus_widgets::DateAndTime> {
+            self.at = at;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<frus_widgets::DateAndTime>> {
+            Box::new(
+                Container::new().width(W).height(H).child(
+                    CupertinoDatePicker::new(self.at.date)
+                        .mode(frus_widgets::CupertinoDatePickerMode::Time)
+                        .time(self.at.hour, self.at.minute)
+                        .on_date_time_changed(|at: frus_widgets::DateAndTime| at),
+                ),
+            )
+        }
+    }
+
+    #[test]
+    fn turning_the_hour_past_eleven_turns_the_morning_into_the_afternoon() {
+        let date = CalendarDate::new(2026, 12, 9);
+        let mut d = Driver::new(
+            Clock {
+                at: frus_widgets::DateAndTime::new(date, 11, 30),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == "11")
+            .expect("the 11 on the hour wheel");
+        let from = Point::new(rect.x + 6.0, rect.y + 12.0);
+        d.press(from);
+        // One row up, slowly, then held: the 12 comes to the middle.
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 4.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 32.0));
+        d.run(2.0);
+        assert_eq!(
+            (d.app().at.hour, d.app().at.minute),
+            (12, 30),
+            "noon, the afternoon: {:?}",
+            d.texts()
+        );
+    }
+
     #[test]
     fn february_brings_the_31st_back_to_the_28th() {
         let mut d = driver(CalendarDate::new(2026, 1, 31));
