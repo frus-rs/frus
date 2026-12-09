@@ -23495,3 +23495,95 @@ mod cupertino_timer_picker_tests {
         );
     }
 }
+
+/// The Apple-style sliding segmented control through the shell (milestone 920): a tap
+/// chooses a segment, and a drag carries the thumb and chooses where it is let go — once.
+#[cfg(test)]
+mod cupertino_sliding_segmented_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoSlidingSegmentedControl, Point, Text, Theme, Widget};
+
+    const W: f32 = 300.0;
+    const H: f32 = 32.0;
+
+    struct Sky {
+        chosen: usize,
+        sent: Vec<usize>,
+    }
+
+    impl Application for Sky {
+        type Message = usize;
+
+        fn update(&mut self, chosen: usize) -> Command<usize> {
+            self.chosen = chosen;
+            self.sent.push(chosen);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<usize>> {
+            Box::new(
+                Container::new().width(W).height(H).child(
+                    CupertinoSlidingSegmentedControl::new(Some(self.chosen))
+                        .segment(Text::new("Day"))
+                        .segment(Text::new("Week"))
+                        .segment(Text::new("Month"))
+                        .on_value_changed(|i: usize| i),
+                ),
+            )
+        }
+    }
+
+    fn sky() -> Driver<Sky> {
+        let mut d = Driver::new(
+            Sky {
+                chosen: 0,
+                sent: Vec::new(),
+            },
+            W,
+            200.0,
+        );
+        d.run(0.2);
+        d
+    }
+
+    /// Just inside the start of a label: the driver reports where each text begins.
+    fn on(d: &Driver<Sky>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} is shown"));
+        Point::new(rect.x + 4.0, rect.y + 6.0)
+    }
+
+    #[test]
+    fn a_tap_on_a_segment_chooses_it() {
+        let mut d = sky();
+        let at = on(&d, "Month");
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.5);
+        assert_eq!(d.app().sent, vec![2]);
+    }
+
+    #[test]
+    fn a_drag_carries_the_thumb_and_chooses_where_it_lets_go() {
+        let mut d = sky();
+        let from = on(&d, "Day");
+        let to = on(&d, "Month");
+        d.press(from);
+        let steps = 16;
+        for k in 1..=steps {
+            let x = from.x + (to.x - from.x) * k as f32 / steps as f32;
+            d.move_to(Point::new(x, from.y));
+            d.run(1.0 / 30.0);
+        }
+        // Held over the last segment, nothing is sent yet.
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+        d.release(to);
+        d.run(0.5);
+        assert_eq!(d.app().sent, vec![2]);
+    }
+}

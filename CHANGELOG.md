@@ -502,6 +502,13 @@ any release may break.
   draws no next frame, so a tapped picker row was chosen and the wheel stood still. The frame
   now honours the request after its walk too and asks for the frames of the glide.
   `Runtime::sync_pages` and `Runtime::sync_visible` answer whether a glide started.
+- **`CupertinoSlidingSegmentedControl`** (J920). The iOS segmented control: segments side by
+  side on a grey rounded track, equally wide, a white thumb under the chosen one that slides on
+  a spring to the next. A tap chooses a segment; a drag carries the thumb from segment to
+  segment, shrunk a little while held, and letting go chooses where it rests. The hairlines
+  between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
+  `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
+  actions. Thumb and track colours and the padding are overridable.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

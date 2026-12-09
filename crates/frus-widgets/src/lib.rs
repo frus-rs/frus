@@ -73,6 +73,7 @@ mod cupertinopicker;
 mod cupertinoscrollbar;
 mod cupertinosearchfield;
 mod cupertinoslider;
+mod cupertinoslidingsegmented;
 mod cupertinoswitch;
 mod cupertinotabbar;
 mod cupertinotextfield;
@@ -461,6 +462,7 @@ pub use cupertinopicker::{
 pub use cupertinoscrollbar::CupertinoScrollbar;
 pub use cupertinosearchfield::CupertinoSearchTextField;
 pub use cupertinoslider::CupertinoSlider;
+pub use cupertinoslidingsegmented::CupertinoSlidingSegmentedControl;
 pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
 pub use cupertinotabbar::{
     CupertinoTabBar, CupertinoTabBarItem, CUPERTINO_TAB_BAR_BORDER, CUPERTINO_TAB_BAR_HEIGHT,
