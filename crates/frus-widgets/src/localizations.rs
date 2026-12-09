@@ -449,6 +449,22 @@ pub trait Localizations {
         )
     }
 
+    /// What a timer picker writes beside its hours (milestone 919): "hour" for one, "hours"
+    /// otherwise.
+    fn timer_picker_hour_label(&self, hours: u32) -> String {
+        (if hours == 1 { "hour" } else { "hours" }).to_string()
+    }
+
+    /// What a timer picker writes beside its minutes (milestone 919).
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "min.".to_string()
+    }
+
+    /// What a timer picker writes beside its seconds (milestone 919).
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "sec.".to_string()
+    }
+
     /// The months, January first.
     fn months(&self) -> [&str; 12] {
         [
@@ -793,6 +809,18 @@ impl Localizations for French {
             self.short_weekdays()[weekday % 7],
             self.short_months()[month_index(month)]
         )
+    }
+
+    fn timer_picker_hour_label(&self, hours: u32) -> String {
+        (if hours > 1 { "heures" } else { "heure" }).to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "min".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "s".to_string()
     }
 
     fn back_button_label(&self) -> &str {
@@ -1243,6 +1271,18 @@ impl Localizations for German {
         )
     }
 
+    fn timer_picker_hour_label(&self, hours: u32) -> String {
+        (if hours == 1 { "Stunde" } else { "Stunden" }).to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "Min.".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "s".to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "Benachrichtigung"
     }
@@ -1671,6 +1711,18 @@ impl Localizations for Spanish {
             self.short_weekdays()[weekday % 7],
             self.short_months()[month_index(month)]
         )
+    }
+
+    fn timer_picker_hour_label(&self, hours: u32) -> String {
+        (if hours == 1 { "hora" } else { "horas" }).to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "min".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "s".to_string()
     }
 
     fn alert_dialog_label(&self) -> &str {
@@ -2104,6 +2156,18 @@ impl Localizations for Japanese {
         format!("{month}月{day}日({})", self.short_weekdays()[weekday % 7])
     }
 
+    fn timer_picker_hour_label(&self, _hours: u32) -> String {
+        "時間".to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "分".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "秒".to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "通知"
     }
@@ -2523,6 +2587,18 @@ impl Localizations for Thai {
             self.short_weekdays()[weekday % 7],
             self.short_months()[month_index(month)]
         )
+    }
+
+    fn timer_picker_hour_label(&self, _hours: u32) -> String {
+        "ชั่วโมง".to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "นาที".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "วินาที".to_string()
     }
 
     fn alert_dialog_label(&self) -> &str {
@@ -2962,6 +3038,18 @@ impl Localizations for Vietnamese {
             self.short_weekdays()[weekday % 7],
             self.short_months()[month_index(month)]
         )
+    }
+
+    fn timer_picker_hour_label(&self, _hours: u32) -> String {
+        "giờ".to_string()
+    }
+
+    fn timer_picker_minute_label(&self, _minutes: u32) -> String {
+        "phút".to_string()
+    }
+
+    fn timer_picker_second_label(&self, _seconds: u32) -> String {
+        "giây".to_string()
     }
 
     fn alert_dialog_label(&self) -> &str {

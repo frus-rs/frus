@@ -437,7 +437,8 @@ styled for iOS: rows dimmed outside a grey band, packed tighter, chosen by a tap
 `CupertinoDatePicker` is the iOS date wheels ready-made: day, month and year in the locale's
 order (or a month and a year), with the days a month lacks greyed out and never rested on, and
 `minimum_date`/`maximum_date` keeping the choice in range. Its `Time` and `DateAndTime` modes
-tell the time the same way, AM/PM turning past 11 on a twelve-hour clock.
+tell the time the same way, AM/PM turning past 11 on a twelve-hour clock, and
+`CupertinoTimerPicker` sets a duration: hours, minutes and seconds, each with its unit.
 
 ## When there is nothing to list
 

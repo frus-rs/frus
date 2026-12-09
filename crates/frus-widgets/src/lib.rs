@@ -77,6 +77,7 @@ mod cupertinoswitch;
 mod cupertinotabbar;
 mod cupertinotextfield;
 mod cupertinotheme;
+mod cupertinotimerpicker;
 mod customlayout;
 mod custompaint;
 mod datatable;
@@ -468,6 +469,7 @@ pub use cupertinotextfield::{CupertinoTextField, OverlayVisibilityMode};
 pub use cupertinotheme::{
     CupertinoTextTheme, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
 };
+pub use cupertinotimerpicker::{CupertinoTimerPicker, CupertinoTimerPickerMode};
 pub use customlayout::{
     ChildAxis, ChildConstraints, ChildLayout, CustomLayout, CustomMultiChildLayout, LayoutFn,
 };

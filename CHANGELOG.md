@@ -439,6 +439,14 @@ any release may break.
   the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
   application changes starts the keyboard again on the new text, so a predicting keyboard no
   longer types its stale copy of the field back in.
+- **`CupertinoTimerPicker`** (J919). The iOS wheels for a duration: hours, minutes and seconds
+  (`CupertinoTimerPickerMode::Hms`), or hours and minutes, or minutes and seconds. Hours stop at
+  0 and 23, minutes and seconds go round in steps of `minute_interval` and `second_interval`,
+  and each wheel's unit ("hours", "min.", "sec.", in the reader's language and number) is
+  written beside its middle row. Controlled by the `Duration` it shows; `on_changed` sends each
+  duration a wheel reaches. It shares narrower room between its wheels and sits where
+  `alignment` puts it in wider room. `Localizations` gains `timer_picker_hour_label`,
+  `timer_picker_minute_label` and `timer_picker_second_label`.
 - **`CupertinoDatePicker` tells the time** (J918). `CupertinoDatePickerMode::Time` shows an
   hour, a minute and AM/PM; `DateAndTime` adds a date column ("Fri Aug 31", or "Today") before
   them, in the order the language puts them (`Localizations::date_picker_date_time_order`, the

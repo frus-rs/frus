@@ -23428,3 +23428,70 @@ mod cupertino_date_picker_tests {
         );
     }
 }
+
+/// A [`CupertinoTimerPicker`](frus_widgets::CupertinoTimerPicker) driven through the shell
+/// (milestone 919): its wheels, built from the room they are given, report what they reach.
+#[cfg(test)]
+mod cupertino_timer_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoTimerPicker, Point, Theme, Widget};
+    use std::time::Duration;
+
+    const W: f32 = 360.0;
+    const H: f32 = 400.0;
+
+    struct Timer {
+        set: Duration,
+    }
+
+    impl Application for Timer {
+        type Message = Duration;
+
+        fn update(&mut self, set: Duration) -> Command<Duration> {
+            self.set = set;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Duration>> {
+            Box::new(
+                Container::new()
+                    .width(W)
+                    .height(H)
+                    .child(CupertinoTimerPicker::new(self.set).on_changed(|d: Duration| d)),
+            )
+        }
+    }
+
+    #[test]
+    fn a_drag_on_the_minutes_sets_the_minutes() {
+        let mut d = Driver::new(
+            Timer {
+                set: Duration::from_secs(3600 + 30 * 60 + 15),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == "30")
+            .expect("the 30 on the minute wheel");
+        let from = Point::new(rect.x + 6.0, rect.y + 12.0);
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 4.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 32.0));
+        d.run(2.0);
+        assert_eq!(
+            d.app().set,
+            Duration::from_secs(3600 + 31 * 60 + 15),
+            "{:?}",
+            d.texts()
+        );
+    }
+}
