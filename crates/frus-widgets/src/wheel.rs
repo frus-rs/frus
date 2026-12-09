@@ -71,6 +71,13 @@ pub struct WheelGeometry {
     /// above and below, and the part of a row crossing the band's edge that is past it.
     /// `1.0` dims nothing.
     pub off_centre_opacity: f32,
+    /// Where the cylinder's axis is across the wheel, as a fraction of its width from the
+    /// middle (milestone 917): `0.0` in the middle; `-0.3` a little to the left, so the rows
+    /// recede towards it, as the columns of a date picker lean to its centre.
+    pub off_axis_fraction: f32,
+    /// How much larger the middle row's band draws what is in it (milestone 917): `1.0`, the
+    /// default, not at all. The band is the row's extent times this tall.
+    pub magnification: f32,
 }
 
 impl Default for WheelGeometry {
@@ -89,6 +96,8 @@ impl Default for WheelGeometry {
             perspective: 0.003,
             squeeze: 1.0,
             off_centre_opacity: 1.0,
+            off_axis_fraction: 0.0,
+            magnification: 1.0,
         }
     }
 }
@@ -182,7 +191,7 @@ pub struct ListWheel<Msg = crate::callback::Callback> {
     geometry: WheelGeometry,
     selected: usize,
     build: Box<dyn Fn(usize) -> Box<dyn Widget<Msg>>>,
-    on_selected: Option<Box<dyn Fn(usize) -> Msg>>,
+    on_selected: Option<Box<dyn Fn(usize) -> Option<Msg>>>,
     label: Option<Box<dyn Fn(usize) -> String>>,
     physics: Option<ScrollPhysics>,
     width: Dimension,
@@ -197,6 +206,8 @@ pub struct ListWheel<Msg = crate::callback::Callback> {
     looping: bool,
     /// A haptic tick as each row passes the middle (milestone 810).
     ticks: bool,
+    /// The rows it may come to rest on, `first..=last` (milestone 917).
+    rest: Option<(usize, usize)>,
     /// The page on show when the wheel was built, for a looping wheel to rest on the nearest
     /// copy of its row rather than travel to another.
     shown: std::cell::Cell<Option<usize>>,
@@ -233,6 +244,7 @@ impl<Msg> ListWheel<Msg> {
             restoration: None,
             looping: false,
             ticks: false,
+            rest: None,
             shown: std::cell::Cell::new(None),
         }
     }
@@ -304,7 +316,8 @@ impl<Msg> ListWheel<Msg> {
         mut self,
         message: impl Fn(usize) -> R + 'static,
     ) -> Self {
-        self.on_selected = Some(Box::new(crate::callback::handler1(message)));
+        let message = crate::callback::handler1(message);
+        self.on_selected = Some(Box::new(move |i| Some(message(i))));
         self
     }
 
@@ -353,6 +366,39 @@ impl<Msg> ListWheel<Msg> {
     /// default, dims nothing. See [`WheelGeometry::off_centre_opacity`].
     pub fn off_centre_opacity(mut self, opacity: f32) -> Self {
         self.geometry.off_centre_opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// What to send when the wheel comes to a different row, if anything (milestone 917): a
+    /// date picker says nothing as its day wheel passes the 30th of February.
+    pub(crate) fn on_selected_if(
+        mut self,
+        message: impl Fn(usize) -> Option<Msg> + 'static,
+    ) -> Self {
+        self.on_selected = Some(Box::new(message));
+        self
+    }
+
+    /// **Comes to rest only on the rows `first..=last`** (milestone 917): a release that would
+    /// settle past them settles on the nearer of the two, in the same turn of a looping wheel.
+    /// The rows outside can still be turned past, and are still reported as they reach the
+    /// middle; only the resting place is kept within them.
+    pub fn rest_rows(mut self, first: usize, last: usize) -> Self {
+        self.rest = Some((first.min(last), first.max(last)));
+        self
+    }
+
+    /// Moves the cylinder's axis across the wheel by a fraction of its width (milestone 917).
+    /// See [`WheelGeometry::off_axis_fraction`].
+    pub fn off_axis_fraction(mut self, fraction: f32) -> Self {
+        self.geometry.off_axis_fraction = fraction;
+        self
+    }
+
+    /// Draws the middle row's band larger by `magnification` (milestone 917). See
+    /// [`WheelGeometry::magnification`].
+    pub fn magnification(mut self, magnification: f32) -> Self {
+        self.geometry.magnification = magnification.max(0.1);
         self
     }
 
@@ -465,6 +511,11 @@ impl<Msg: Clone + 'static> Widget<Msg> for ListWheel<Msg> {
             // (milestone 814).
             coasting: true,
             wheel: Some(self.geometry),
+            rest: self.rest.map(|(first, last)| crate::pageview::RestRows {
+                first,
+                last,
+                period: self.count.max(1),
+            }),
             build: &*self.build,
         })
     }
@@ -472,7 +523,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for ListWheel<Msg> {
     fn on_page_changed(&self, index: usize) -> Option<Msg> {
         self.on_selected
             .as_ref()
-            .map(|f| f(index % self.count.max(1)))
+            .and_then(|f| f(index % self.count.max(1)))
     }
 
     fn page_tick(&self) -> bool {

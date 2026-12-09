@@ -439,6 +439,29 @@ any release may break.
   the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
   application changes starts the keyboard again on the new text, so a predicting keyboard no
   longer types its stale copy of the field back in.
+- **`CupertinoDatePicker`** (J917). The iOS date wheels: day, month and year columns in the
+  locale's order (`Localizations::date_picker_date_order`, overridable with `date_order`), or a
+  month and a year (`CupertinoDatePickerMode::MonthYear`). Each column is as wide as its widest
+  row, the outer ones sharing what is left, tilted off the picker's axis like the platform's, its
+  middle row magnified under one grey band shared by all. A day the month lacks, or a date
+  outside `minimum_date`/`maximum_date`, is drawn grey and never rested on: the wheel settles on
+  the nearest valid row, and February brings the 31st back to the 28th. Optional weekday on the
+  day (`show_day_of_week`), a year range, a background and the row height and picker height can
+  be changed. The time modes follow.
+- **Wheel rows can be tilted, magnified and kept to a range** (J917). `ListWheel` and
+  `CupertinoPicker` gain `off_axis_fraction`, `magnification` (the band's rows drawn larger,
+  flat) and `rest_rows(first, last)` (a wheel that never comes to rest outside those rows, a
+  looping one on every turn). `PagedView::rest` and the new `RestRows` carry that range to the
+  runtime, and `ScrollPhysics::item_ballistic_resting` settles a fling on the nearest row it
+  allows. A struct literal of `PageSnap` needs a `rest` field.
+- **`Localizations` names a date picker's parts** (J917): `date_picker_date_order` (the new
+  `DatePickerDateOrder`), `date_picker_day_of_month`, `date_picker_month` and
+  `date_picker_year`, with English defaults and the seven built-in languages filled in.
+- **A wheel a `LayoutBuilder` built reports its changes** (J917). The shell looked up the
+  widget behind a page change or a scroll in the retained tree only, so a wheel, paged view or
+  list built at layout time turned under the finger but never sent `on_selected`,
+  `on_page_changed` or `on_scroll`. It now also looks among what the frame built, and so do the
+  dismissal reports (`on_dismissed`, `on_sheet_dismissed`).
 - **`CupertinoPicker`** (J916). The iOS wheel of choices: rows built by index in the theme's
   picker type, packed 1.45 times tighter round a cylinder 1.07 times the picker's height, dimmed
   to 44.7 % outside the middle row's band, and a grey band with rounded ends across the middle

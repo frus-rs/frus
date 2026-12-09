@@ -7588,49 +7588,50 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     if let Some((row, flat)) = on_wheel {
                         // The row's own centre on screen: the scale is about it, so a row
                         // shrinks in place rather than creeping towards a corner.
-                        let centre = Point::new(
-                            viewport.x + viewport.width / 2.0,
-                            viewport.y + viewport_along / 2.0 + flat,
-                        );
+                        let geometry = pages.wheel.unwrap_or_default();
+                        // The cylinder's axis, moved across the wheel by its off-axis
+                        // fraction (milestone 917): rows recede towards it.
+                        let axis_x =
+                            viewport.x + viewport.width * (0.5 + geometry.off_axis_fraction);
+                        let middle = viewport.y + viewport_along / 2.0;
+                        // The row's own centre on screen: the scale is about it, so a row
+                        // shrinks in place rather than creeping towards a corner.
+                        let centre = Point::new(axis_x, middle + flat);
                         let matrix = Affine::scale(row.scale_x, row.scale_y)
                             .about(centre)
                             // And then up or down to where the cylinder actually put it.
                             .then(Affine::translation(0.0, row.offset - flat));
                         let group = self.split_scene(before);
                         let opacity = row.opacity.clamp(0.0, 1.0);
-                        let layer = |primitives, opacity, clip| Primitive::Layer {
+                        let owner = id.child(index).as_u64();
+                        let layer = |primitives, opacity, clip, matrix| Primitive::Layer {
                             primitives,
                             opacity,
                             clip,
                             clip_shape: ClipShape::Rect,
                             transform: Some(LayerTransform::new(matrix)),
                             filter: LayerFilter::NONE,
-                            owner: id.child(index).as_u64(),
+                            owner,
                         };
-                        let dim = pages
-                            .wheel
-                            .map_or(1.0, |w| w.off_centre_opacity.clamp(0.0, 1.0));
-                        if dim >= 1.0 {
+                        let dim = geometry.off_centre_opacity.clamp(0.0, 1.0);
+                        let magnification = geometry.magnification.max(0.1);
+                        if dim >= 1.0 && (magnification - 1.0).abs() < 1e-6 {
                             self.scene
-                                .push_primitive(layer(group, opacity, content_clip));
+                                .push_primitive(layer(group, opacity, content_clip, matrix));
                         } else {
-                            // Dimmed outside the middle row's band (milestone 916), as the
-                            // reference's picker is: a row crossing the band's edge is drawn
-                            // twice, whole inside the band and dimmed past it, the way its
-                            // own lines are cut by the band's edge.
-                            let middle = viewport.y + viewport_along / 2.0;
-                            let band = Rect::new(
-                                viewport.x,
-                                middle - snap.extent / 2.0,
-                                viewport.width,
-                                snap.extent,
-                            );
+                            // The middle row's band, dimmed outside and magnified inside
+                            // (milestones 916 and 917), as the reference's picker paints it: a
+                            // row touching the band is drawn twice, flat and magnified within
+                            // it and on the cylinder, dimmed, past it, so its own lines are
+                            // cut by the band's edge.
+                            let tall = snap.extent * magnification;
+                            let band =
+                                Rect::new(viewport.x, middle - tall / 2.0, viewport.width, tall);
                             // Where the row's top is on the unrolled strip: the reference
                             // decides with it which rows touch the band.
                             let top = middle + flat - snap.extent / 2.0;
-                            let crosses =
-                                top >= band.y - snap.extent && top <= band.y + band.height;
-                            if crosses {
+                            let touches = top >= band.y - tall && top <= band.y + band.height;
+                            if touches {
                                 let outside = if top <= band.y {
                                     Rect::new(
                                         viewport.x,
@@ -7647,21 +7648,26 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                                         viewport.y + viewport_along - below,
                                     )
                                 };
+                                let magnify = Affine::scale(magnification, magnification)
+                                    .about(Point::new(axis_x, middle));
                                 self.scene.push_primitive(layer(
                                     group.clone(),
-                                    opacity,
+                                    1.0,
                                     content_clip.intersect(band),
+                                    magnify,
                                 ));
                                 self.scene.push_primitive(layer(
                                     group,
                                     opacity * dim,
                                     content_clip.intersect(outside),
+                                    matrix,
                                 ));
                             } else {
                                 self.scene.push_primitive(layer(
                                     group,
                                     opacity * dim,
                                     content_clip,
+                                    matrix,
                                 ));
                             }
                         }

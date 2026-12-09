@@ -397,6 +397,31 @@ pub trait Localizations {
         0
     }
 
+    /// The order of a wheel date picker's columns (milestone 917): month, day, year in
+    /// English.
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Mdy
+    }
+
+    /// A wheel date picker's day row (milestone 917): the day of the month, after the short
+    /// weekday when `weekday` (0 for Sunday) is given.
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    /// A wheel date picker's month row (milestone 917): the month's name, 1 for January.
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    /// A wheel date picker's year row (milestone 917).
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     /// The months, January first.
     fn months(&self) -> [&str; 12] {
         [
@@ -647,6 +672,20 @@ fn month_index(month: u32) -> usize {
     (month.clamp(1, 12) - 1) as usize
 }
 
+/// The order of a wheel date picker's columns (milestone 917), as the reader's language
+/// writes a date.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DatePickerDateOrder {
+    /// Day, month, year.
+    Dmy,
+    /// Month, day, year.
+    Mdy,
+    /// Year, month, day.
+    Ymd,
+    /// Year, day, month.
+    Ydm,
+}
+
 /// **The English table**: every method left as the trait wrote it.
 ///
 /// It is what [`of`] answers when nothing has been installed, and the sensible thing for
@@ -676,6 +715,25 @@ impl Localizations for English {}
 pub struct French;
 
 impl Localizations for French {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Dmy
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     fn back_button_label(&self) -> &str {
         "Retour"
     }
@@ -1085,6 +1143,25 @@ impl Localizations for French {
 pub struct German;
 
 impl Localizations for German {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Dmy
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "Benachrichtigung"
     }
@@ -1476,6 +1553,25 @@ impl Localizations for German {
 pub struct Spanish;
 
 impl Localizations for Spanish {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Dmy
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "Alerta"
     }
@@ -1872,6 +1968,25 @@ impl Localizations for Spanish {
 pub struct Japanese;
 
 impl Localizations for Japanese {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Ymd
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{day}日({})", self.short_weekdays()[w % 7]),
+            None => format!("{day}日"),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        format!("{}月", month.clamp(1, 12))
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        format!("{year}年")
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "通知"
     }
@@ -2254,6 +2369,25 @@ impl Localizations for Japanese {
 pub struct Thai;
 
 impl Localizations for Thai {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Dmy
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "การแจ้งเตือน"
     }
@@ -2654,6 +2788,25 @@ impl Localizations for Thai {
 pub struct Vietnamese;
 
 impl Localizations for Vietnamese {
+    fn date_picker_date_order(&self) -> DatePickerDateOrder {
+        DatePickerDateOrder::Dmy
+    }
+
+    fn date_picker_day_of_month(&self, day: u32, weekday: Option<usize>) -> String {
+        match weekday {
+            Some(w) => format!("{} {day}", self.short_weekdays()[w % 7]),
+            None => day.to_string(),
+        }
+    }
+
+    fn date_picker_month(&self, month: u32) -> String {
+        self.months()[month_index(month)].to_string()
+    }
+
+    fn date_picker_year(&self, year: i32) -> String {
+        year.to_string()
+    }
+
     fn alert_dialog_label(&self) -> &str {
         "Thông báo"
     }

@@ -434,6 +434,9 @@ fn alarm() -> Box<dyn Widget> {
 `WheelColumn::numbers(1950..=2050, year, ..)` is a column of numbers, and a date is three
 columns side by side. A single wheel of any widgets is `ListWheel`, and `CupertinoPicker` is one
 styled for iOS: rows dimmed outside a grey band, packed tighter, chosen by a tap too.
+`CupertinoDatePicker` is the iOS date wheels ready-made: day, month and year in the locale's
+order (or a month and a year), with the days a month lacks greyed out and never rested on, and
+`minimum_date`/`maximum_date` keeping the choice in range.
 
 ## When there is nothing to list
 

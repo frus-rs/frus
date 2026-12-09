@@ -664,8 +664,19 @@ fn frame_widget<'f, Msg: Clone>(
     ui: &'f Option<Ui<Msg>>,
     id: WidgetId,
 ) -> Option<&'f dyn Widget<Msg>> {
-    let tree = tree.as_deref()?;
-    find_widget(tree, id).or_else(|| ui.as_ref()?.built_widget(id))
+    widget_in(tree.as_deref()?, ui.as_ref(), id)
+}
+
+/// [`frame_widget`] for a tree already borrowed: the widget with identity `id` in `tree`, or
+/// among what `ui` built as it walked. A wheel or a list a `LayoutBuilder` made, or a row of
+/// a virtualised list, is only there (milestone 917): looked up in the tree alone, its page
+/// changes, scrolls and dismissals were never reported.
+fn widget_in<'f, Msg: Clone>(
+    tree: &'f dyn Widget<Msg>,
+    ui: Option<&'f Ui<Msg>>,
+    id: WidgetId,
+) -> Option<&'f dyn Widget<Msg>> {
+    find_widget(tree, id).or_else(|| ui?.built_widget(id))
 }
 
 /// Gives the focus to the row a key sent it to, once the frame just built has built it
@@ -4892,8 +4903,10 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         // dispatched below: the retained tree is borrowed for the whole
                         // of this frame, and `dispatch` rebuilds it.
                         let (moving, done) = self.win.runtime.advance_dismiss(&dismissables, dt);
+                        let ui = self.win.ui.as_ref();
                         dismissed.extend(done.into_iter().filter_map(|(id, direction)| {
-                            find_widget(tree, id).and_then(|widget| widget.on_dismissed(direction))
+                            widget_in(tree, ui, id)
+                                .and_then(|widget| widget.on_dismissed(direction))
                         }));
                         moving
                     }),
@@ -4901,8 +4914,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         // A sheet lowered to nothing says so once it has arrived there,
                         // collected like a dismissal and for the same reason.
                         let (moving, closed) = self.win.runtime.advance_sheets(&sheet_areas, dt);
+                        let ui = self.win.ui.as_ref();
                         dismissed.extend(closed.into_iter().filter_map(|id| {
-                            find_widget(tree, id).and_then(|widget| widget.on_sheet_dismissed())
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_sheet_dismissed())
                         }));
                         // A throw that carried a sheet to full height goes on into its
                         // list, under the list's own physics (milestone 520).
@@ -5361,18 +5375,24 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     self.win.runtime.sync_pages(&paged) | self.win.runtime.sync_visible(&paged);
                 let changes = self.win.runtime.page_changes(&paged);
                 // A wheel ticks as each value passes its middle (milestone 810).
-                if changes
-                    .iter()
-                    .any(|(id, _)| find_widget(tree, *id).is_some_and(|w| w.page_tick()))
-                {
+                let ticked = {
+                    let ui = self.win.ui.as_ref();
+                    changes
+                        .iter()
+                        .any(|(id, _)| widget_in(tree, ui, *id).is_some_and(|w| w.page_tick()))
+                };
+                if ticked {
                     self.wheel_tick_feedback();
                 }
-                let turned: Vec<A::Message> = changes
-                    .into_iter()
-                    .filter_map(|(id, page)| {
-                        find_widget(tree, id).and_then(|widget| widget.on_page_changed(page))
-                    })
-                    .collect();
+                let turned: Vec<A::Message> = {
+                    let ui = self.win.ui.as_ref();
+                    changes
+                        .into_iter()
+                        .filter_map(|(id, page)| {
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_page_changed(page))
+                        })
+                        .collect()
+                };
 
                 // The scroll requests the previous frame's registry could not place:
                 // tried once against **this** frame's, which is where a region that has
@@ -5405,14 +5425,15 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // come from the same frame. A region nobody is listening to costs the
                 // comparison and nothing else.
                 let scrolled: Vec<A::Message> = {
+                    let ui = self.win.ui.as_ref();
                     let grain =
-                        |id| find_widget(tree, id).map_or(0.0, |widget| widget.scroll_grain());
+                        |id| widget_in(tree, ui, id).map_or(0.0, |widget| widget.scroll_grain());
                     self.win
                         .runtime
                         .scroll_changes(&paged, grain)
                         .into_iter()
                         .filter_map(|(id, position)| {
-                            find_widget(tree, id).and_then(|widget| widget.on_scroll(position))
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_scroll(position))
                         })
                         .collect()
                 };
@@ -16299,13 +16320,13 @@ pub mod testing {
             };
             let paged = ui.scroll_regions().to_vec();
             let scrolled: Vec<A::Message> = {
-                let grain = |id| find_widget(tree, id).map_or(0.0, |w| w.scroll_grain());
+                let grain = |id| widget_in(tree, Some(&ui), id).map_or(0.0, |w| w.scroll_grain());
                 s.win
                     .runtime
                     .scroll_changes(&paged, grain)
                     .into_iter()
                     .filter_map(|(id, position)| {
-                        find_widget(tree, id).and_then(|w| w.on_scroll(position))
+                        widget_in(tree, Some(&ui), id).and_then(|w| w.on_scroll(position))
                     })
                     .collect()
             };
@@ -16320,7 +16341,7 @@ pub mod testing {
                 .page_changes(&paged)
                 .into_iter()
                 .filter_map(|(id, page)| {
-                    find_widget(tree, id).and_then(|w| w.on_page_changed(page))
+                    widget_in(tree, Some(&ui), id).and_then(|w| w.on_page_changed(page))
                 })
                 .collect();
             s.win.ui = Some(ui);
@@ -23037,7 +23058,7 @@ mod nested_scroll_tests {
 mod cupertino_picker_tests {
     use super::testing::Driver;
     use crate::{Application, Command};
-    use frus_widgets::{Container, CupertinoPicker, Point, Text, Theme, Widget};
+    use frus_widgets::{Container, CupertinoPicker, LayoutBuilder, Point, Text, Theme, Widget};
 
     const W: f32 = 320.0;
     const H: f32 = 400.0;
@@ -23048,6 +23069,8 @@ mod cupertino_picker_tests {
     #[derive(Default)]
     struct Picker {
         chosen: usize,
+        /// Whether the wheel is built by a `LayoutBuilder` from the room it is given.
+        built: bool,
     }
 
     impl Application for Picker {
@@ -23059,18 +23082,27 @@ mod cupertino_picker_tests {
         }
 
         fn view(&self, _theme: &Theme) -> Box<dyn Widget<usize>> {
-            Box::new(
-                Container::new().width(W).height(H).child(
-                    CupertinoPicker::new(FRUITS.len(), 32.0, |i| Text::new(FRUITS[i]))
-                        .selected(self.chosen)
-                        .on_selected(|i: usize| i),
-                ),
-            )
+            let chosen = self.chosen;
+            let wheel = move || {
+                CupertinoPicker::new(FRUITS.len(), 32.0, |i| Text::new(FRUITS[i]))
+                    .selected(chosen)
+                    .on_selected(|i: usize| i)
+            };
+            let root = Container::new().width(W).height(H);
+            if self.built {
+                Box::new(root.child(LayoutBuilder::new(move |_| wheel()).width(W).height(H)))
+            } else {
+                Box::new(root.child(wheel()))
+            }
         }
     }
 
     fn driver(chosen: usize) -> Driver<Picker> {
-        let mut d = Driver::new(Picker { chosen }, W, H);
+        built_driver(chosen, false)
+    }
+
+    fn built_driver(chosen: usize, built: bool) -> Driver<Picker> {
+        let mut d = Driver::new(Picker { chosen, built }, W, H);
         d.run(0.2);
         d
     }
@@ -23147,5 +23179,153 @@ mod cupertino_picker_tests {
         d.release(Point::new(from.x, from.y - 80.0));
         d.run(2.0);
         assert!(d.app().chosen > 2, "turned onwards: {}", d.app().chosen);
+    }
+
+    #[test]
+    fn a_drag_turns_a_wheel_a_layout_builder_built() {
+        let mut d = built_driver(2, true);
+        let from = centre_of(&d, "Banana");
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 10.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 80.0));
+        d.run(2.0);
+        assert!(
+            d.app().chosen > 2,
+            "turned onwards: {}; {:?}",
+            d.app().chosen,
+            d.texts()
+        );
+    }
+}
+
+/// A [`CupertinoDatePicker`](frus_widgets::CupertinoDatePicker) driven through the shell
+/// (milestone 917): a day the month lacks is passed but never rested on, and a month the day
+/// does not fit brings the day within it.
+#[cfg(test)]
+mod cupertino_date_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CalendarDate, Container, CupertinoDatePicker, Point, Theme, Widget};
+
+    const W: f32 = 360.0;
+    const H: f32 = 400.0;
+
+    struct Dates {
+        date: CalendarDate,
+        heard: Vec<CalendarDate>,
+    }
+
+    impl Application for Dates {
+        type Message = CalendarDate;
+
+        fn update(&mut self, date: CalendarDate) -> Command<CalendarDate> {
+            self.date = date;
+            self.heard.push(date);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<CalendarDate>> {
+            Box::new(
+                Container::new()
+                    .width(W)
+                    .height(H)
+                    .child(CupertinoDatePicker::new(self.date).on_changed(|d: CalendarDate| d)),
+            )
+        }
+    }
+
+    fn driver(date: CalendarDate) -> Driver<Dates> {
+        let mut d = Driver::new(
+            Dates {
+                date,
+                heard: Vec::new(),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        d
+    }
+
+    /// A point on the row showing `label` (its text's top-left on the unrolled strip, as the
+    /// driver reports it, moved onto the line).
+    fn on(d: &Driver<Dates>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label:?} is on screen: {:?}", d.texts()));
+        Point::new(rect.x + 6.0, rect.y + 12.0)
+    }
+
+    #[test]
+    fn a_fling_through_the_days_february_lacks_never_sends_them() {
+        // The day wheel loops: a fast fling may run on past the 31st into the next turn,
+        // as the reference's does, but it never stops on (or reports) a missing day.
+        let mut d = driver(CalendarDate::new(2026, 2, 26));
+        let from = on(&d, "26");
+        d.press(from);
+        for k in 1..=6 {
+            d.move_to(Point::new(from.x, from.y - 25.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        d.release(Point::new(from.x, from.y - 150.0));
+        d.run(3.0);
+        assert!(
+            d.app().heard.iter().all(|date| date.day <= 28),
+            "no day February lacks was sent: {:?}",
+            d.app().heard
+        );
+        assert!(d.app().date.day <= 28, "{:?}", d.app().date);
+        assert_ne!(d.app().date.day, 26, "the fling moved the wheel");
+    }
+
+    #[test]
+    fn a_drag_onto_the_30th_of_february_rests_on_the_28th() {
+        let mut d = driver(CalendarDate::new(2026, 2, 26));
+        let from = on(&d, "26");
+        d.press(from);
+        // Four rows up, slowly, then held still: nothing left to coast on.
+        for k in 1..=16 {
+            d.move_to(Point::new(from.x, from.y - 8.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 128.0));
+        d.run(2.0);
+        assert_eq!(
+            d.app().date,
+            CalendarDate::new(2026, 2, 28),
+            "heard {:?}; {:?}",
+            d.app().heard,
+            d.texts()
+        );
+        assert!(
+            d.app().heard.iter().all(|date| date.day <= 28),
+            "no day February lacks was sent: {:?}",
+            d.app().heard
+        );
+        // And it is the 28th the day wheel rests on.
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == "28")
+            .expect("the 28th");
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        assert!((rect.y + 12.0 - middle).abs() < 8.0, "{rect:?}");
+    }
+
+    #[test]
+    fn february_brings_the_31st_back_to_the_28th() {
+        let mut d = driver(CalendarDate::new(2026, 1, 31));
+        let february = on(&d, "February");
+        d.press(february);
+        d.run(0.02);
+        d.release(february);
+        d.run(1.5);
+        assert_eq!(d.app().date, CalendarDate::new(2026, 2, 28));
     }
 }

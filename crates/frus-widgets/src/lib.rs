@@ -64,6 +64,7 @@ mod cupertinobutton;
 mod cupertinocolors;
 mod cupertinocontextmenu;
 mod cupertinocontextmenuaction;
+mod cupertinodatepicker;
 mod cupertinodialog;
 mod cupertinoformsection;
 mod cupertinolistsection;
@@ -437,6 +438,11 @@ pub use cupertinocolors::{
 };
 pub use cupertinocontextmenu::{CupertinoContextMenu, CupertinoContextMenuState};
 pub use cupertinocontextmenuaction::CupertinoContextMenuAction;
+pub use cupertinodatepicker::{
+    CupertinoDatePicker, CupertinoDatePickerMode, CUPERTINO_DATE_PICKER_HEIGHT,
+    CUPERTINO_DATE_PICKER_ITEM_EXTENT, CUPERTINO_DATE_PICKER_MAGNIFICATION,
+    CUPERTINO_DATE_PICKER_SQUEEZE, CUPERTINO_DATE_PICKER_WIDTH,
+};
 pub use cupertinodialog::{
     CupertinoActionSheet, CupertinoActionSheetAction, CupertinoAlertDialog, CupertinoDialogAction,
     CUPERTINO_ALERT_WIDTH, CUPERTINO_MODAL_BARRIER,
@@ -605,7 +611,8 @@ pub use local_task::{
 };
 pub use locale::Locale;
 pub use localizations::{
-    English, French, German, Japanese, Localizations, Spanish, Thai, Vietnamese,
+    DatePickerDateOrder, English, French, German, Japanese, Localizations, Spanish, Thai,
+    Vietnamese,
 };
 #[cfg(feature = "lottie")]
 pub use lottie::Lottie;
@@ -646,7 +653,7 @@ pub use pagetransitions::{
     PagePose, PageTransitionsBuilder, PageTransitionsTheme, TransitionFrame,
     CUPERTINO_BARRIER_OPACITY,
 };
-pub use pageview::{PageSnap, PageView, PagedView};
+pub use pageview::{PageSnap, PageView, PagedView, RestRows};
 pub use pagination::Pagination;
 pub use paintcache::PaintCache;
 pub use physics::{

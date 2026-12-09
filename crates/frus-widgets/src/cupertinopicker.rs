@@ -60,7 +60,7 @@ struct Parts<Msg> {
     item_extent: f32,
     build: Build<Msg>,
     selected: usize,
-    on_selected: Option<Rc<dyn Fn(usize) -> Msg>>,
+    on_selected: Option<Rc<dyn Fn(usize) -> Option<Msg>>>,
     label: Option<Rc<dyn Fn(usize) -> String>>,
     looping: bool,
     background: Option<Color>,
@@ -72,6 +72,9 @@ struct Parts<Msg> {
     width: Option<f32>,
     haptic_ticks: bool,
     centred: bool,
+    off_axis_fraction: f32,
+    magnification: f32,
+    rest: Option<(usize, usize)>,
 }
 
 /// **A wheel of choices**, styled for iOS.
@@ -134,6 +137,9 @@ impl<Msg: Clone + 'static> CupertinoPicker<Msg> {
                     width: None,
                     haptic_ticks: true,
                     centred: true,
+                    off_axis_fraction: 0.0,
+                    magnification: 1.0,
+                    rest: None,
                 },
                 assemble::<Msg>,
             ),
@@ -158,6 +164,16 @@ impl<Msg: Clone + 'static> CupertinoPicker<Msg> {
         message: impl Fn(usize) -> R + 'static,
     ) -> Self {
         let message = crate::callback::handler1(message);
+        self.p().on_selected = Some(Rc::new(move |i| Some(message(i))));
+        self
+    }
+
+    /// What to send as a row reaches the middle or is tapped, if anything (milestone 917).
+    #[must_use]
+    pub(crate) fn on_selected_if(
+        mut self,
+        message: impl Fn(usize) -> Option<Msg> + 'static,
+    ) -> Self {
         self.p().on_selected = Some(Rc::new(message));
         self
     }
@@ -249,6 +265,31 @@ impl<Msg: Clone + 'static> CupertinoPicker<Msg> {
         self
     }
 
+    /// Moves the cylinder's axis across the picker by a fraction of its width, so the rows
+    /// recede towards it (milestone 917): the columns of a date picker lean towards its
+    /// centre. `0.0` by default.
+    #[must_use]
+    pub fn off_axis_fraction(mut self, fraction: f32) -> Self {
+        self.p().off_axis_fraction = fraction;
+        self
+    }
+
+    /// Draws the middle row larger by `magnification`, the band growing with it
+    /// (milestone 917). `1.0`, not magnified, by default; a date picker's is `2.35 / 2.1`.
+    #[must_use]
+    pub fn magnification(mut self, magnification: f32) -> Self {
+        self.p().magnification = magnification.max(0.1);
+        self
+    }
+
+    /// Comes to rest only on the rows `first..=last` (milestone 917): the others can be
+    /// turned past but not stopped on. See [`ListWheel::rest_rows`].
+    #[must_use]
+    pub fn rest_rows(mut self, first: usize, last: usize) -> Self {
+        self.p().rest = Some((first, last));
+        self
+    }
+
     /// Whether each row is centred in its slot. On by default; off, a row is given the
     /// whole slot and places itself.
     #[must_use]
@@ -273,10 +314,12 @@ fn assemble<Msg: Clone + 'static>(p: Parts<Msg>) -> Box<dyn Widget<Msg>> {
             } else {
                 rows(i)
             };
-            match &tap {
+            match tap.as_ref().and_then(|f| f(i)) {
                 // A tapped row is chosen, as the platform's is; the application selecting
                 // it is what brings it to the middle.
-                Some(f) => Box::new(GestureDetector::new(row).on_tap(f(i))) as Box<dyn Widget<Msg>>,
+                Some(message) => {
+                    Box::new(GestureDetector::new(row).on_tap(message)) as Box<dyn Widget<Msg>>
+                }
                 None => row,
             }
         })
@@ -286,9 +329,14 @@ fn assemble<Msg: Clone + 'static>(p: Parts<Msg>) -> Box<dyn Widget<Msg>> {
         .diameter_ratio(p.diameter_ratio)
         .squeeze(p.squeeze)
         .off_centre_opacity(p.off_centre_opacity)
+        .off_axis_fraction(p.off_axis_fraction)
+        .magnification(p.magnification)
         .haptic_ticks(p.haptic_ticks);
+        if let Some((first, last)) = p.rest {
+            wheel = wheel.rest_rows(first, last);
+        }
         if let Some(f) = p.on_selected.clone() {
-            wheel = wheel.on_selected(move |i| f(i));
+            wheel = wheel.on_selected_if(move |i| f(i));
         }
         if let Some(label) = p.label.clone() {
             wheel = wheel.label(move |i| label(i));
@@ -312,12 +360,14 @@ fn assemble<Msg: Clone + 'static>(p: Parts<Msg>) -> Box<dyn Widget<Msg>> {
             Overlay::Own(own) => own.borrow_mut().take(),
         };
         if let Some(overlay) = overlay {
+            // As tall as the magnified row it marks.
+            let tall = extent * p.magnification;
             stack = stack.layer(
                 Positioned::new(crate::IgnorePointer::new(overlay))
                     .left(0.0)
                     .right(0.0)
-                    .top((height - extent) / 2.0)
-                    .height(extent),
+                    .top((height - tall) / 2.0)
+                    .height(tall),
             );
         }
         let picker: Box<dyn Widget<Msg>> = Box::new(stack);
