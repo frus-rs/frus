@@ -21143,3 +21143,65 @@ mod cupertino_list_section_tests {
         assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
     }
 }
+
+/// The Apple-style form through the shell (milestone 922): a row's control sits at the end
+/// of the line, inside the section's card, and answers a tap there.
+#[cfg(test)]
+mod cupertino_form_section_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CupertinoButton, CupertinoFormRow, CupertinoFormSection, Point, Text, Theme, Widget,
+    };
+
+    const W: f32 = 320.0;
+
+    struct Account {
+        edits: usize,
+    }
+
+    impl Application for Account {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            self.edits += 1;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                CupertinoFormSection::inset_grouped()
+                    .header(Text::new("Account"))
+                    .child(
+                        CupertinoFormRow::new(CupertinoButton::new("Edit").on_press(()))
+                            .prefix(Text::new("Name"))
+                            .helper(Text::new("Shown to your contacts")),
+                    ),
+            )
+        }
+    }
+
+    #[test]
+    fn the_control_sits_at_the_end_and_answers_a_tap() {
+        let mut d = Driver::new(Account { edits: 0 }, W, 400.0);
+        d.run(0.2);
+        let find = |d: &Driver<Account>, text: &str| {
+            d.texts()
+                .into_iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text} is shown"))
+                .1
+        };
+        let name = find(&d, "Name");
+        let edit = find(&d, "Edit");
+        assert!(edit.x > W * 0.6, "the control is at the end: {edit:?}");
+        assert!(edit.x + edit.width <= W - 20.0, "inside the card: {edit:?}");
+        assert!(name.x < W * 0.3, "the label is in front: {name:?}");
+        let at = Point::new(edit.x + 4.0, edit.y + 6.0);
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+        assert_eq!(d.app().edits, 1);
+    }
+}

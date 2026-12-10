@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **`CupertinoFormSection` and `CupertinoFormRow`** (J922). The iOS form. A form section is a
+  `CupertinoListSection` for fields: edge to edge with no room under its rows, or
+  `inset_grouped` on a card 20 points in, its hairlines starting at the text and its header
+  and footer in 13-point grey. A form row puts a `prefix` label in front, its control at the
+  end of the line, and a `helper` line and a red `error` line under them; it has 20 points of
+  room before its content and 6 elsewhere, and turns round right to left. A section's card now
+  always spans the width its margin leaves, whatever its rows are.
 - **`CupertinoListSection` and `CupertinoListTile`** (J921). The iOS grouped list. A section is
   edge to edge as in the Settings app (22 points of room above, a 13-point grey header,
   hairlines across the width above and below the rows) or `inset_grouped` as in Notes and

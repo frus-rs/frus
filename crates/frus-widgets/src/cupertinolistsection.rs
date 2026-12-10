@@ -271,7 +271,7 @@ crate::composite::composite_widget!(CupertinoListSection);
 
 /// Wraps `child` so every text in it takes `style` where it has not answered for itself,
 /// on one line cut short with an ellipsis when `one_line`.
-fn styled<Msg: Clone + 'static>(
+pub(crate) fn styled<Msg: Clone + 'static>(
     child: Box<dyn Widget<Msg>>,
     one_line: bool,
     style: impl Fn(&Theme) -> TextStyle + 'static,
@@ -290,7 +290,7 @@ fn styled<Msg: Clone + 'static>(
 }
 
 /// The body text of the Apple-style widgets under `theme`.
-fn body(theme: &Theme) -> TextStyle {
+pub(crate) fn body(theme: &Theme) -> TextStyle {
     CupertinoTheme::of(theme).text_theme.text_style
 }
 
@@ -372,7 +372,7 @@ fn build_section<Msg: Clone + 'static>(p: SectionParts<Msg>) -> Box<dyn Widget<M
             fill: Fill::RowsColor(p.rows_color),
             radius,
             padding: Insets::ZERO,
-            fill_width: false,
+            fill_width: true,
             children: column,
         });
         let card = if p.clip.unwrap_or(inset) {
@@ -431,8 +431,9 @@ struct Surface<Msg> {
     fill: Fill,
     radius: f32,
     padding: Insets,
-    /// Whether it takes the width it is offered: the whole section does, so a page of them
-    /// lines up edge to edge whatever their rows hold.
+    /// Whether it takes the width it is offered. The section and its card both do, so a page
+    /// of sections lines up edge to edge, and a card is as wide as its margin allows,
+    /// whatever its rows hold.
     fill_width: bool,
     children: Vec<Box<dyn Widget<Msg>>>,
 }
