@@ -13,6 +13,18 @@ any release may break.
 
 ## [Unreleased]
 
+- **`CupertinoListSection` and `CupertinoListTile`** (J921). The iOS grouped list. A section is
+  edge to edge as in the Settings app (22 points of room above, a 13-point grey header,
+  hairlines across the width above and below the rows) or `inset_grouped` as in Notes and
+  Reminders (the rows on a card with 10-point corners, 20 points in from either side, under a
+  20-point bold header). Between rows a one-device-pixel hairline starts where a tile's text
+  does, past its leading icon unless `has_leading(false)`. A tile carries a leading widget in a
+  28-point box (30 `notched`), a title, a grey subtitle, grey additional information and a
+  trailing widget, each on one line, at least 44 points tall; one that can be tapped turns a
+  light grey while held, takes the focus and is announced as a button.
+  `CupertinoListTileChevron` is the grey chevron that ends a row which opens a page. Margins,
+  colours, corners, clipping and the hairlines' start are all overridable, and both follow the
+  dark theme and a right-to-left reading direction.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

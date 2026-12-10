@@ -61,6 +61,7 @@ mod cupertinoactivity;
 mod cupertinobutton;
 mod cupertinocolors;
 mod cupertinodialog;
+mod cupertinolistsection;
 mod cupertinonavbar;
 mod cupertinoswitch;
 mod cupertinotabbar;
@@ -421,6 +422,7 @@ pub use cupertinodialog::{
     CupertinoActionSheet, CupertinoActionSheetAction, CupertinoAlertDialog, CupertinoDialogAction,
     CUPERTINO_ALERT_WIDTH, CUPERTINO_MODAL_BARRIER,
 };
+pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, CupertinoListTileChevron};
 pub use cupertinonavbar::{
     CupertinoNavigationBar, CUPERTINO_NAV_BAR_BORDER, CUPERTINO_NAV_BAR_HEIGHT,
     CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,

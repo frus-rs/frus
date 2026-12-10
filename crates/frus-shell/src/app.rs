@@ -21050,3 +21050,96 @@ mod spell_check_tests {
         frus_widgets::set_spell_check_results(None);
     }
 }
+
+/// The Apple-style list section through the shell (milestone 921): a tap anywhere along a
+/// row that can be tapped sends its message once, and a row that cannot says nothing.
+#[cfg(test)]
+mod cupertino_list_section_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CupertinoListSection, CupertinoListTile, CupertinoListTileChevron, Point, Text, Theme,
+        Widget,
+    };
+
+    const W: f32 = 320.0;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Row {
+        Wifi,
+        Bluetooth,
+    }
+
+    struct Settings {
+        sent: Vec<Row>,
+    }
+
+    impl Application for Settings {
+        type Message = Row;
+
+        fn update(&mut self, row: Row) -> Command<Row> {
+            self.sent.push(row);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Row>> {
+            Box::new(
+                CupertinoListSection::inset_grouped()
+                    .header(Text::new("Connections"))
+                    .child(
+                        CupertinoListTile::new(Text::new("Wi-Fi"))
+                            .additional_info(Text::new("Home"))
+                            .trailing(CupertinoListTileChevron::new())
+                            .on_tap(Row::Wifi),
+                    )
+                    .child(CupertinoListTile::new(Text::new("Bluetooth")).on_tap(Row::Bluetooth))
+                    .child(CupertinoListTile::new(Text::new("Version"))),
+            )
+        }
+    }
+
+    fn settings() -> Driver<Settings> {
+        let mut d = Driver::new(Settings { sent: Vec::new() }, W, 400.0);
+        d.run(0.2);
+        d
+    }
+
+    fn label(d: &Driver<Settings>, text: &str) -> frus_widgets::Rect {
+        d.texts()
+            .into_iter()
+            .find(|(t, _)| t == text)
+            .unwrap_or_else(|| panic!("{text} is shown"))
+            .1
+    }
+
+    fn tap(d: &mut Driver<Settings>, at: Point) {
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+    }
+
+    #[test]
+    fn a_tap_along_a_row_sends_its_message_once() {
+        let mut d = settings();
+        let wifi = label(&d, "Wi-Fi");
+        tap(&mut d, Point::new(wifi.x + 4.0, wifi.y + 6.0));
+        assert_eq!(d.app().sent, vec![Row::Wifi]);
+        // Far from its title, past the middle of the row, the row still answers.
+        let bluetooth = label(&d, "Bluetooth");
+        tap(&mut d, Point::new(W * 0.7, bluetooth.y + 6.0));
+        assert_eq!(d.app().sent, vec![Row::Wifi, Row::Bluetooth]);
+    }
+
+    #[test]
+    fn a_row_without_a_tap_says_nothing() {
+        let mut d = settings();
+        let version = label(&d, "Version");
+        tap(&mut d, Point::new(version.x + 4.0, version.y + 6.0));
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+        // The header is not a row either.
+        let header = label(&d, "Connections");
+        tap(&mut d, Point::new(header.x + 4.0, header.y + 6.0));
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+    }
+}
