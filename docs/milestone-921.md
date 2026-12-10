@@ -73,7 +73,8 @@ layout like any row.
 - Unit (`cupertinolistsection.rs`): the inset card's place, colour and corners and its single
   hairline; the edge-to-edge hairlines, right to left, without leading icons and with a custom
   start and colour; the header and footer styles of both kinds; the four tile heights; the
-  tile's slots, colours and sizes, notched and right to left; a tile with a tap answering,
+  tile's slots, colours and sizes, notched and right to left; a given padding keeping its
+  sides right to left, directional or physical; a tile with a tap answering,
   greying while held and taking a custom pressed colour, and one without staying inert; the
   chevron's grey in both brightnesses; the dark section.
 - Shell (`cupertino_list_section_tests`): a tap along a row, even far from its title, sends its

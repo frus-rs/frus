@@ -7,8 +7,8 @@
 //! rounded corners as in Notes and Reminders.
 
 use frus_core::{
-    Color, FontWeight, Insets, InsetsDirectional, Rect, Scene, TextDirection, TextOverflow,
-    TextStyle,
+    Color, FontWeight, Insets, InsetsDirectional, InsetsGeometry, Rect, Scene, TextDirection,
+    TextOverflow, TextStyle,
 };
 use frus_layout::{Align, Dimension, FlexDirection, Justify, Style};
 
@@ -85,7 +85,7 @@ struct SectionParts<Msg> {
     header: Option<Box<dyn Widget<Msg>>>,
     footer: Option<Box<dyn Widget<Msg>>>,
     rows: Vec<Box<dyn Widget<Msg>>>,
-    margin: Option<Insets>,
+    margin: Option<InsetsGeometry>,
     background_color: Option<Color>,
     rows_color: Option<Color>,
     radius: Option<f32>,
@@ -196,8 +196,8 @@ impl<Msg: Clone + 'static> CupertinoListSection<Msg> {
 
     /// The room round the rows. 8 points below them edge to edge; 20 either side and 10
     /// below inset, with 20 above unless there is a header.
-    pub fn margin(mut self, margin: Insets) -> Self {
-        self.inner.parts_mut().margin = Some(margin);
+    pub fn margin(mut self, margin: impl Into<InsetsGeometry>) -> Self {
+        self.inner.parts_mut().margin = Some(margin.into());
         self
     }
 
@@ -380,11 +380,13 @@ fn build_section<Msg: Clone + 'static>(p: SectionParts<Msg>) -> Box<dyn Widget<M
         } else {
             card
         };
-        let margin = p.margin.unwrap_or(match (inset, has_header) {
-            (false, _) => ROWS_MARGIN,
-            (true, false) => INSET_ROWS_MARGIN,
-            (true, true) => INSET_ROWS_MARGIN_WITH_HEADER,
-        });
+        let margin = p
+            .margin
+            .unwrap_or(InsetsGeometry::Physical(match (inset, has_header) {
+                (false, _) => ROWS_MARGIN,
+                (true, false) => INSET_ROWS_MARGIN,
+                (true, true) => INSET_ROWS_MARGIN_WITH_HEADER,
+            }));
         parts.push(Box::new(crate::Padding::new(margin, card)));
     }
 
@@ -555,7 +557,7 @@ struct TileParts<Msg> {
     on_tap: Option<Msg>,
     background_color: Option<Color>,
     background_color_activated: Option<Color>,
-    padding: Option<Insets>,
+    padding: Option<InsetsGeometry>,
     leading_size: Option<f32>,
     leading_to_title: Option<f32>,
 }
@@ -662,9 +664,10 @@ impl<Msg: Clone + 'static> CupertinoListTile<Msg> {
     }
 
     /// The room round the content, replacing the defaults (20 before and 14 after; 14 either
-    /// side notched, 28 before without a leading widget).
-    pub fn padding(mut self, padding: Insets) -> Self {
-        self.inner.parts_mut().padding = Some(padding);
+    /// side notched, 28 before without a leading widget). Directional insets turn round in a
+    /// right-to-left reading direction; physical ones keep their sides.
+    pub fn padding(mut self, padding: impl Into<InsetsGeometry>) -> Self {
+        self.inner.parts_mut().padding = Some(padding.into());
         self
     }
 
@@ -764,10 +767,10 @@ fn build_tile<Msg: Clone + 'static>(p: TileParts<Msg>) -> Box<dyn Widget<Msg>> {
         (true, false, _) => NOTCHED_MIN_HEIGHT_WITHOUT_LEADING,
     };
     let padding = match p.padding {
-        Some(padding) => TilePadding::Given(padding),
-        None if !notched => TilePadding::Default(PADDING),
-        None if has_leading => TilePadding::Default(NOTCHED_PADDING),
-        None => TilePadding::Default(NOTCHED_PADDING_WITHOUT_LEADING),
+        Some(padding) => padding,
+        None if !notched => InsetsGeometry::Directional(PADDING),
+        None if has_leading => InsetsGeometry::Directional(NOTCHED_PADDING),
+        None => InsetsGeometry::Directional(NOTCHED_PADDING_WITHOUT_LEADING),
     };
     Box::new(Tile {
         on_tap: p.on_tap,
@@ -779,30 +782,32 @@ fn build_tile<Msg: Clone + 'static>(p: TileParts<Msg>) -> Box<dyn Widget<Msg>> {
     })
 }
 
-/// A tile's padding: the caller's as given, or the default, which runs from the leading
-/// edge. Laid out as if left to right: a right-to-left frame is mirrored as a whole, so the
-/// leading edge's room ends up on the right with everything else.
-#[derive(Clone, Copy)]
-enum TilePadding {
-    Given(Insets),
-    Default(InsetsDirectional),
-}
-
 /// The row itself: its content in a line, at least `min_height` tall, across the width.
 struct Tile<Msg> {
     on_tap: Option<Msg>,
     background_color: Option<Color>,
     background_color_activated: Option<Color>,
-    padding: TilePadding,
+    padding: InsetsGeometry,
     min_height: f32,
     children: Vec<Box<dyn Widget<Msg>>>,
 }
 
 impl<Msg: Clone> Widget<Msg> for Tile<Msg> {
     fn style(&self) -> Style {
+        Widget::<Msg>::style_themed(self, &Theme::default())
+    }
+
+    /// The padding **in layout space**, as [`Padding`](crate::Padding) has it: a right-to-left
+    /// frame is laid out left to right and mirrored as a whole, so a directional inset is
+    /// resolved as if left to right, and a physical one is swapped first so that the mirror
+    /// puts it back on the side it names.
+    fn style_themed(&self, theme: &Theme) -> Style {
         let padding = match self.padding {
-            TilePadding::Given(padding) => padding,
-            TilePadding::Default(padding) => padding.resolve(TextDirection::Ltr),
+            InsetsGeometry::Directional(padding) => padding.resolve(TextDirection::Ltr),
+            InsetsGeometry::Physical(padding) if theme.direction == TextDirection::Rtl => {
+                Insets::new(padding.top, padding.left, padding.bottom, padding.right)
+            }
+            InsetsGeometry::Physical(padding) => padding,
         };
         Style {
             flex_direction: FlexDirection::Row,
@@ -1176,6 +1181,26 @@ mod tests {
         let (_, at, size, _, _) = texts(&ui).into_iter().next().expect("title");
         let width = frus_text::measure_style("Title", body(&rtl).size(size)).width;
         assert!(close(at.x + width, W - 20.0), "{at:?} + {width}");
+    }
+
+    /// **A tile's own padding keeps its meaning right to left**: a directional start is on
+    /// the right, a physical left stays on the left.
+    #[test]
+    fn a_given_padding_keeps_its_sides_right_to_left() {
+        let rtl = Theme::light().rtl();
+        let end_of_title = |tile: CupertinoListTile<Msg>| {
+            let ui = lay(tile, &rtl);
+            let (_, at, size, _, _) = texts(&ui).into_iter().next().expect("title");
+            at.x + frus_text::measure_style("Title", body(&rtl).size(size)).width
+        };
+        let directional = end_of_title(
+            CupertinoListTile::new(Text::new("Title")).padding(InsetsDirectional::only_start(40.0)),
+        );
+        assert!(close(directional, W - 40.0), "{directional}");
+        let physical = end_of_title(
+            CupertinoListTile::new(Text::new("Title")).padding(Insets::new(0.0, 10.0, 0.0, 40.0)),
+        );
+        assert!(close(physical, W - 10.0), "{physical}");
     }
 
     /// **A tile that can be tapped sends its message, takes the focus, is a button and
