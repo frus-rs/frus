@@ -14,8 +14,9 @@
 //! spread method and their own transform; **patterns**, their tile drawn again as vectors
 //! wherever it repeats over the shape, in any units, `viewBox` and `patternTransform`, for
 //! fills and strokes alike; group opacity; clip paths; masks, by luminance
-//! or by alpha; filters built from Gaussian blurs, drop shadows, offsets, floods, merges,
-//! `over`, `in` and `out` composites, normal blends and colour matrices (see below);
+//! or by alpha; groups blending with what is under them (`mix-blend-mode`); filters built from
+//! Gaussian blurs, drop shadows, offsets, floods, merges, `over`, `in` and `out` composites,
+//! blends, colour matrices and component transfers that are straight lines (see below);
 //! embedded PNG and JPEG bitmaps, decoded once, when the picture is parsed, and embedded
 //! SVG pictures, drawn as vectors like the rest; and **text** — `<text>`, `<tspan>` and their
 //! positions, anchors and fonts — shaped by frus's own text stack, with the fonts the
@@ -30,8 +31,10 @@
 //! with `DstIn`, a blur a blurred layer, and so on. Filters mix colours in linear light by
 //! default and frus's colour matrix works on sRGB values, so a colour matrix is drawn when
 //! the picture asks for sRGB, or when it only keeps channels, sets them to constants and
-//! scales alpha — what design tools export for shadows; `atop`, `xor` and `lighter`
-//! composites likewise in sRGB only. A filter with a primitive that is not drawn is left
+//! scales alpha — what design tools export for shadows; a component transfer likewise;
+//! `atop`, `xor` and `lighter` composites and blends other than `normal` in sRGB only. A
+//! group's `mix-blend-mode` is CSS's, always in sRGB, and drawn as such; a picture with one is
+//! painted in a layer of its own, blending with nothing outside it. A filter with a primitive that is not drawn is left
 //! off entirely — the group is drawn unfiltered — and named `"filter"`.
 //!
 //! A bitmap is read only from the picture itself, as a `data:` address: a picture never
@@ -253,6 +256,9 @@ pub struct Svg {
     size: Size,
     items: Vec<Item>,
     unsupported: Vec<&'static str>,
+    /// Whether a group meets what is under it by a blend mode: the picture is then painted
+    /// in a layer of its own, so that it blends with nothing outside it.
+    isolated: bool,
 }
 
 /// A parsed picture behind a shared handle, as the widget layer caches it.
@@ -291,6 +297,7 @@ impl Svg {
         unsupported.dedup();
         Ok(Svg {
             size: Size::new(tree.size().width(), tree.size().height()),
+            isolated: blends(&items),
             items,
             unsupported,
         })
@@ -305,7 +312,7 @@ impl Svg {
     /// The SVG features this picture uses that are not drawn yet, by name (`"filter"` — a
     /// filter with a primitive not drawn, its group then drawn unfiltered —, `"pattern"` — a
     /// pattern whose tiles over one shape are too many to draw, the shape then left out —,
-    /// `"image"` — a GIF, a WebP or a broken bitmap —, `"blend mode"`, and for text
+    /// `"image"` — a GIF, a WebP or a broken bitmap —, and for text
     /// `"text on a path"`, `"rotated glyphs"`, `"text length"`, `"text decoration"`,
     /// `"vertical text"`, each drawn as plain text along its line): empty when the whole
     /// picture is drawn.
@@ -361,7 +368,7 @@ impl Svg {
         scene.set_clip(intersect(outer, dst));
         let start = scene.primitives().len();
         paint_items(scene, &self.items, place, tint);
-        if opacity < 1.0 {
+        if opacity < 1.0 || self.isolated {
             wrap(scene, start, opacity, ClipShape::Rect, LayerFilter::NONE);
         }
         scene.set_clip(outer);
@@ -586,9 +593,8 @@ fn group_items(group: &usvg::Group, cx: &mut Cx) -> Vec<Item> {
     for node in group.children() {
         match node {
             usvg::Node::Group(child) => {
-                if child.blend_mode() != usvg::BlendMode::Normal {
-                    cx.push("blend mode");
-                }
+                // `mix-blend-mode`: the group's layer meets what is under it by that mode.
+                let blend = effect::blend_mode(child.blend_mode());
                 let to_root = affine(child.abs_transform());
                 let mut inner = group_items(child, cx);
                 // In the reference renderer's order: the filters, then the clip and the
@@ -612,13 +618,16 @@ fn group_items(group: &usvg::Group, cx: &mut Cx) -> Vec<Item> {
                     }
                     masked = true;
                 }
-                if opacity >= 1.0 && clip.is_none() && !masked {
+                if opacity >= 1.0 && clip.is_none() && !masked && blend.is_none() {
                     items.extend(inner);
                 } else {
                     items.push(Item::Group {
                         opacity,
                         clip,
-                        effect: Effect::default(),
+                        effect: Effect {
+                            blend,
+                            ..Effect::default()
+                        },
                         items: inner,
                     });
                 }
@@ -641,8 +650,16 @@ fn image_items(image: &usvg::Image, items: &mut Vec<Item>, cx: &mut Cx) {
     let bytes = match image.kind() {
         usvg::ImageKind::PNG(bytes) | usvg::ImageKind::JPEG(bytes) => bytes,
         usvg::ImageKind::SVG(tree) => {
-            let inner = group_items(tree.root(), cx);
-            items.extend(inner.into_iter().map(|item| item.mapped(to_root)));
+            let inner: Vec<Item> = group_items(tree.root(), cx)
+                .into_iter()
+                .map(|item| item.mapped(to_root))
+                .collect();
+            // A picture blends with nothing outside it.
+            if blends(&inner) {
+                items.push(Item::layer(Effect::default(), None, inner));
+            } else {
+                items.extend(inner);
+            }
             return;
         }
         usvg::ImageKind::GIF(_) | usvg::ImageKind::WEBP(_) => {
@@ -872,6 +889,27 @@ fn lacks_parent_transform(group: &usvg::Group) -> bool {
         .iter()
         .zip(actual.m.iter())
         .any(|(a, b)| (a - b).abs() > 1e-4)
+}
+
+/// Whether a group in `items` meets what is under it by a blend mode, beyond the
+/// Porter-Duff ones masks and composites use inside layers of their own.
+fn blends(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Group { effect, items, .. } => {
+            matches!(
+                effect.blend,
+                Some(mode) if !matches!(
+                    mode,
+                    BlendMode::SrcOver
+                        | BlendMode::SrcIn
+                        | BlendMode::SrcOut
+                        | BlendMode::DstIn
+                        | BlendMode::DstOut
+                )
+            ) || blends(items)
+        }
+        _ => false,
+    })
 }
 
 fn count_shapes(items: &[Item]) -> usize {
@@ -1290,6 +1328,60 @@ mod tests {
             (y0 - 2.0).abs() < 1e-3 && (y1 - 4.0).abs() < 1e-3,
             "half its height: {y0}..{y1}"
         );
+    }
+
+    /// **A group's blend mode** (milestone 932) is its layer's, and a picture with one is
+    /// painted in a layer of its own, so it blends with nothing outside it.
+    #[test]
+    fn a_blended_group_is_a_layer_in_an_isolated_picture() {
+        let svg = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+            <rect width="10" height="10" fill="#1e88e5"/>
+            <g style="mix-blend-mode:multiply"><rect width="5" height="5" fill="#e53935"/></g>
+            </svg>"##,
+        );
+        assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+        let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        assert_eq!(drawn.len(), 1, "one layer around the picture: {drawn:?}");
+        let (outer, _, inside) = layer(&drawn[0]);
+        assert_eq!(outer.blend, None);
+        assert_eq!(inside.len(), 2);
+        let (group, _, _) = layer(&inside[1]);
+        assert_eq!(group.blend, Some(BlendMode::Multiply));
+        // Without one, nothing is added around the picture.
+        let plain = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+            <rect width="10" height="10" fill="#1e88e5"/></svg>"##,
+        );
+        let drawn = painted(&plain, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        assert!(matches!(drawn[0], Primitive::Path { .. }), "{drawn:?}");
+    }
+
+    /// **A blend or a transfer that would be drawn in the wrong space, or that is no straight
+    /// line, is not drawn**: frus's layers meet in sRGB, so a multiply asked of linear light,
+    /// and a transfer by a power, leave their filters out.
+    #[test]
+    fn blends_in_linear_light_and_curved_transfers_are_named() {
+        let filter = |inner: &str| {
+            parse(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+                <defs><filter id="f">{inner}</filter></defs>
+                <rect width="5" height="5" fill="#1e88e5" filter="url(#f)"/></svg>"##
+            ))
+        };
+        let linear_multiply = filter(
+            r#"<feFlood flood-color="red" result="r"/><feBlend in="SourceGraphic" in2="r" mode="multiply"/>"#,
+        );
+        assert_eq!(linear_multiply.unsupported(), &["filter"]);
+        let gamma = filter(
+            r#"<feComponentTransfer><feFuncR type="gamma" exponent="2"/></feComponentTransfer>"#,
+        );
+        assert_eq!(gamma.unsupported(), &["filter"]);
+        // An alpha scaled in linear light is the same in sRGB: drawn.
+        let fade = filter(
+            r#"<feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer>"#,
+        );
+        assert!(fade.unsupported().is_empty(), "{:?}", fade.unsupported());
     }
 
     /// The layer's filter, or a panic naming what was found.

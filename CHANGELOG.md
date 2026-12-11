@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **SVG blend modes and component transfers** (J932). A group's `mix-blend-mode` is drawn, the
+  picture then painted in a layer of its own so it blends with nothing outside it; `feBlend` in
+  every mode when the filter works in sRGB; `feComponentTransfer` when its functions are
+  straight lines (identity, linear, a two-value table), which covers the usual alpha fade in
+  any colour space.
+
 - **Lottie text animators** (J931). A text layer's animators are drawn: each character takes
   the share a range selector gives it (start, end and offset, in percent or by index, over
   characters, words or lines, square or ramped, eased) of a position, an anchor, a scale, a

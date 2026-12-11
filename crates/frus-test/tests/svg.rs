@@ -597,3 +597,45 @@ fn a_pattern_cuts_its_tile_and_paints_a_stroke() {
         </svg>"##,
     );
 }
+
+/// **Groups blending with what is under them** (milestone 932): `mix-blend-mode` on four
+/// groups over a gradient, each blending only with the picture.
+#[test]
+fn groups_blend_with_what_is_under_them() {
+    matches_the_reference(
+        "group_blend_modes",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs><linearGradient id="g"><stop offset="0" stop-color="#1e88e5"/>
+            <stop offset="1" stop-color="#fdd835"/></linearGradient></defs>
+          <rect width="100" height="100" fill="url(#g)"/>
+          <g style="mix-blend-mode:multiply"><circle cx="28" cy="28" r="20" fill="#e53935"/></g>
+          <g style="mix-blend-mode:screen"><circle cx="72" cy="28" r="20" fill="#43a047"/></g>
+          <g style="mix-blend-mode:difference"><circle cx="28" cy="72" r="20" fill="#ffffff"/></g>
+          <g style="mix-blend-mode:darken"><circle cx="72" cy="72" r="20" fill="#8e24aa"/></g>
+        </svg>"##,
+    );
+}
+
+/// **`feBlend` and `feComponentTransfer` in sRGB**: a square multiplied with a flood, and one
+/// whose channels are scaled and shifted, and faded by its alpha function.
+#[test]
+fn blend_and_component_transfer_filters() {
+    matches_the_reference(
+        "blend_transfer",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="mul" color-interpolation-filters="sRGB">
+              <feFlood flood-color="#fdd835" result="f"/>
+              <feBlend in="SourceGraphic" in2="f" mode="multiply"/></filter>
+            <filter id="ct" color-interpolation-filters="sRGB">
+              <feComponentTransfer>
+                <feFuncR type="linear" slope="0.5" intercept="0.25"/>
+                <feFuncG type="table" tableValues="1 0"/>
+                <feFuncB type="identity"/>
+                <feFuncA type="linear" slope="0.6"/></feComponentTransfer></filter>
+          </defs>
+          <rect x="10" y="10" width="35" height="80" fill="#1e88e5" filter="url(#mul)"/>
+          <rect x="55" y="10" width="35" height="80" fill="#e53935" filter="url(#ct)"/>
+        </svg>"##,
+    );
+}

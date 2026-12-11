@@ -12,17 +12,21 @@
 //!   a colour matrix and met with `DstIn` too, so the coverage is luminance times alpha;
 //! - a **filter** is evaluated as a graph of item lists, one per named result: a blur is a
 //!   blurred layer, an offset moves the items, a flood is a rectangle, a merge lists its
-//!   inputs one over the other, `in` and `out` are layers blending by `SrcIn` and `SrcOut`,
-//!   a colour matrix a colour-filtered layer.
+//!   inputs one over the other, `in` and `out` are layers blending by `SrcIn` and `SrcOut`, a
+//!   blend a layer meeting the other input by its blend mode, a colour matrix or a component
+//!   transfer that is a straight line a colour-filtered layer.
 //!
 //! A filter using a primitive with no such layer — lighting, turbulence, a convolution, a
-//! displacement, arithmetic compositing, a colour matrix that mixes channels in linear light
-//! — is not drawn at all, and the picture names `"filter"` among what it does not draw.
+//! displacement, morphology, arithmetic compositing, a transfer by table or by a power, a
+//! colour matrix or a blend that mixes channels in linear light — is not drawn at all, and the
+//! picture names `"filter"` among what it does not draw.
 
 use std::sync::Arc;
 
 use frus_core::{Affine, BlendMode, ColorFilter, FillRule, Path, Rect};
-use usvg::filter::{ColorInterpolation, ColorMatrixKind, CompositeOperator, Input, Kind};
+use usvg::filter::{
+    ColorInterpolation, ColorMatrixKind, CompositeOperator, Input, Kind, TransferFunction,
+};
 
 use crate::{axis_scales, color, group_items, mapped, Effect, Item, Paint};
 
@@ -194,9 +198,23 @@ fn apply(filter: &usvg::filter::Filter, source: Vec<Item>, to_root: Affine) -> O
                 };
                 over(input(fe.input2()), input(fe.input1()), mode)
             }
-            Kind::Blend(fe) if fe.mode() == usvg::BlendMode::Normal => {
-                over(input(fe.input2()), input(fe.input1()), None)
-            }
+            Kind::Blend(fe) => match blend_mode(fe.mode()) {
+                None => over(input(fe.input2()), input(fe.input1()), None),
+                // frus's layers meet in sRGB: a blend asked of linear light is not drawn.
+                Some(mode) if srgb => over(input(fe.input2()), input(fe.input1()), Some(mode)),
+                Some(_) => return None,
+            },
+            Kind::ComponentTransfer(fe) => vec![Item::layer(
+                Effect {
+                    color: Some(ColorFilter::Matrix(transfer_matrix(
+                        [fe.func_r(), fe.func_g(), fe.func_b(), fe.func_a()],
+                        srgb,
+                    )?)),
+                    ..Effect::default()
+                },
+                None,
+                input(fe.input()),
+            )],
             Kind::ColorMatrix(fe) => vec![Item::layer(
                 Effect {
                     color: Some(ColorFilter::Matrix(color_matrix(fe.kind(), srgb)?)),
@@ -301,7 +319,7 @@ fn blur(x: f32, y: f32, to_root: Affine) -> Option<Option<(f32, f32)>> {
 /// depend on the colour: the shadow-tinting matrices design tools export. A matrix mixing
 /// colours in linear light is not drawn.
 fn color_matrix(kind: &ColorMatrixKind, srgb: bool) -> Option<[f32; 20]> {
-    let mut m: [f32; 20] = match kind {
+    let m: [f32; 20] = match kind {
         ColorMatrixKind::Matrix(values) => values.as_slice().try_into().ok()?,
         ColorMatrixKind::Saturate(s) => {
             let s = s.get().max(0.0);
@@ -360,6 +378,50 @@ fn color_matrix(kind: &ColorMatrixKind, srgb: bool) -> Option<[f32; 20]> {
             0.2125, 0.7154, 0.0721, 0.0, 0.0,
         ],
     };
+    in_space(m, srgb)
+}
+
+/// An `feComponentTransfer` as a colour matrix, when each of its functions is a straight
+/// line: `identity`, `linear`, `gamma` with an exponent of 1, a `table` of one or two values
+/// (constant, or from the first to the second), a `discrete` of one. Each channel is scaled
+/// and shifted on its own, so the matrix is diagonal. Drawn under the same rule as a colour
+/// matrix in linear light.
+fn transfer_matrix(funcs: [&TransferFunction; 4], srgb: bool) -> Option<[f32; 20]> {
+    let mut m = [0.0; 20];
+    for (channel, func) in funcs.into_iter().enumerate() {
+        let (slope, intercept) = match func {
+            TransferFunction::Identity => (1.0, 0.0),
+            TransferFunction::Linear { slope, intercept } => (*slope, *intercept),
+            TransferFunction::Gamma {
+                amplitude,
+                exponent,
+                offset,
+            } if *exponent == 1.0 => (*amplitude, *offset),
+            TransferFunction::Table(values) | TransferFunction::Discrete(values)
+                if values.is_empty() =>
+            {
+                (1.0, 0.0)
+            }
+            TransferFunction::Table(values) | TransferFunction::Discrete(values)
+                if values.len() == 1 =>
+            {
+                (0.0, values[0])
+            }
+            TransferFunction::Table(values) if values.len() == 2 => {
+                (values[1] - values[0], values[0])
+            }
+            _ => return None,
+        };
+        m[channel * 5 + channel] = slope;
+        m[channel * 5 + 4] = intercept;
+    }
+    in_space(m, srgb)
+}
+
+/// A colour matrix meant for `srgb` values or for linear light, as frus's, which works on
+/// sRGB-encoded values: any for sRGB; for linear light, only one whose colour channels are
+/// each kept or set to a constant, and whose alpha does not depend on the colour.
+fn in_space(mut m: [f32; 20], srgb: bool) -> Option<[f32; 20]> {
     if srgb {
         return Some(m);
     }
@@ -374,6 +436,30 @@ fn color_matrix(kind: &ColorMatrixKind, srgb: bool) -> Option<[f32; 20]> {
         }
     }
     m[15..18].iter().all(|&v| v == 0.0).then_some(m)
+}
+
+/// An SVG blend mode as frus's; `None` for the normal one, which is plain `over`.
+pub(crate) fn blend_mode(mode: usvg::BlendMode) -> Option<BlendMode> {
+    use usvg::BlendMode as B;
+    Some(match mode {
+        B::Normal => return None,
+        B::Multiply => BlendMode::Multiply,
+        B::Screen => BlendMode::Screen,
+        B::Overlay => BlendMode::Overlay,
+        B::Darken => BlendMode::Darken,
+        B::Lighten => BlendMode::Lighten,
+        B::ColorDodge => BlendMode::ColorDodge,
+        B::ColorBurn => BlendMode::ColorBurn,
+        B::HardLight => BlendMode::HardLight,
+        B::SoftLight => BlendMode::SoftLight,
+        B::Difference => BlendMode::Difference,
+        B::Exclusion => BlendMode::Exclusion,
+        B::Hue => BlendMode::Hue,
+        B::Saturation => BlendMode::Saturation,
+        B::Color => BlendMode::Color,
+        B::Luminosity => BlendMode::Luminosity,
+        B::PlusLighter => BlendMode::Plus,
+    })
 }
 
 /// A linear-light value encoded as sRGB.
