@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **Complex scripts checked as Android draws them** (J928). Devanagari and Thai in the faces
+  Android ships, loaded by frus's Android font loader from a stand-in `/system/fonts`, and
+  Arabic in the bundled Naskh face: tests for conjuncts, the reordered vowel sign, the reph,
+  stacked Thai marks, joined Arabic letters and the lam-alef ligature, and shaping goldens of
+  each script's glyphs and positions.
 - **Emoji where the platform has no emoji face** (J927). A new cargo feature,
   `bundled-emoji` (off by default, about 1.9 MB), carries the monochrome Noto Emoji as the last
   resort for an emoji: on the web, and on a Linux desktop with no emoji package, emoji were

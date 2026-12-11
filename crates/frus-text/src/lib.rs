@@ -365,7 +365,10 @@ impl Loaded {
     /// there, nor any face of the application's, nor a generic sans the platform answers
     /// for. Only Android gets here with a build that dropped `bundled-sans`, and it is
     /// the cue to take the platform's own sans from disk.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(
+        target_os = "android",
+        all(test, feature = "bundled-sans", feature = "bundled-italic")
+    ))]
     fn wants_platform_sans(&self, requested: Option<&str>) -> bool {
         let named = requested.is_some_and(|name| {
             match_family(name, &self.families, &self.app)
@@ -3513,6 +3516,7 @@ mod tests {
     }
 
     /// The families each glyph of `text` was shaped in, in order, under `attrs`.
+    #[cfg(all(feature = "bundled-arabic", feature = "bundled-mono"))]
     fn glyph_families(text: &str, attrs: &Attrs<'_>) -> Vec<String> {
         let mut font_system = font_system().lock().expect("FontSystem lock");
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
@@ -3538,6 +3542,7 @@ mod tests {
     /// none, come from the family named after it — here the monospaced one — rather than
     /// from wherever the platform's lists would have sent them.
     #[test]
+    #[cfg(all(feature = "bundled-arabic", feature = "bundled-mono"))]
     fn missing_characters_are_drawn_in_the_fallback_families() {
         use frus_core::FontFamily;
         const AFTER: &[FontFamily] = &[FontFamily::Monospace];

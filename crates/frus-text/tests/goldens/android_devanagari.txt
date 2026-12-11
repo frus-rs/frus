@@ -1,0 +1,20 @@
+# U+0915 U+094D U+0937 U+0924 U+094D U+0930 U+093F U+092F
+179 Noto Sans Devanagari @0 x=0.0 dx=0.0 dy=0.0 w=71.2
+607 Noto Sans Devanagari @9 x=71.2 dx=0.0 dy=0.0 w=25.9
+269 Noto Sans Devanagari @9 x=97.1 dx=0.0 dy=0.0 w=55.2
+51 Noto Sans Devanagari @21 x=152.3 dx=0.0 dy=0.0 w=58.0
+# U+0939 U+093F U+0928 U+094D U+0926 U+0940
+607 Noto Sans Devanagari @0 x=0.0 dx=0.0 dy=0.0 w=25.9
+61 Noto Sans Devanagari @0 x=25.9 dx=0.0 dy=0.0 w=53.1
+202 Noto Sans Devanagari @6 x=79.0 dx=0.0 dy=0.0 w=30.9
+42 Noto Sans Devanagari @12 x=109.9 dx=0.0 dy=0.0 w=52.0
+653 Noto Sans Devanagari @12 x=161.9 dx=0.0 dy=0.0 w=25.9
+# U+0927 U+0930 U+094D U+092E U+0020 U+0936 U+094D U+0930 U+0940 U+0020 U+091C U+094D U+091E
+43 Noto Sans Devanagari @0 x=0.0 dx=0.0 dy=0.0 w=61.5
+50 Noto Sans Devanagari @3 x=61.5 dx=0.0 dy=0.0 w=59.8
+181 Noto Sans Devanagari @3 x=121.3 dx=0.0 dy=0.0 w=0.0
+3 DejaVu Sans @12 x=121.3 dx=0.0 dy=0.0 w=31.8
+284 Noto Sans Devanagari @13 x=153.1 dx=0.0 dy=0.0 w=70.7
+68 Noto Sans Devanagari @13 x=223.8 dx=0.0 dy=0.0 w=25.9
+3 DejaVu Sans @25 x=249.7 dx=0.0 dy=0.0 w=31.8
+180 Noto Sans Devanagari @26 x=281.5 dx=0.0 dy=0.0 w=64.1

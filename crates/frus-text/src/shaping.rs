@@ -857,6 +857,270 @@ mod tests {
         }
     }
 
+    // Complex scripts as Android draws them (milestone 928). The faces Android ships for
+    // Devanagari and Thai, put in a stand-in `/system/fonts` and named by a `fonts.xml` written
+    // as Android's is, loaded by the same code that loads them on a phone; Arabic in the bundled
+    // Naskh face, which frus draws Arabic with on Android. Each script is checked for what goes
+    // wrong when shaping does not happen (conjuncts, reordered vowels, stacked marks, joined
+    // letters), and its glyphs and their positions are compared with a golden.
+
+    const DEVANAGARI: &[u8] = include_bytes!("../tests/fonts/NotoSansDevanagari-Regular.ttf");
+    const THAI: &[u8] = include_bytes!("../tests/fonts/NotoSansThai-Regular.ttf");
+
+    /// A font system as an Android phone has it: the bundled sans loaded, and the platform's
+    /// Devanagari and Thai faces on disk, loaded when a script first needs them. The directory
+    /// is the caller's to remove.
+    fn android_system(name: &str) -> (FontSystem, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("frus-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("NotoSansDevanagari-Regular.ttf"), DEVANAGARI).unwrap();
+        std::fs::write(dir.join("NotoSansThai-Regular.ttf"), THAI).unwrap();
+        let families = android::parse(
+            r#"<familyset version="23">
+                <family name="sans-serif"><font weight="400" style="normal">Roboto-Regular.ttf</font></family>
+                <family lang="und-Deva" variant="elegant">
+                    <font weight="400" style="normal">NotoSansDevanagari-Regular.ttf</font>
+                </family>
+                <family lang="und-Thai" variant="elegant">
+                    <font weight="400" style="normal">NotoSansThai-Regular.ttf</font>
+                </family>
+            </familyset>"#,
+        );
+        let platform = PlatformFonts {
+            families,
+            dir: dir.clone(),
+        };
+        (system_of(&[DEJAVU], Some(platform)), dir)
+    }
+
+    /// The shaped glyphs of `text`, in visual order: id, family, x, offsets, advance.
+    fn shaped_glyphs(fs: &mut FontSystem, text: &str, attrs: &Attrs) -> Vec<ShapedGlyph> {
+        let mut buffer = Buffer::new(fs, Metrics::new(100.0, 120.0));
+        buffer.set_text(text, attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(fs, false);
+        let runs: Vec<_> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.to_vec())
+            .collect();
+        runs.into_iter()
+            .map(|g| ShapedGlyph {
+                id: g.glyph_id,
+                family: family_of(fs, g.font_id),
+                start: g.start,
+                x: g.x,
+                x_offset: g.x_offset,
+                y_offset: g.y_offset,
+                w: g.w,
+            })
+            .collect()
+    }
+
+    #[derive(Debug, Clone)]
+    struct ShapedGlyph {
+        id: u16,
+        family: String,
+        /// The byte in the text where the glyph's cluster starts.
+        start: usize,
+        x: f32,
+        x_offset: f32,
+        y_offset: f32,
+        w: f32,
+    }
+
+    /// Compares the glyphs of `lines` with the golden `name`, written out instead when
+    /// `FRUS_UPDATE_GOLDENS` is set. Positions are rounded to a tenth of a pixel at 100 px.
+    fn assert_shaping_golden(name: &str, fs: &mut FontSystem, attrs: &Attrs, lines: &[&str]) {
+        use std::fmt::Write as _;
+        // Rounded first, then `+ 0.0`, which turns a negative zero into zero: `-0.0` and
+        // `0.0` must not read as a change.
+        let tenth = |v: f32| (v * 10.0).round() / 10.0 + 0.0;
+        let mut out = String::new();
+        for line in lines {
+            let escaped: String = line
+                .chars()
+                .map(|c| format!("U+{:04X} ", c as u32))
+                .collect();
+            writeln!(out, "# {}", escaped.trim_end()).unwrap();
+            for g in shaped_glyphs(fs, line, attrs) {
+                writeln!(
+                    out,
+                    "{} {} @{} x={:.1} dx={:.1} dy={:.1} w={:.1}",
+                    g.id,
+                    g.family,
+                    g.start,
+                    tenth(g.x),
+                    tenth(g.x_offset),
+                    tenth(g.y_offset),
+                    tenth(g.w)
+                )
+                .unwrap();
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/goldens")
+            .join(format!("{name}.txt"));
+        if std::env::var_os("FRUS_UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &out).unwrap();
+            return;
+        }
+        let golden = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| {
+                panic!(
+                    "no golden at {}: run with FRUS_UPDATE_GOLDENS=1",
+                    path.display()
+                )
+            })
+            .replace("\r\n", "\n");
+        assert_eq!(out, golden, "the shaping of {name} changed");
+    }
+
+    /// **Devanagari forms its conjuncts with Android's face**: "क्ष" is one glyph, the vowel
+    /// sign "ि" of "कि" is drawn before the consonant it follows in the text, and the "र्" of
+    /// "धर्म" becomes the reph mark over the next letter, with no visible virama.
+    #[test]
+    fn devanagari_conjuncts_shape_with_the_platform_face() {
+        let (mut fs, dir) = android_system("deva");
+        let sans = Attrs::new().family(Family::Name("DejaVu Sans"));
+        let face = "Noto Sans Devanagari";
+
+        let ksha = shaped_glyphs(&mut fs, "\u{0915}\u{094d}\u{0937}", &sans);
+        assert_eq!(ksha.len(), 1, "a conjunct, one glyph: {ksha:?}");
+        assert!(ksha[0].id != 0 && ksha[0].family == face, "{ksha:?}");
+
+        // One cluster, its two glyphs in drawing order: the vowel sign, then the consonant.
+        let ka = shaped_glyphs(&mut fs, "\u{0915}", &sans);
+        let ki = shaped_glyphs(&mut fs, "\u{0915}\u{093f}", &sans);
+        assert_eq!(ki.len(), 2, "{ki:?}");
+        assert!(
+            ki[0].id != ka[0].id && ki[1].id == ka[0].id && ki[0].x < ki[1].x,
+            "the vowel sign comes first on the line: {ki:?} (ka is {})",
+            ka[0].id
+        );
+
+        let dharma = shaped_glyphs(&mut fs, "\u{0927}\u{0930}\u{094d}\u{092e}", &sans);
+        assert_eq!(dharma.len(), 3, "dha, ma and the reph over it: {dharma:?}");
+        assert!(dharma.iter().all(|g| g.id != 0 && g.family == face));
+        let virama = shaped_glyphs(&mut fs, "\u{0915}\u{094d}", &sans);
+        assert!(
+            dharma
+                .iter()
+                .all(|g| virama.iter().all(|v| v.id != g.id || v.start == 0)),
+            "no visible virama in a reph: {dharma:?} / {virama:?}"
+        );
+
+        assert_shaping_golden(
+            "android_devanagari",
+            &mut fs,
+            &sans,
+            &[
+                "\u{0915}\u{094d}\u{0937}\u{0924}\u{094d}\u{0930}\u{093f}\u{092f}",
+                "\u{0939}\u{093f}\u{0928}\u{094d}\u{0926}\u{0940}",
+                "\u{0927}\u{0930}\u{094d}\u{092e} \u{0936}\u{094d}\u{0930}\u{0940} \u{091c}\u{094d}\u{091e}",
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Thai stacks its marks with Android's face**: vowel and tone marks take no room of
+    /// their own, and a tone over an upper vowel is drawn higher, or as another glyph, than
+    /// the same tone straight over the consonant.
+    #[test]
+    fn thai_marks_stack_with_the_platform_face() {
+        let (mut fs, dir) = android_system("thai");
+        let sans = Attrs::new().family(Family::Name("DejaVu Sans"));
+
+        let thi = shaped_glyphs(&mut fs, "\u{0e17}\u{0e35}\u{0e48}", &sans);
+        assert_eq!(thi.len(), 3, "{thi:?}");
+        assert!(
+            thi.iter()
+                .all(|g| g.id != 0 && g.family == "Noto Sans Thai"),
+            "{thi:?}"
+        );
+        assert!(thi[0].w > 0.0);
+        assert!(
+            thi[1..].iter().all(|g| g.w == 0.0),
+            "marks have no advance: {thi:?}"
+        );
+        let tho = shaped_glyphs(&mut fs, "\u{0e17}\u{0e48}", &sans);
+        let (stacked, alone) = (&thi[2], &tho[1]);
+        assert!(
+            stacked.id != alone.id || stacked.y_offset != alone.y_offset,
+            "the tone over the vowel is placed above it: {stacked:?} / {alone:?}"
+        );
+
+        assert_shaping_golden(
+            "android_thai",
+            &mut fs,
+            &sans,
+            &[
+                "\u{0e17}\u{0e35}\u{0e48}\u{0e19}\u{0e35}\u{0e48}",
+                "\u{0e1b}\u{0e39}\u{0e48} \u{0e0d}\u{0e38} \u{0e01}\u{0e4a}\u{0e01}",
+                "\u{0e20}\u{0e32}\u{0e29}\u{0e32}\u{0e44}\u{0e17}\u{0e22}",
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Arabic joins its letters in the face frus draws it with on Android**, the bundled
+    /// Naskh: beh takes another form joined than alone, lam and alef make one ligature, and
+    /// the first letter of a word is the rightmost glyph.
+    #[test]
+    #[cfg(feature = "bundled-arabic")]
+    fn arabic_joins_in_the_bundled_face() {
+        let mut fs = system_of(&[DEJAVU, crate::NOTO_ARABIC], None);
+        let naskh = Attrs::new().family(Family::Name(crate::ARABIC_FAMILY));
+
+        let alone = shaped_glyphs(&mut fs, "\u{0628}", &naskh);
+        let joined = shaped_glyphs(&mut fs, "\u{0628}\u{0628}", &naskh);
+        assert_eq!(joined.len(), 2);
+        assert!(
+            joined.iter().all(|g| g.id != alone[0].id),
+            "joined forms, not the isolated one: {joined:?} / {alone:?}"
+        );
+        // The face draws lam-alef as a lam of its own with the alef taking no room.
+        let lam_alef = shaped_glyphs(&mut fs, "\u{0644}\u{0627}", &naskh);
+        let lam_beh = shaped_glyphs(&mut fs, "\u{0644}\u{0628}", &naskh);
+        let lam_of = |glyphs: &[ShapedGlyph]| glyphs.iter().find(|g| g.start == 0).unwrap().id;
+        assert_ne!(
+            lam_of(&lam_alef),
+            lam_of(&lam_beh),
+            "the lam-alef ligature, not a lam joined to the next letter: {lam_alef:?}"
+        );
+        let advance: f32 = lam_alef.iter().map(|g| g.w).sum();
+        let apart: f32 = ["\u{0644}", "\u{0627}"]
+            .iter()
+            .map(|c| shaped_glyphs(&mut fs, c, &naskh)[0].w)
+            .sum();
+        assert!(
+            advance < apart,
+            "one ligature, narrower than the two letters apart"
+        );
+        let bayt = shaped_glyphs(&mut fs, "\u{0628}\u{064a}\u{062a}", &naskh);
+        let first = bayt
+            .iter()
+            .find(|g| g.start == 0)
+            .expect("the first letter");
+        assert!(
+            bayt.iter().all(|g| g.x <= first.x),
+            "right to left: {bayt:?}"
+        );
+        assert!(bayt
+            .iter()
+            .all(|g| g.id != 0 && g.family == crate::ARABIC_FAMILY));
+
+        assert_shaping_golden(
+            "android_arabic",
+            &mut fs,
+            &naskh,
+            &[
+                "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629}",
+                "\u{0644}\u{0627} \u{0628}\u{064a}\u{062a} \u{0645}\u{062d}\u{0645}\u{062f}",
+                "\u{0628}\u{0650}\u{0633}\u{0652}\u{0645}\u{0650} \u{0627}\u{0644}\u{0644}\u{0651}\u{064e}\u{0647}\u{0650}",
+            ],
+        );
+    }
+
     /// A thread keeps the language it set while another thread sets its own: the shell of one
     /// test no longer changes what another test's shell shapes in.
     #[test]
