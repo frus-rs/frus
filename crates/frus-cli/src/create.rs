@@ -1172,7 +1172,7 @@ mod tests {
             .map(|line| {
                 let bare = line.strip_prefix("# ").unwrap_or(line);
                 if bare.starts_with("[package.metadata.frus.permissions]")
-                    || ["camera", "microphone", "location", "notifications"]
+                    || ["camera", "microphone", "location", "notifications", "nfc"]
                         .iter()
                         .any(|key| bare.starts_with(&format!("{key} = ")))
                 {
@@ -1185,7 +1185,7 @@ mod tests {
             .join("\n");
         let app = crate::project::Project::from_manifest(root, &uncommented).unwrap();
         let declared = app.permissions().unwrap();
-        assert_eq!(declared.len(), 4);
+        assert_eq!(declared.len(), 5);
         let plist = crate::bundle::info_plist(
             &app,
             "my-app",
@@ -1198,7 +1198,7 @@ mod tests {
         let added = crate::permissions::android_additions(&uncommented, &wanted)
             .unwrap()
             .unwrap();
-        assert_eq!(added.matches("uses_permission").count(), 5, "{added}");
+        assert_eq!(added.matches("uses_permission").count(), 6, "{added}");
     }
 
     /// **A debug run is smooth**: `frus run` builds in debug, and without this the renderer,

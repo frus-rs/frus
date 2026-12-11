@@ -288,6 +288,16 @@ pub use frus_shell::gamepad;
 /// let _ = frus::haptics::success();
 /// ```
 pub use frus_shell::haptics;
+/// **NFC tags** (milestone 934): `frus::nfc::scan()` to read the tags held to the device,
+/// `write(&message)` to write an NDEF message to the next one, `availability()`.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::nfc::NfcError> {
+/// let tag = frus::nfc::scan().next().await?;
+/// println!("{}", tag.id_hex());
+/// # Ok(()) }
+/// ```
+pub use frus_shell::nfc;
 /// **Calling the platform yourself** (milestone 839): `frus::platform::android::with_env` and
 /// `JavaProxy` on Android, `frus::platform::web::window()` on the web, and
 /// [`platform::channel`] to bring what a system callback learned to the interface's thread.

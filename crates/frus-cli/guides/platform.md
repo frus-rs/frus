@@ -266,18 +266,19 @@ camera = "Scans the code on your ticket."
 microphone = "Records your voice notes."
 location = "Shows the shops near you."
 notifications = true
+nfc = "Reads the tag on your locker."
 ```
 
-The camera, the microphone and the location must have a reason: macOS and iOS end an
+The camera, the microphone, the location and NFC must have a reason: macOS and iOS end an
 application that asks without one. Notifications show none, so `true` declares them; `false`
 declares nothing. `frus build` and `frus run` stop with an error before building when a reason
-is missing or a key is not one of these four, and write each platform's declaration from the
+is missing or a key is not one of these five, and write each platform's declaration from the
 table:
 
 | Platform | What is written |
 | --- | --- |
 | macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`) as declared. `frus run` starts the program from such a bundle too. |
-| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`. What is already there stays. |
+| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`. What is already there stays. |
 | Web, Windows, Linux | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
@@ -330,6 +331,50 @@ nothing, so the same code runs everywhere.
 
 The widgets give the platform's own feedback where it has one: on Android, a long press that
 selects text vibrates. `Theme::with_feedback(false)` turns that off for the application.
+
+## NFC tags
+
+`frus::nfc` reads the tags held to the device and writes NDEF messages to them: a link, a
+text, a contact card, data of the application's own.
+
+```rust,no_run
+use frus::nfc::{self, Availability, NdefMessage, NdefRecord};
+
+# async fn tags() -> Result<(), nfc::NfcError> {
+if nfc::availability() == Availability::Disabled {
+    nfc::open_settings(); // the person switches it on
+}
+// Read: the device listens while the scan lives.
+let mut scan = nfc::scan();
+let tag = scan.next().await?;
+println!("tag {}", tag.id_hex());
+for record in tag.message.iter().flat_map(|m| &m.records) {
+    if let Some(text) = record.as_text() {
+        println!("says {text}");
+    }
+}
+drop(scan);
+
+// Write to the next tag held to the device.
+let message = NdefMessage::new(vec![
+    NdefRecord::uri("https://example.com/locker/12"),
+    NdefRecord::text("Locker 12", "en"),
+]);
+nfc::write(&message).await?;
+# Ok(()) }
+```
+
+While a scan or a write waits, a tag held to the device comes to the application instead of
+opening whatever the system would open. A tag without NDEF, such as a bank card or a transit card,
+still gives its identifier and, on Android, its technologies. A write formats a blank tag. It
+fails with `ReadOnly`, `TooLarge { capacity }`, `NotNdef` or `Lost` (the tag moved away too
+soon).
+
+| Platform | What it uses |
+| --- | --- |
+| Android | The adapter's reader mode, while the application is in front; reading resumes when the person comes back to it. Declare `nfc` in the permissions below (`android.permission.NFC`, granted on install). |
+| Web | Web NFC (`NDEFReader`), in Chrome on Android only: NDEF tags only, after the browser asks the person. Start the scan from a tap. |
+| iOS, desktop | `NfcError::Unsupported` for now. |
 
 ## Which network
 

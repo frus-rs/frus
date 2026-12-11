@@ -137,6 +137,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     crate::android_share::install(&mut env, &loader, &activity);
     // And haptics with the connectivity (milestone 777).
     crate::android_device::install(&mut env, &loader, &activity);
+    // And NFC tags (milestone 934).
+    crate::android_nfc::install(&mut env, &loader, &activity);
     // And the system's memory signals (milestone 840).
     crate::memory_pressure::install(&mut env, &loader, &activity);
     // And the screen reader's view of the window (milestone 782).

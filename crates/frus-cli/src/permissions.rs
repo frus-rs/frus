@@ -10,6 +10,7 @@
 //! microphone = "Records your voice notes."
 //! location = "Shows the shops near you."
 //! notifications = true
+//! nfc = "Reads the tag on your locker."
 //! ```
 //!
 //! The text is the reason the person reads in the system's question on macOS and iOS, which end
@@ -41,14 +42,18 @@ pub(crate) enum Kind {
     Microphone,
     Location,
     Notifications,
+    /// Reading and writing NFC tags (`frus::nfc`, milestone 934): granted on install on
+    /// Android, a reason shown on iOS.
+    Nfc,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [
+    const ALL: [Kind; 5] = [
         Kind::Camera,
         Kind::Microphone,
         Kind::Location,
         Kind::Notifications,
+        Kind::Nfc,
     ];
 
     fn key(self) -> &'static str {
@@ -57,6 +62,7 @@ impl Kind {
             Kind::Microphone => "microphone",
             Kind::Location => "location",
             Kind::Notifications => "notifications",
+            Kind::Nfc => "nfc",
         }
     }
 
@@ -72,6 +78,7 @@ impl Kind {
             Kind::Microphone => Some("NSMicrophoneUsageDescription"),
             Kind::Location => Some("NSLocationWhenInUseUsageDescription"),
             Kind::Notifications => None,
+            Kind::Nfc => Some("NFCReaderUsageDescription"),
         }
     }
 
@@ -85,6 +92,7 @@ impl Kind {
                 "android.permission.ACCESS_COARSE_LOCATION",
             ],
             Kind::Notifications => &["android.permission.POST_NOTIFICATIONS"],
+            Kind::Nfc => &["android.permission.NFC"],
         }
     }
 }
@@ -125,6 +133,7 @@ pub(crate) fn parse(lines: &[(String, String)]) -> Result<Vec<Declared>, String>
                 match kind {
                     Kind::Camera => "the camera",
                     Kind::Microphone => "the microphone",
+                    Kind::Nfc => "NFC",
                     _ => "the location",
                 }
             )
@@ -464,6 +473,20 @@ mod tests {
         );
         // `false` declares nothing.
         assert_eq!(parse(&lines(&[("camera", " false # later")])).unwrap(), []);
+    }
+
+    /// NFC (milestone 934): iOS ends an application that reads a tag without the reason, and
+    /// Android grants the permission on install.
+    #[test]
+    fn nfc_is_declared_with_its_reason() {
+        let error = parse(&lines(&[("nfc", " true")])).unwrap_err();
+        assert!(error.contains("wants NFC"), "{error}");
+        let declared = parse(&lines(&[("nfc", r#" "Reads the tag on your locker.""#)])).unwrap();
+        assert_eq!(
+            usage_strings(&declared),
+            [("NFCReaderUsageDescription", "Reads the tag on your locker.")]
+        );
+        assert_eq!(android_permissions(&declared), ["android.permission.NFC"]);
     }
 
     #[test]

@@ -48,6 +48,8 @@ mod android_keystore;
 mod android_lifecycle;
 #[cfg(android)]
 mod android_link;
+#[cfg(android)]
+mod android_nfc;
 #[cfg(all(android, feature = "notifications"))]
 mod android_notification;
 #[cfg(android)]
@@ -142,6 +144,10 @@ pub mod dio;
 /// Cross-platform `fetch` HTTP helper (behind the `net` feature).
 #[cfg(feature = "net")]
 pub mod net;
+// NFC tags (milestone 934).
+pub mod nfc;
+#[cfg(web)]
+mod nfc_web;
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 mod notification;
 #[cfg(all(web, feature = "notifications"))]

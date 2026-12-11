@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **NFC tags** (J934). `frus::nfc`: `scan()` reads the tags held to the device (identifier,
+  technologies, NDEF message), `write(&message)` writes to the next one (formatting a blank
+  tag), `availability()` and `open_settings()`. `NdefMessage` and `NdefRecord` read and write
+  NDEF, with text, address, media and external records. Android through the adapter's reader
+  mode, the web through Web NFC; `nfc` joins the permissions an application declares.
+
 - **Game controllers** (J933). `frus::gamepad`: `gamepads()`, `state(id)` and `watch()` for
   events (connected, disconnected, pressed, released, a trigger changed, a stick moved), one
   layout for every pad (face buttons named by position, sticks right and up positive, a round
