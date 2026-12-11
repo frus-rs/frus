@@ -13,6 +13,14 @@ any release may break.
 
 ## [Unreleased]
 
+- **Lottie text animators** (J931). A text layer's animators are drawn: each character takes
+  the share a range selector gives it (start, end and offset, in percent or by index, over
+  characters, words or lines, square or ramped, eased) of a position, an anchor, a scale, a
+  rotation, an opacity and a fill colour, sampled every frame. Expression and random selectors
+  and the other properties are named by `Animation::unsupported`. `OutlinedLine` gains its
+  outlines glyph by glyph (`glyphs`). A Lottie file has no sweep gradient; the documentation no
+  longer lists it as missing.
+
 - **SVG patterns** (J930). A shape filled or stroked with a `<pattern>` is drawn: the tile's
   shapes repeated as vectors wherever the tile meets the shape, in any units, with a `viewBox`
   and a `patternTransform`, cut to the shape and, where the content overflows, to each tile.

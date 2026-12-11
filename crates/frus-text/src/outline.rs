@@ -57,6 +57,23 @@ pub struct OutlinedLine {
     pub path: Path,
     /// How far the line advances: where the next text would start.
     pub advance: f32,
+    /// The same outlines glyph by glyph, in the order the line draws them: what an artwork
+    /// that moves each letter on its own needs.
+    pub glyphs: Vec<OutlinedGlyph>,
+}
+
+/// One glyph of an [`OutlinedLine`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlinedGlyph {
+    /// Its outline, in the line's coordinates.
+    pub path: Path,
+    /// The bytes of the text it draws, from the start of the text given: several glyphs
+    /// may draw the same characters, and one glyph (a ligature) several.
+    pub text: std::ops::Range<usize>,
+    /// Where it starts along the line, and how far it advances.
+    pub x: f32,
+    /// Its advance.
+    pub advance: f32,
 }
 
 /// **`text` on one line, as outlines.** Line breaks in it are read as spaces.
@@ -71,6 +88,7 @@ pub fn outline_text(text: &str, style: &OutlineStyle) -> OutlinedLine {
         .unwrap_or(OutlinedLine {
             path: Path::new().with_fill_rule(FillRule::NonZero),
             advance: 0.0,
+            glyphs: Vec::new(),
         })
 }
 
@@ -114,6 +132,7 @@ pub fn outline_paragraph(
         let start = run.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
         let start = if start.is_finite() { start } else { 0.0 };
         let mut path = Path::new().with_fill_rule(FillRule::NonZero);
+        let mut glyphs = Vec::with_capacity(run.glyphs.len());
         for glyph in run.glyphs {
             let (mut key, _, _) = CacheKey::new(
                 glyph.font_id,
@@ -126,28 +145,37 @@ pub fn outline_paragraph(
                 glyph.cache_key_flags | CacheKeyFlags::DISABLE_HINTING,
             );
             key.font_variations = glyph.font_variations;
-            let Some(commands) = swash.get_outline_commands_uncached(&mut font_system, key) else {
-                continue;
-            };
+            let commands = swash
+                .get_outline_commands_uncached(&mut font_system, key)
+                .unwrap_or_default();
             let ox = glyph.x + glyph.font_size * glyph.x_offset - start;
             let oy = glyph.y - glyph.font_size * glyph.y_offset;
             // The font's outlines go up from the baseline; the artwork's `y` goes down.
             let at = |x: f32, y: f32| Point::new(ox + x, oy - y);
+            let mut own = Path::new().with_fill_rule(FillRule::NonZero);
             for command in commands.iter() {
-                path = match *command {
-                    Command::MoveTo(p) => path.move_to(at(p.x, p.y)),
-                    Command::LineTo(p) => path.line_to(at(p.x, p.y)),
-                    Command::QuadTo(c, p) => path.quad_to(at(c.x, c.y), at(p.x, p.y)),
+                own = match *command {
+                    Command::MoveTo(p) => own.move_to(at(p.x, p.y)),
+                    Command::LineTo(p) => own.line_to(at(p.x, p.y)),
+                    Command::QuadTo(c, p) => own.quad_to(at(c.x, c.y), at(p.x, p.y)),
                     Command::CurveTo(c1, c2, p) => {
-                        path.cubic_to(at(c1.x, c1.y), at(c2.x, c2.y), at(p.x, p.y))
+                        own.cubic_to(at(c1.x, c1.y), at(c2.x, c2.y), at(p.x, p.y))
                     }
-                    Command::Close => path.close(),
+                    Command::Close => own.close(),
                 };
             }
+            path = path.append(own.clone());
+            glyphs.push(OutlinedGlyph {
+                path: own,
+                text: glyph.start..glyph.end,
+                x: glyph.x - start,
+                advance: glyph.w,
+            });
         }
         lines.push(OutlinedLine {
             path,
             advance: run.line_w,
+            glyphs,
         });
     }
     lines
@@ -246,6 +274,43 @@ mod tests {
             "{x1} {}",
             line.advance
         );
+    }
+
+    /// **The line's glyphs one by one** (milestone 931): each with the bytes it draws, in
+    /// order along the line, abutting, its outline inside its own advance; together the
+    /// line's outline.
+    #[test]
+    fn a_line_gives_its_glyphs_one_by_one() {
+        let line = outline_text(
+            "Hé H",
+            &OutlineStyle {
+                size: 100.0,
+                ..OutlineStyle::default()
+            },
+        );
+        let texts: Vec<_> = line.glyphs.iter().map(|g| g.text.clone()).collect();
+        assert_eq!(
+            texts,
+            [0..1, 1..3, 3..4, 4..5],
+            "H, é (two bytes), space, H"
+        );
+        for pair in line.glyphs.windows(2) {
+            assert!(
+                (pair[0].x + pair[0].advance - pair[1].x).abs() < 0.01,
+                "abutting"
+            );
+        }
+        assert!(line.glyphs[2].path.is_empty(), "a space draws nothing");
+        let (x0, _, x1, _) = bounds(&line.glyphs[3].path);
+        let last = &line.glyphs[3];
+        assert!(x0 >= last.x - 0.01 && x1 <= last.x + last.advance + 0.01);
+        let joined = line
+            .glyphs
+            .iter()
+            .fold(Path::new().with_fill_rule(FillRule::NonZero), |p, g| {
+                p.append(g.path.clone())
+            });
+        assert_eq!(joined, line.path);
     }
 
     /// **The outline scales with the size, unhinted**: twice the size is the same letter

@@ -210,14 +210,138 @@ fn a_paragraph_box_wraps_its_lines() {
     assert!(y1 > 15.0 + 2.0 * 24.0, "three lines and more: {y1}");
 }
 
-/// **What a text layer uses that is not drawn is named**: its animators.
+/// Every path in `primitives` with how opaque it is drawn: its fill's alpha times the
+/// opacity of each layer around it.
+fn visible(primitives: &[Primitive], alpha: f32) -> Vec<(Primitive, f32)> {
+    let mut out = Vec::new();
+    for p in primitives {
+        match p {
+            Primitive::Path { fill: Some(c), .. } => out.push((p.clone(), alpha * c.a)),
+            Primitive::Layer {
+                primitives,
+                opacity,
+                ..
+            } => out.extend(visible(primitives, alpha * opacity)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A text property with one document and `animators` (a JSON array's items).
+fn animated(text: &str, animators: &str) -> String {
+    format!(
+        r#"{{"d":{{"k":[{{"s":{{"s":40,"f":"Sans","t":"{text}","j":0,"fc":[0,0,0]}},"t":0}}]}},
+        "p":{{}},"m":{{"g":1,"a":{{"a":0,"k":[0,0]}}}},"a":[{animators}]}}"#
+    )
+}
+
+/// The characters drawn at `progress`, opaque enough to see, left to right.
+fn shown(a: &Animation, progress: f32) -> Vec<(f32, f32, f32, f32)> {
+    let mut seen: Vec<(f32, f32, f32, f32)> = visible(&painted(a, progress), 1.0)
+        .into_iter()
+        .filter(|(_, alpha)| *alpha > 0.5)
+        .map(|(p, _)| extent(&p))
+        .collect();
+    seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    seen
+}
+
+/// **Text animators move each character on its own** (milestone 931): the classic reveal —
+/// an animator fading characters to nothing over a range whose start sweeps from the first
+/// character to past the last — shows the word a character at a time.
 #[test]
-fn text_animators_are_named() {
-    let text = r#"{"d":{"k":[{"s":{"s":40,"f":"Sans","t":"A","j":0,"fc":[0,0,0]},"t":0}]},
-        "p":{},"m":{"g":1,"a":{"a":0,"k":[0,0]}},
-        "a":[{"nm":"Animator 1","s":{"t":0,"xe":{"a":0,"k":0},"ne":{"a":0,"k":0},"a":{"a":0,"k":100},"b":1,"rn":0,"sh":1,"r":1},
-              "a":{"o":{"a":0,"k":0}}}]}"#;
-    let a = Animation::parse(animation(text, [10.0, 100.0]).as_bytes()).unwrap();
-    assert_eq!(a.unsupported(), ["text animator"]);
-    assert_eq!(paths(&painted(&a, 0.0)).len(), 1, "drawn without it");
+fn a_range_sweeping_through_the_word_reveals_it() {
+    let reveal = r#"{"nm":"reveal","s":{"t":0,"b":1,"r":1,"sh":1,
+        "s":{"a":1,"k":[{"t":0,"s":[0],"o":{"x":[0],"y":[0]},"i":{"x":[1],"y":[1]}},{"t":60,"s":[100]}]},
+        "e":{"a":0,"k":100},"o":{"a":0,"k":0}},
+        "a":{"o":{"a":0,"k":0}}}"#;
+    let a =
+        Animation::parse(animation(&animated("HHHH", reveal), [10.0, 100.0]).as_bytes()).unwrap();
+    assert!(a.unsupported().is_empty(), "{:?}", a.unsupported());
+    assert_eq!(shown(&a, 0.0).len(), 0, "all hidden at the start");
+    let half = shown(&a, 0.5);
+    assert_eq!(half.len(), 2, "half way, the first two: {half:?}");
+    assert!(
+        half[1].2 < 10.0 + 2.0 * 30.0,
+        "the first two, not any two: {half:?}"
+    );
+    assert_eq!(shown(&a, 1.0).len(), 4, "all shown at the end");
+}
+
+/// **Each character takes its share of a move and a colour**: a ramp up from the first to the
+/// last lifts the last character most, and turns it red, while the first barely moves.
+#[test]
+fn characters_take_their_share_of_a_move_and_a_colour() {
+    let still =
+        Animation::parse(animation(&animated("HHHH", ""), [10.0, 100.0]).as_bytes()).unwrap();
+    let lift = r#"{"s":{"t":0,"b":1,"r":1,"sh":2},
+        "a":{"p":{"a":0,"k":[0,-40]},"fc":{"a":0,"k":[1,0,0]}}}"#;
+    let a = Animation::parse(animation(&animated("HHHH", lift), [10.0, 100.0]).as_bytes()).unwrap();
+    // Without animators the line is one path; every H's top is its top.
+    let (top, after) = (shown(&still, 0.0)[0].1, shown(&a, 0.0));
+    assert_eq!(after.len(), 4);
+    let rise: Vec<f32> = after.iter().map(|a| top - a.1).collect();
+    assert!(
+        rise.windows(2).all(|w| w[0] < w[1]),
+        "rising along the word: {rise:?}"
+    );
+    assert!(
+        rise[0] > 0.0 && rise[0] < 10.0 && rise[3] > 30.0,
+        "{rise:?}"
+    );
+    let last = visible(&painted(&a, 0.0), 1.0)
+        .into_iter()
+        .max_by(|x, y| extent(&x.0).0.total_cmp(&extent(&y.0).0))
+        .unwrap();
+    let red = fill(&last.0);
+    assert!(
+        red.r > 0.6 && red.b < 0.1,
+        "the last character mostly red: {red:?}"
+    );
+}
+
+/// **A character scales and turns about its own middle**, on its baseline: doubled, it
+/// grows on both sides of where it stood.
+#[test]
+fn a_character_scales_about_its_middle() {
+    let one = |animators: &str| {
+        let a = Animation::parse(animation(&animated("H", animators), [100.0, 100.0]).as_bytes())
+            .unwrap();
+        shown(&a, 0.0)[0]
+    };
+    let still = one("");
+    let grown = one(r#"{"s":{"t":0},"a":{"s":{"a":0,"k":[200,200]}}}"#);
+    let (mid, grown_mid) = ((still.0 + still.2) / 2.0, (grown.0 + grown.2) / 2.0);
+    assert!(
+        (mid - grown_mid).abs() < 1.0,
+        "same middle: {mid} {grown_mid}"
+    );
+    assert!(
+        grown.2 - grown.0 > 1.8 * (still.2 - still.0),
+        "{still:?} {grown:?}"
+    );
+    assert!(
+        (grown.3 - still.3).abs() < 1.0,
+        "on its baseline: {still:?} {grown:?}"
+    );
+}
+
+/// **What a text layer's animators use that is not drawn is named**: a selector run by an
+/// expression, randomness, and properties such as skew; the rest is drawn.
+#[test]
+fn what_text_animators_use_that_is_not_drawn_is_named() {
+    let expression = r#"{"s":{"t":1},"a":{"o":{"a":0,"k":0}}}"#;
+    let a =
+        Animation::parse(animation(&animated("A", expression), [10.0, 100.0]).as_bytes()).unwrap();
+    assert_eq!(a.unsupported(), ["text animator selector"]);
+    assert_eq!(shown(&a, 0.0).len(), 1, "drawn without it");
+    let skew = r#"{"s":{"t":0},"a":{"sk":{"a":0,"k":20},"o":{"a":0,"k":50}}}"#;
+    let a = Animation::parse(animation(&animated("A", skew), [10.0, 100.0]).as_bytes()).unwrap();
+    assert_eq!(a.unsupported(), ["text animator property"]);
+    let drawn = visible(&painted(&a, 0.0), 1.0);
+    assert!(
+        (drawn[0].1 - 0.5).abs() < 0.02,
+        "the opacity still: {drawn:?}"
+    );
 }

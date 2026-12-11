@@ -33,7 +33,7 @@ mod shaping;
 pub use grapheme::{
     grapheme_after, grapheme_before, grapheme_floor, grapheme_stops, grapheme_stops_of,
 };
-pub use outline::{outline_paragraph, outline_text, OutlineStyle, OutlinedLine};
+pub use outline::{outline_paragraph, outline_text, OutlineStyle, OutlinedGlyph, OutlinedLine};
 pub use shaping::{default_locale, set_default_locale, shaped};
 
 /// The default line-height to font-size ratio.

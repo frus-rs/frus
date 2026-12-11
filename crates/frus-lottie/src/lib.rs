@@ -16,11 +16,17 @@
 //! Text layers are laid out by frus's own text stack, with the fonts the application has,
 //! and drawn as the glyph outlines of each text document — its size, font, justification,
 //! line height, tracking, fill and stroke, in a paragraph box or not, a keyframed document
-//! changing on its frame. Sweep gradients and text animators are not drawn yet;
-//! [`Animation::unsupported`] names what an animation uses that is not.
+//! changing on its frame. Their **animators** move, scale, turn, fade and recolour each
+//! character by the share a range selector gives it — a start, an end and an offset that may
+//! be animated, in percent or by index, counting characters, words or lines, square or ramped
+//! — sampled once a frame. Selectors run by expressions or at random, and the animator
+//! properties other than position, anchor, scale, rotation, opacity and fill colour (skew,
+//! tracking, the stroke's, 3D turns) are not drawn; [`Animation::unsupported`] names what an
+//! animation uses that is not.
 
 #![deny(missing_docs)]
 
+mod animator;
 mod normalize;
 mod text;
 
@@ -83,7 +89,8 @@ impl Animation {
     /// Parses a Lottie file's contents (JSON, UTF-8).
     ///
     /// Files written by older exporters are brought to the current form first, and what the
-    /// renderer cannot draw — text animators, a few blends — is left out and named by
+    /// renderer cannot draw — a few text animator selectors and properties, a few blends — is
+    /// left out and named by
     /// [`Animation::unsupported`] rather than refusing the file; the rest is drawn.
     pub fn parse(bytes: &[u8]) -> Result<Animation, LottieError> {
         let mut value: serde_json::Value =
@@ -165,9 +172,12 @@ impl Animation {
         self.composition.frame_rate as f32
     }
 
-    /// What the frames painted so far used that is not drawn yet, by name (`"image"` — an
-    /// asset without pixels, or one that could not be decoded —, `"sweep gradient"`): empty
-    /// when everything was drawn.
+    /// What the animation uses that is not drawn yet, found when it was parsed and in the
+    /// frames painted so far, by name: `"image"` — an asset without
+    /// pixels, or one that could not be decoded —, `"text animator selector"` (an expression
+    /// selector), `"text animator randomness"`, `"text animator property"` (skew, tracking, a
+    /// stroke's colour or width, a turn in 3D), `"text on a path"`; empty when everything is
+    /// drawn.
     pub fn unsupported(&self) -> Vec<&'static str> {
         self.unsupported
             .lock()
@@ -540,6 +550,8 @@ impl RenderSink for Sink<'_> {
                         focal: point(radial.start_center),
                         focal_radius: radial.start_radius,
                     },
+                    // A Lottie file has no sweep gradient, and velato makes none: this is
+                    // only for a renderer change that would.
                     peniko::GradientKind::Sweep(_) => {
                         self.note("sweep gradient");
                         let first = gradient.stops.first().map_or(Color::TRANSPARENT, |s| {
