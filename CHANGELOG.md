@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **SVG patterns** (J930). A shape filled or stroked with a `<pattern>` is drawn: the tile's
+  shapes repeated as vectors wherever the tile meets the shape, in any units, with a `viewBox`
+  and a `patternTransform`, cut to the shape and, where the content overflows, to each tile.
+  Sharp at any size. A pattern of thousands of tiles per shape is still left out and named
+  `"pattern"`.
+
 - **Complex scripts checked as Android draws them** (J928). Devanagari and Thai in the faces
   Android ships, loaded by frus's Android font loader from a stand-in `/system/fonts`, and
   Arabic in the bundled Naskh face: tests for conjuncts, the reordered vowel sign, the reph,

@@ -534,3 +534,66 @@ fn text_matches_the_reference_in_the_same_font() {
         </svg>"##;
     agrees("text", source, reference_with_dejavu(source));
 }
+
+/// **Patterns** (milestone 930): a tile drawn again wherever it repeats over the shape, cut to
+/// the shape.
+///
+/// The reference draws a tile once into a bitmap of whole pixels and repeats the bitmap, so a
+/// tile 25.6 pixels wide repeats every 26 and drifts from where it belongs; frus repeats the
+/// vectors at the exact period. Every tile here is a whole number of pixels on the canvas
+/// (the picture is drawn 1.6 times its units) so the two agree. A checkerboard in the picture's units over a rectangle, and the same tile turned
+/// by `patternTransform` over a circle.
+#[test]
+fn patterns_in_user_space_straight_and_turned() {
+    matches_the_reference(
+        "pattern_user_space",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="checks" width="10" height="10" patternUnits="userSpaceOnUse">
+              <rect width="5" height="5" fill="#3949ab"/>
+              <rect x="5" y="5" width="5" height="5" fill="#e53935"/></pattern>
+            <pattern id="turned" href="#checks" patternTransform="translate(3 2) rotate(30)"/>
+          </defs>
+          <rect x="5" y="5" width="50" height="40" fill="url(#checks)"/>
+          <circle cx="65" cy="68" r="28" fill="url(#turned)"/>
+        </svg>"##,
+    );
+}
+
+/// **A pattern sized by its shape**: `patternUnits="objectBoundingBox"` (the default) gives the
+/// tile as fractions of the shape's box, and `patternContentUnits="objectBoundingBox"` the
+/// content too, which the parser fits after the fact; and a `viewBox` that scales the content
+/// into the tile.
+#[test]
+fn patterns_sized_by_their_shape_and_by_a_view_box() {
+    matches_the_reference(
+        "pattern_bounding_box",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="stripes" width="0.25" height="0.5" patternContentUnits="objectBoundingBox">
+              <rect width="0.125" height="0.5" fill="#00897b"/></pattern>
+            <pattern id="dots" width="12.5" height="12.5" patternUnits="userSpaceOnUse" viewBox="0 0 4 4">
+              <circle cx="2" cy="2" r="1.5" fill="#8e24aa"/></pattern>
+          </defs>
+          <rect x="5" y="5" width="60" height="40" fill="url(#stripes)"/>
+          <rect x="10" y="52" width="85" height="43" fill="url(#dots)"/>
+        </svg>"##,
+    );
+}
+
+/// **A tile's content past its rectangle is cut off**, and a pattern paints a stroke too.
+#[test]
+fn a_pattern_cuts_its_tile_and_paints_a_stroke() {
+    matches_the_reference(
+        "pattern_overflow_stroke",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="big" width="15" height="15" patternUnits="userSpaceOnUse">
+              <circle cx="7.5" cy="7.5" r="10.5" fill="#fb8c00"/>
+              <rect x="3.75" y="3.75" width="7.5" height="7.5" fill="#1e88e5"/></pattern>
+          </defs>
+          <rect x="4" y="4" width="56" height="56" fill="url(#big)"/>
+          <circle cx="70" cy="72" r="20" fill="none" stroke="url(#big)" stroke-width="10"/>
+        </svg>"##,
+    );
+}
