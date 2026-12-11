@@ -509,6 +509,11 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **The text fork's guard reads its README and counts its marks** (J929). A test lists each
+  change `frus-cosmic-text` makes to cosmic-text, where it is made and the tests that catch its
+  loss, and checks the README describes exactly those and the lines marked `frus` per file add
+  up. It found a change the README did not list, the CR LF fix, now listed.
+
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
