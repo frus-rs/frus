@@ -97,6 +97,7 @@ mod filetree;
 mod filters;
 mod fittedbox;
 mod flex;
+mod flow;
 mod focus;
 mod focushighlight;
 /// Form validation, pure and application-side: [`form::Rule`] and [`form::Form`].
@@ -493,6 +494,7 @@ pub use filetree::{
 pub use filters::{BackdropFilter, BackdropGroup, ColorFiltered, ImageFiltered, ShaderMask};
 pub use fittedbox::FittedBox;
 pub use flex::{Flex, ListBody, Wrap};
+pub use flow::{Flow, FlowContext, FlowTransform};
 pub use focus::{
     ExcludeFocus, ExcludeFocusTraversal, Focus, FocusTraversalGroup, FocusTraversalOrder,
 };

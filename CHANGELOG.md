@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **`Flow`** (J925). Children laid out once and painted where a function says, at paint
+  time: `FlowContext::paint_child(i, FlowTransform)` moves a child, scales and turns it about
+  a pivot (its top left by default) and fades it; a child never painted is not shown and
+  takes no presses. Moving them every frame lays nothing out again, for a fan of buttons or a
+  menu unfolding. The flow takes the room it is given (or `width`/`height`), cuts what is
+  painted past its edges unless `clip(false)`, and lays its children out at most its size
+  unless `child_constraints` says otherwise. Children stack in their order.
 - **The Apple-style context menu, `CupertinoContextMenu`** (J924). Held, the widget it
   wraps is shown up to 1.15 times larger with rounded corners over a dimmed screen, with a
   250-point sheet of `CupertinoContextMenuAction`s under it (beside it in landscape), placed

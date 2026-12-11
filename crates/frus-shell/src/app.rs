@@ -21407,3 +21407,62 @@ mod cupertino_context_menu_tests {
         assert_eq!(d.app().shared, 0);
     }
 }
+
+/// A flow through the shell (milestone 925): its child is painted where the function says
+/// from the application's state, and pressed there.
+#[cfg(test)]
+mod flow_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Flow, FlowTransform, Point, Text, Theme, Widget};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Move,
+    }
+
+    #[derive(Default)]
+    struct Page {
+        moved: usize,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, _: Msg) -> Command<Msg> {
+            self.moved += 1;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            let x = 40.0 + 100.0 * self.moved as f32;
+            Box::new(
+                Flow::new(move |flow| flow.paint_child(0, FlowTransform::translate(x, 60.0)))
+                    .width(400.0)
+                    .height(300.0)
+                    .child(frus_widgets::GestureDetector::new(Text::new("Go")).on_tap(Msg::Move)),
+            )
+        }
+    }
+
+    #[test]
+    fn the_child_is_painted_and_pressed_where_the_state_puts_it() {
+        let mut d = Driver::new(Page::default(), 400.0, 300.0);
+        d.run(0.1);
+        let at = |d: &Driver<Page>| {
+            d.texts()
+                .into_iter()
+                .find(|(t, _)| t == "Go")
+                .map(|(_, r)| Point::new(r.x, r.y))
+                .expect("shown")
+        };
+        assert_eq!(at(&d), Point::new(40.0, 60.0));
+        assert!(d.tap_text("Go"));
+        d.run(0.1);
+        assert_eq!(d.app().moved, 1);
+        assert_eq!(at(&d), Point::new(140.0, 60.0));
+        assert!(d.tap_text("Go"));
+        d.run(0.1);
+        assert_eq!(d.app().moved, 2, "pressed where it moved to");
+    }
+}
