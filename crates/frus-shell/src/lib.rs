@@ -39,6 +39,8 @@ mod android_autofill;
 #[cfg(android)]
 mod android_clipboard;
 #[cfg(android)]
+mod android_contacts;
+#[cfg(android)]
 mod android_device;
 #[cfg(android)]
 mod android_ime;
@@ -86,6 +88,10 @@ mod caret;
 mod command;
 // Watching the device's networks (milestone 777).
 mod connectivity;
+// Picking a contact (milestone 935).
+pub mod contacts;
+#[cfg(web)]
+mod contacts_web;
 mod data_dir;
 /// A SQLite database in the application's data folder (feature `sqlite`, milestone 795).
 #[cfg(feature = "sqlite")]

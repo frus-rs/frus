@@ -12,7 +12,7 @@
 # FrusTextServices.java, the spell checker and the "process text" actions, milestone 829;
 # FrusProxy.java, Java calling Rust through any interface, milestone 839;
 # FrusMemory.java, the system's memory signals, milestone 840; FrusNfc.java, NFC tags,
-# milestone 934) into one
+# milestone 934; FrusContacts.java, the contact picker, milestone 935) into one
 # embedded dex, and the web views of milestone 799 (dev.frus.webview) into a second one.
 # Only re-run this when a Java file changes; the resulting dex is checked in
 # (crates/frus-shell/assets/frus_input.dex) so that `cargo apk` never needs javac.

@@ -376,6 +376,33 @@ soon).
 | Web | Web NFC (`NDEFReader`), in Chrome on Android only: NDEF tags only, after the browser asks the person. Start the scan from a tap. |
 | iOS, desktop | `NfcError::Unsupported` for now. |
 
+## Picking a contact
+
+`frus::contacts::pick` opens the system's contact picker and answers what the person picked,
+or `None` when they backed out. The application never reads the address book: it gets the one
+entry chosen, holding only the fields it asked for, and needs no permission.
+
+```rust,no_run
+use frus::contacts::{self, Field};
+
+# async fn invite() -> Result<(), contacts::ContactsError> {
+if let Some(friend) = contacts::pick(&[Field::Name, Field::Phone]).await? {
+    println!("{:?} at {:?}", friend.name, friend.phones);
+}
+# Ok(()) }
+```
+
+On Android, asking for phone numbers alone (with or without the name) lists numbers and the
+person picks one; the same goes for email addresses. Asking for several kinds lists whole
+contacts: the name always comes back, the numbers and addresses only when the application also
+holds `READ_CONTACTS`. One picker opens at a time; a second `pick` meanwhile fails with `Busy`.
+
+| Platform | What it uses |
+| --- | --- |
+| Android | The contacts application, through `ACTION_PICK`. |
+| Web | The Contact Picker API, in Chrome on Android only. Call `pick` from a tap. |
+| iOS, desktop | `ContactsError::Unsupported` for now; `contacts::is_supported()` says so. |
+
 ## Which network
 
 `frus::connectivity()` says which network the device is on: `None`, `Wifi`, `Cellular`,

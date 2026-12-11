@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **Picking a contact** (J935). `frus::contacts::pick(&fields)` opens the system's contact
+  picker and answers the contact the person picked (name, phone numbers, email and postal
+  addresses, only the fields asked for), or `None`. No permission is needed. Android through
+  the contacts application, the web through the Contact Picker API.
+
 - **NFC tags** (J934). `frus::nfc`: `scan()` reads the tags held to the device (identifier,
   technologies, NDEF message), `write(&message)` writes to the next one (formatting a blank
   tag), `availability()` and `open_settings()`. `NdefMessage` and `NdefRecord` read and write

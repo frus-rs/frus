@@ -269,6 +269,18 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Picking a contact** (milestone 935): `frus::contacts::pick(&[Field::Phone])` opens the
+/// system's contact picker and answers what the user picked; no permission is needed.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::contacts::ContactsError> {
+/// use frus::contacts::Field;
+/// if let Some(contact) = frus::contacts::pick(&[Field::Name, Field::Phone]).await? {
+///     println!("{:?}", contact.phones);
+/// }
+/// # Ok(()) }
+/// ```
+pub use frus_shell::contacts;
 /// **Game controllers** (milestone 933): `frus::gamepad::watch()` for their events,
 /// `gamepads()` and `state(id)` for a game that reads its input once a frame.
 ///
