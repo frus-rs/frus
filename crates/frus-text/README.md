@@ -13,7 +13,8 @@ the text is and where its lines break. See
 - `add_font`, `set_default_family`, `set_monospace_family`: registering an application's
   own faces.
 - The `bundled-sans`, `bundled-italic`, `bundled-mono` and `bundled-arabic` features, all
-  on by default: the faces compiled in. Dropping one never panics; see *Fonts, and what
+  on by default: the faces compiled in. `bundled-emoji`, off by default, adds a monochrome
+  emoji face for platforms with no colour one, the web among them. Dropping one never panics; see *Fonts, and what
   they weigh* in
   [the getting-started guide](https://github.com/frus-rs/frus/blob/master/docs/getting-started.md).
 

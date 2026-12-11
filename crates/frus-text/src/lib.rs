@@ -87,6 +87,11 @@ const DEJAVU_MONO: &[u8] = frus_macros::include_font!("../assets/DejaVuSansMono.
 const NOTO_ARABIC: &[u8] = frus_macros::include_font!("../assets/NotoNaskhArabic-Regular.ttf");
 #[cfg(feature = "bundled-arabic")]
 const NOTO_ARABIC_BOLD: &[u8] = frus_macros::include_font!("../assets/NotoNaskhArabic-Bold.ttf");
+/// The monochrome emoji (milestone 927), the last resort for an emoji where the platform has
+/// no colour emoji face — the web, a desktop without one installed. Loaded after everything
+/// else, so a platform's colour face, found first, is the one drawn wherever there is one.
+#[cfg(feature = "bundled-emoji")]
+const NOTO_EMOJI: &[u8] = frus_macros::include_font!("../assets/NotoEmoji.ttf");
 
 /// The bundled fonts' internal family names; they must match the TTFs.
 #[cfg(feature = "bundled-sans")]
@@ -954,6 +959,10 @@ fn build_font_system() -> FontSystem {
     for face in EXTRA_FONTS.lock().expect("font registry").iter() {
         db.load_font_data(face.clone());
     }
+    // The monochrome emoji last: an emoji goes to the first face whose name says `Emoji`,
+    // and a platform's colour face, or one the application registered, comes before it.
+    #[cfg(feature = "bundled-emoji")]
+    db.load_font_data(NOTO_EMOJI.to_vec());
     // Nothing loaded draws default text: the platform's own sans, rather than a blank
     // screen.
     #[cfg(target_os = "android")]
@@ -2966,6 +2975,82 @@ mod tests {
             .expect("a glyph for the emoji");
         assert_eq!(font, emoji_face, "the emoji comes from the emoji face");
         assert_ne!(glyph, 0, "and is a real glyph, not the empty box");
+    }
+
+    /// The face and glyph the emoji in `text` is drawn with, in a font system over `db`.
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn emoji_glyph(
+        db: cosmic_text::fontdb::Database,
+        text: &str,
+        emoji: char,
+    ) -> (cosmic_text::fontdb::ID, u16) {
+        let mut fs = FontSystem::new_with_locale_and_db("en-TG".to_string(), db);
+        let at = text.find(emoji).expect("the emoji");
+        let mut buffer = Buffer::new(&mut fs, Metrics::new(40.0, 48.0));
+        buffer.set_size(None, None);
+        buffer.set_text(
+            text,
+            &Attrs::new().family(family_for(text)),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fs, false);
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .find(|glyph| glyph.start == at)
+            .map(|glyph| (glyph.font_id, glyph.glyph_id))
+            .expect("a glyph for the emoji")
+    }
+
+    /// **With no colour emoji face, the bundled one draws the emoji** (milestone 927): the web's
+    /// arrangement — the bundled faces and nothing from the platform — where an emoji was a box.
+    #[test]
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn with_no_platform_emoji_face_the_bundled_one_draws_the_emoji() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(DEJAVU_SANS.to_vec());
+        db.load_font_data(NOTO_EMOJI.to_vec());
+        db.set_sans_serif_family(SANS_FAMILY);
+        let bundled = db
+            .faces()
+            .find(|face| face.post_script_name.contains("Emoji"))
+            .map(|face| face.id)
+            .expect("the bundled emoji face");
+        // The waving hand, the party popper, the pizza: none of them in the text face.
+        for emoji in ['\u{1F44B}', '\u{1F389}', '\u{1F355}'] {
+            let (font, glyph) = emoji_glyph(db.clone(), &format!("Hi {emoji} there"), emoji);
+            assert_eq!(font, bundled, "{emoji} from the bundled face");
+            assert_ne!(glyph, 0, "{emoji} is a real glyph, not the box");
+        }
+        // The text face's own emoticons keep coming from it, a real glyph either way.
+        let (_, glyph) = emoji_glyph(db, "Hi \u{1F600}", '\u{1F600}');
+        assert_ne!(glyph, 0);
+    }
+
+    /// **A platform's colour face wins over the bundled one** (milestone 927), loaded first as
+    /// the font system loads them: the bundled face is only the last resort. It needs a colour
+    /// emoji font to load; Windows ships one, and elsewhere the test says so and passes.
+    #[test]
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn a_platform_colour_face_wins_over_the_bundled_emoji() {
+        let colour = std::path::Path::new("C:\\Windows\\Fonts\\seguiemj.ttf");
+        if !colour.exists() {
+            eprintln!("no colour emoji font at {}; skipped", colour.display());
+            return;
+        }
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_file(colour).expect("the colour emoji font");
+        db.load_font_data(DEJAVU_SANS.to_vec());
+        db.load_font_data(NOTO_EMOJI.to_vec());
+        db.set_sans_serif_family(SANS_FAMILY);
+        let platform = db
+            .faces()
+            .find(|face| face.post_script_name.contains("Segoe"))
+            .map(|face| face.id)
+            .expect("the colour face");
+        let (font, _) = emoji_glyph(db, "Hi \u{1F44B}", '\u{1F44B}');
+        assert_eq!(font, platform, "the colour face, not the bundled one");
     }
 
     /// The escape key's symbol on an Apple keyboard, `⎋` (U+238B), which shortcut labels draw:

@@ -27,4 +27,6 @@ resvg = { version = "0.49", default-features = false, features = ["text"] }
 # Lottie animations, drawn on the GPU.
 frus-lottie = { path = "../frus-lottie" }
 # Registering a test font and asking where lines break (milestone 784).
-frus-text = { path = "../frus-text" }
+# With the bundled emoji face, for emoji with no platform emoji face (milestone 927): it is the
+# last resort, so a golden that draws no emoji never reaches it.
+frus-text = { path = "../frus-text", features = ["bundled-emoji"] }

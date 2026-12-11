@@ -805,6 +805,7 @@ nothing, and the console says why.
 | `bundled-italic` | its oblique faces                | 1.3 MB |
 | `bundled-mono`   | the monospace face               | 343 kB |
 | `bundled-arabic` | Arabic (Naskh), regular and bold | 357 kB |
+| `bundled-emoji`  | monochrome emoji, **off by default** | 1.9 MB |
 
 Turning one off is never a crash: italic text renders upright, a script with no face
 falls back to the sans, and with no sans at all frus asks the platform for its own. On

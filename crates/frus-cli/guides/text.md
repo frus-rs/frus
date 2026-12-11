@@ -123,6 +123,7 @@ missing on a platform with few fonts. Each is a cargo feature of `frus`, all on 
 | `bundled-italic` | DejaVu Sans Oblique and Bold Oblique | about 1.3 MB | italic is drawn upright |
 | `bundled-mono` | DejaVu Sans Mono | about 340 KB | monospace falls back to the default family |
 | `bundled-arabic` | Noto Naskh Arabic, regular and bold | about 360 KB | Arabic cannot be shaped on Android |
+| `bundled-emoji` (off by default) | Noto Emoji, monochrome | about 1.9 MB | an emoji with no colour face to draw it is a box |
 | `dictionary-line-breaks` | word dictionaries for Thai, Lao, Khmer and Myanmar | about 1.1 MB | those scripts break only at spaces |
 
 An application that brings its own font can drop the ones it does not need. Turning the
@@ -137,6 +138,14 @@ Dropping a face never panics: text falls back to the next font that has its lett
 **A character none of your fonts has** is drawn by the platform's own font for its script on
 the desktop and on Android. The **web** has no such fallback: register a face for every script a
 web build shows, or its characters are drawn as boxes.
+
+**Emoji are drawn by the platform's colour emoji face**, which frus does not bundle: it is the
+platform's own look, and its largest font. Android, Windows, macOS and iOS ship one; a Linux
+desktop has one when a package such as `fonts-noto-color-emoji` is installed; **the web has
+none**. Where there is none, an emoji is a box. Turn on `bundled-emoji` to draw it instead in
+the monochrome Noto Emoji, in the text's colour. It is only the last resort: wherever the
+platform has a colour face, or the application registered an emoji font with `add_font`, that
+face is used.
 
 ### Your own font
 

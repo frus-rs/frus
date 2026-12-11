@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Emoji where the platform has no emoji face** (J927). A new cargo feature,
+  `bundled-emoji` (off by default, about 1.9 MB), carries the monochrome Noto Emoji as the last
+  resort for an emoji: on the web, and on a Linux desktop with no emoji package, emoji were
+  empty boxes; with it they are drawn in the text's colour. A platform's colour face, or one
+  the application registers, still wins wherever there is one. The text guide now says where
+  emoji come from on each platform.
 - **`TwoDimensionalScrollView`** (J926). A grid of `rows` × `columns` cells that scrolls
   both ways and builds only the cells in view, each at its row's height and its column's
   width: one extent for all (`row_extent`, `column_extent`; 48 and 96 by default) or one per

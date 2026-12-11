@@ -21,6 +21,7 @@ bundled-sans = ["frus-text/bundled-sans"]
 bundled-italic = ["frus-text/bundled-italic"]
 bundled-mono = ["frus-text/bundled-mono"]
 bundled-arabic = ["frus-text/bundled-arabic"]
+bundled-emoji = ["frus-text/bundled-emoji"]
 dictionary-line-breaks = ["frus-text/dictionary-line-breaks"]
 # Android (milestone 800): video and camera frames imported into Vulkan as hardware buffers,
 # without a copy. Off by default, so that an application with no video pays no byte for it.
