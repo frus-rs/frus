@@ -21299,3 +21299,111 @@ mod cupertino_scrollbar_tests {
         assert_eq!(thumb(&d).expect("shown").width, 3.0);
     }
 }
+
+/// The Apple-style context menu through the shell (milestone 924): held, the widget opens the
+/// menu over its own box; an action sends its message; a tap on the dimmed screen closes it.
+#[cfg(test)]
+mod cupertino_context_menu_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Color, Container, CupertinoContextMenu, CupertinoContextMenuAction,
+        CupertinoContextMenuState, Flex, Padding, Point, Rect, SizedBox, Text, Theme, Widget,
+    };
+
+    const W: f32 = 400.0;
+    const H: f32 = 800.0;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Menu(CupertinoContextMenuState),
+        Share,
+    }
+
+    #[derive(Default)]
+    struct Page {
+        menu: CupertinoContextMenuState,
+        shared: usize,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) -> Command<Msg> {
+            match msg {
+                Msg::Menu(state) => self.menu = state,
+                Msg::Share => {
+                    self.shared += 1;
+                    self.menu = CupertinoContextMenuState::closed();
+                }
+            }
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            Box::new(
+                Flex::column()
+                    .width(W)
+                    .height(H)
+                    .child(SizedBox::empty().height(300.0))
+                    .child(Padding::new(
+                        frus_widgets::Insets::new(0.0, 0.0, 0.0, 150.0),
+                        CupertinoContextMenu::new(
+                            Container::new()
+                                .width(100.0)
+                                .height(100.0)
+                                .color(Color::rgb(1.0, 0.0, 0.0)),
+                            &self.menu,
+                            Msg::Menu,
+                        )
+                        .action(
+                            CupertinoContextMenuAction::new(Text::new("Share"))
+                                .on_pressed(Msg::Share),
+                        ),
+                    )),
+            )
+        }
+    }
+
+    fn held() -> Driver<Page> {
+        let mut d = Driver::new(Page::default(), W, H);
+        d.run(0.2);
+        let at = Point::new(200.0, 350.0);
+        d.press(at);
+        d.run(0.5);
+        assert!(d.hold_deadline(), "the hold opens the menu");
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+        d
+    }
+
+    #[test]
+    fn held_it_opens_over_the_widget_s_box() {
+        let d = held();
+        assert_eq!(
+            d.app().menu.rect(),
+            Some(Rect::new(150.0, 300.0, 100.0, 100.0))
+        );
+        assert!(
+            d.texts().iter().any(|(t, _)| t == "Share"),
+            "the sheet is shown"
+        );
+    }
+
+    #[test]
+    fn an_action_sends_its_message_and_the_dimmed_screen_closes_it() {
+        let mut d = held();
+        assert!(d.tap_text("Share"));
+        d.run(0.3);
+        assert_eq!(d.app().shared, 1);
+        assert!(!d.app().menu.is_open());
+
+        let mut d = held();
+        d.press(Point::new(20.0, 20.0));
+        d.release(Point::new(20.0, 20.0));
+        d.run(0.3);
+        assert!(!d.app().menu.is_open());
+        assert_eq!(d.app().shared, 0);
+    }
+}

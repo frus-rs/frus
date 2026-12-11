@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **The Apple-style context menu, `CupertinoContextMenu`** (J924). Held, the widget it
+  wraps is shown up to 1.15 times larger with rounded corners over a dimmed screen, with a
+  250-point sheet of `CupertinoContextMenuAction`s under it (beside it in landscape), placed
+  against the widget's start, middle or end after where it is on the screen and held inside
+  what the screen shows. A tap on the dimmed screen, Back or Escape closes it; the sheet
+  scrolls where the screen is too short. An action has a 16-point label, an optional 21-point
+  icon at its end, a semibold `default_action` and a red `destructive` look, and greys while
+  held. `preview` shows something else in the widget's stead. The open state lives in the
+  application, as a `CupertinoContextMenuState`.
 - **The Apple-style scrollbar, `CupertinoScrollbar`** (J923). Under an iOS or macOS theme
   every scrollbar now takes the Apple style: a thumb 3 points thick and 3 clear of the edge
   and of either end, corners of 1.5, at least 36 long, black at 35 % (white at 50 % in the

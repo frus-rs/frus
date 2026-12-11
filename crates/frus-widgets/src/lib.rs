@@ -60,6 +60,8 @@ mod crossfade;
 mod cupertinoactivity;
 mod cupertinobutton;
 mod cupertinocolors;
+mod cupertinocontextmenu;
+mod cupertinocontextmenuaction;
 mod cupertinodialog;
 mod cupertinoformsection;
 mod cupertinolistsection;
@@ -420,6 +422,8 @@ pub use cupertinobutton::{
 pub use cupertinocolors::{
     CupertinoColors, CupertinoDynamicColor, CupertinoUserInterfaceLevelData,
 };
+pub use cupertinocontextmenu::{CupertinoContextMenu, CupertinoContextMenuState};
+pub use cupertinocontextmenuaction::CupertinoContextMenuAction;
 pub use cupertinodialog::{
     CupertinoActionSheet, CupertinoActionSheetAction, CupertinoAlertDialog, CupertinoDialogAction,
     CUPERTINO_ALERT_WIDTH, CUPERTINO_MODAL_BARRIER,
