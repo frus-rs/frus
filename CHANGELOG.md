@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **`TwoDimensionalScrollView`** (J926). A grid of `rows` × `columns` cells that scrolls
+  both ways and builds only the cells in view, each at its row's height and its column's
+  width: one extent for all (`row_extent`, `column_extent`; 48 and 96 by default) or one per
+  index (`row_extents`, `column_extents`). A drag (diagonal too), the wheel and the keyboard
+  move it along both axes, with a scrollbar on each axis that scrolls. A grid of ten thousand
+  by ten thousand costs the cells on the screen. Widgets gain the `virtual_grid` hook.
 - **`Flow`** (J925). Children laid out once and painted where a function says, at paint
   time: `FlowContext::paint_child(i, FlowTransform)` moves a child, scales and turns it about
   a pivot (its top left by default) and fades it; a child never painted is not shown and

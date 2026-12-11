@@ -21466,3 +21466,64 @@ mod flow_tests {
         assert_eq!(d.app().moved, 2, "pressed where it moved to");
     }
 }
+
+/// A grid scrolling both ways through the shell (milestone 926): a finger dragged across and
+/// up brings other cells into view, in both directions at once.
+#[cfg(test)]
+mod two_dimensional_scroll_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Point, Text, Theme, TwoDimensionalScrollView, Widget};
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                TwoDimensionalScrollView::new(500, 500, |row, column| {
+                    Text::new(format!("{row}:{column}"))
+                })
+                .row_extent(40.0)
+                .column_extent(80.0),
+            )
+        }
+    }
+
+    fn shown(d: &Driver<Page>, cell: &str) -> bool {
+        d.texts().iter().any(|(t, _)| t == cell)
+    }
+
+    #[test]
+    fn a_diagonal_drag_moves_it_along_both_axes() {
+        let mut d = Driver::new(Page, 400.0, 400.0);
+        d.run(0.1);
+        assert!(shown(&d, "0:0"));
+        assert!(!shown(&d, "10:10"));
+        let from = Point::new(350.0, 350.0);
+        d.press(from);
+        for k in 1..=10 {
+            let step = 30.0 * k as f32;
+            d.move_to(Point::new(from.x - step, from.y - step));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x - 300.0, from.y - 300.0));
+        d.run(1.0);
+        assert!(!shown(&d, "0:0"), "the first cell went out of view");
+        let moved = d
+            .texts()
+            .into_iter()
+            .filter_map(|(t, _)| {
+                let (r, c) = t.split_once(':')?;
+                Some((r.parse::<usize>().ok()?, c.parse::<usize>().ok()?))
+            })
+            .collect::<Vec<_>>();
+        assert!(moved.iter().any(|(r, _)| *r >= 5), "down: {moved:?}");
+        assert!(moved.iter().any(|(_, c)| *c >= 3), "across: {moved:?}");
+    }
+}

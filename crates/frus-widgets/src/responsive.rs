@@ -418,6 +418,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.virtual_list(viewport))
     }
 
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        self.inner.as_ref().and_then(|w| w.virtual_grid())
+    }
+
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
         self.inner.as_ref().and_then(|w| w.page_view())
     }

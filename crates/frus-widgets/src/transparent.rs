@@ -582,6 +582,10 @@ macro_rules! forward_transparent {
                 self.inner.virtual_list(viewport)
             }
 
+            fn virtual_grid(&self) -> Option<$crate::twodimensional::VirtualGrid<'_, Msg>> {
+                self.inner.virtual_grid()
+            }
+
             fn page_view(&self) -> Option<$crate::pageview::PagedView<'_, Msg>> {
                 self.inner.page_view()
             }

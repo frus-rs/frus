@@ -1125,6 +1125,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// If the widget is a **two-dimensional virtualised view** (milestone 926), returns its
+    /// description: its rows and columns, their extents and the cell factory. Only the cells
+    /// in view are built.
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        None
+    }
+
     /// If the widget is a **paged view**, returns its description (page count,
     /// axis, factory). Like a virtualised list, only the visible pages are built.
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
@@ -2651,6 +2658,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn virtual_list(&self, viewport: frus_core::Size) -> Option<crate::list::VirtualList<'_, Msg>> {
         (**self).virtual_list(viewport)
+    }
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        (**self).virtual_grid()
     }
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
         (**self).page_view()

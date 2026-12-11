@@ -858,6 +858,7 @@ fn plain_node<Msg>(widget: &dyn Widget<Msg>) -> bool {
         // Only *whether*, never *what*: these two ask if the widget windows its
         // children at all, and a size it will not read is the honest argument.
         || widget.virtual_list(Size::ZERO).is_some()
+        || widget.virtual_grid().is_some()
         || widget.sliver_view().is_some()
         || widget.page_view().is_some()
         || widget.overflow_box().is_some()
@@ -3547,6 +3548,7 @@ fn build_layout_node<'a, Msg>(
         || widget.fitted().is_some()
         || widget.navigator().is_some()
         || widget.virtual_list(Size::ZERO).is_some()
+        || widget.virtual_grid().is_some()
         || widget.sliver_view().is_some()
         || widget.page_view().is_some()
         || widget.stack()
@@ -6699,6 +6701,120 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         offset: offset_x,
                         max: max_x,
                         reverse: reverse.0,
+                        asked: widget.scrollbars(),
+                        visible: widget.thumb_visibility(),
+                    },
+                );
+            }
+        } else if let Some(grid) = widget.virtual_grid() {
+            // A grid virtualised along both axes (milestone 926): only the cells that reach
+            // into the window are built, laid out at their row's height and their column's
+            // width, and walked where the two offsets put them.
+            let viewport = draw_rect;
+            let content_clip = clip.intersect(viewport);
+            let rows = grid.rows_lines();
+            let columns = grid.columns_lines();
+            let max_x = (columns.total() - viewport.width).max(0.0);
+            let max_y = (rows.total() - viewport.height).max(0.0);
+            let (offset_x, offset_y) = self
+                .runtime
+                .scroll_offset_within(id, (max_x, max_y))
+                .unwrap_or((0.0, 0.0));
+            self.scrollables.push(Scrollable {
+                id,
+                viewport,
+                max_x,
+                max_y,
+                axis: crate::scroll::Axis::Both,
+                physics: region_physics(widget, &self.theme),
+                keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
+                overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
+                fling: crate::ScrollConfiguration::of()
+                    .velocity_tracker(&self.theme)
+                    .strategy(),
+                refresh: self.refresh_host,
+                page: None,
+                reverse_x: false,
+                reverse_y: false,
+                host: self.scroll_host,
+                keep_visible: None,
+            });
+            self.semantics.note_scroll(
+                id,
+                viewport.intersect(clip),
+                frus_core::SemanticsScroll {
+                    offset: (offset_x, offset_y),
+                    max: (max_x, max_y),
+                },
+            );
+            let runtime: &'a Runtime = self.runtime;
+            let outer = self.scroll_host.replace(id);
+            if content_clip.width > 0.0 && content_clip.height > 0.0 {
+                // The window, in the grid's own coordinates.
+                let left = content_clip.x - viewport.x + offset_x;
+                let top = content_clip.y - viewport.y + offset_y;
+                for row in rows.range(top, top + content_clip.height) {
+                    for column in columns.range(left, left + content_clip.width) {
+                        let cell = (grid.build)(row, column);
+                        let index = row.wrapping_mul(grid.columns).wrapping_add(column);
+                        let cell_id = child_id(id, index, cell.as_ref());
+                        let (width, height) = (columns.extent(column), rows.extent(row));
+                        let cell_rects = {
+                            let _row = runtime.states.enter_row(cell_id, true);
+                            build_deferred_at(cell.as_ref(), cell_id, &self.theme, runtime);
+                            self.cached_rects(
+                                cell_id,
+                                cell.as_ref(),
+                                Constraints {
+                                    tight: true,
+                                    ..Constraints::scroll(width, height, false, false)
+                                },
+                            )
+                        };
+                        let cell = self.keep(cell, cell_id);
+                        let mut cell_index = 0;
+                        let _row = runtime.states.enter_row(cell_id, false);
+                        self.walk(
+                            cell,
+                            cell_id,
+                            (
+                                viewport.x + columns.start(column) - offset_x,
+                                viewport.y + rows.start(row) - offset_y,
+                            ),
+                            content_clip,
+                            &cell_rects,
+                            &mut cell_index,
+                        );
+                    }
+                }
+            }
+            self.scroll_host = outer;
+            self.scene.set_clip(clip);
+            self.add_overscroll_glow(id, viewport);
+            if max_y > 0.0 {
+                self.add_scrollbar(
+                    id,
+                    viewport,
+                    Bar {
+                        vertical: true,
+                        offset: offset_y,
+                        max: max_y,
+                        reverse: false,
+                        asked: widget.scrollbars(),
+                        visible: widget.thumb_visibility(),
+                    },
+                );
+            }
+            if max_x > 0.0 {
+                self.add_scrollbar(
+                    id,
+                    viewport,
+                    Bar {
+                        vertical: false,
+                        offset: offset_x,
+                        max: max_x,
+                        reverse: false,
                         asked: widget.scrollbars(),
                         visible: widget.thumb_visibility(),
                     },

@@ -277,6 +277,7 @@ mod transform;
 mod transitions;
 pub(crate) mod transparent;
 mod tree;
+mod twodimensional;
 mod twopane;
 mod ui;
 mod undo;
@@ -793,6 +794,7 @@ pub use transitions::{
     ScaleTransition, SizeTransition, SlideFrom, SlideTransition,
 };
 pub use tree::Tree;
+pub use twodimensional::{TwoDimensionalScrollView, VirtualGrid};
 pub use twopane::TwoPane;
 pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
