@@ -2012,6 +2012,7 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "js-sys",
+ "libc",
  "log",
  "ndk-context",
  "notify-rust",

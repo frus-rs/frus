@@ -269,6 +269,18 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Game controllers** (milestone 933): `frus::gamepad::watch()` for their events,
+/// `gamepads()` and `state(id)` for a game that reads its input once a frame.
+///
+/// ```no_run
+/// use frus::gamepad::{self, Button};
+///
+/// for pad in gamepad::gamepads() {
+///     let jump = gamepad::state(pad.id).is_some_and(|s| s.pressed(Button::South));
+///     # let _ = jump;
+/// }
+/// ```
+pub use frus_shell::gamepad;
 /// **Haptic feedback** (milestone 777): `frus::haptics::light()`, `medium()`, `heavy()`,
 /// `selection()`, `success()`, `warning()`, `error()` and `vibrate(duration)`.
 ///

@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Game controllers** (J933). `frus::gamepad`: `gamepads()`, `state(id)` and `watch()` for
+  events (connected, disconnected, pressed, released, a trigger changed, a stick moved), one
+  layout for every pad (face buttons named by position, sticks right and up positive, a round
+  dead zone). Windows through `Windows.Gaming.Input`, Linux through the kernel's event devices,
+  the web through the Gamepad API; Android, iOS and macOS answer `Unsupported` for now. Read
+  only while a watch lives.
+
 - **SVG blend modes and component transfers** (J932). A group's `mix-blend-mode` is drawn, the
   picture then painted in a layer of its own so it blends with nothing outside it; `feBlend` in
   every mode when the filter works in sRGB; `feComponentTransfer` when its functions are

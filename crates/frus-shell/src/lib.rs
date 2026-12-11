@@ -95,6 +95,12 @@ mod devtools;
 mod file_dialog;
 mod file_drop;
 mod frame_stats;
+// Game controllers (milestone 933).
+pub mod gamepad;
+#[cfg(target_os = "linux")]
+mod gamepad_linux;
+#[cfg(web)]
+mod gamepad_web;
 mod gesture;
 mod gpu_pass;
 mod headless;

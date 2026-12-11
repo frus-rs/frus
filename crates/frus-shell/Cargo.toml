@@ -238,6 +238,8 @@ global-hotkey = { version = "0.9.0", optional = true }
 # The tray icon on Linux and the BSDs: the desktop's status area through D-Bus (`ksni`), not the
 # older indicator library a desktop may not have.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))'.dependencies]
+# The game controllers on Linux (milestone 933): the event devices' `ioctl`s. Already in the tree.
+libc = "0.2"
 tray-icon = { version = "0.27.0", optional = true, default-features = false, features = ["ksni"] }
 
 # The secure store (feature `secure-store`) on Linux: the desktop's Secret Service over D-Bus
@@ -272,9 +274,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 image = { workspace = true, optional = true }
 # The taskbar (feature `taskbar`): its button's progress and overlay, a COM interface the raw
 # bindings below do not carry; the system's share window (milestone 775), a WinRT interface;
-# and the connectivity (milestone 777): the connection profile Windows uses for the internet,
-# and its network events.
-windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Foundation", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# the connectivity (milestone 777): the connection profile Windows uses for the internet, and
+# its network events; and the game controllers (milestone 933).
+windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Foundation", "Gaming_Input", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The share window's list of files, and waiting for a file to be found (milestone 775).
 windows-collections = "0.101"
 # The media engine's callback (feature `video`, milestone 797): `#[implement]` names this crate.
@@ -321,6 +323,9 @@ web-sys = { version = "0.3", features = [
     "Window",
     # `navigator.languages`: the reader's preferred languages, in order (milestone 454).
     "Navigator",
+    # The game controllers (milestone 933): `navigator.getGamepads()`.
+    "Gamepad",
+    "GamepadButton",
     # `navigator.clipboard`: copy and paste (milestone 526, #17).
     "Clipboard",
     # The address bar and the browser history (deep links): `location`, `history`, the base URL
