@@ -86,6 +86,20 @@ const MIN_THUMB: f32 = 48.0;
 /// surface rather than declared.
 /// The gap between the thumb and the edge of the viewport (`scrollbar.dart:14`).
 const BAR_MARGIN: f32 = 2.0;
+/// The Apple style's thumb (`cupertino/scrollbar.dart:14-31`, `:99-110`): 3 thick and 8
+/// while held, 3 clear of the edge and of either end, corners of 1.5 and 4 held, at least
+/// 36 long, black at 35 % and white at 50 % in the dark.
+const APPLE_BAR_SIZE: f32 = 3.0;
+const APPLE_BAR_SIZE_HELD: f32 = 8.0;
+const APPLE_BAR_MARGIN: f32 = 3.0;
+const APPLE_MAIN_AXIS_MARGIN: f32 = 3.0;
+const APPLE_BAR_RADIUS: f32 = 1.5;
+const APPLE_BAR_RADIUS_HELD: f32 = 4.0;
+const APPLE_MIN_THUMB: f32 = 36.0;
+const APPLE_THUMB: crate::CupertinoDynamicColor = crate::CupertinoDynamicColor::with_brightness(
+    Color::from_argb_u32(0x59000000),
+    Color::from_argb_u32(0x80FFFFFF),
+);
 const THUMB_ON_DARK: f32 = 0.30;
 const THUMB_ON_LIGHT: f32 = 0.10;
 /// And under a pointer (`scrollbar.dart:245`, `:239`) — a five-fold change on a light
@@ -226,12 +240,70 @@ pub struct Scrollable {
     /// What a finger dragging this area does to the focus (milestone 750): the area's own
     /// [`Widget::keyboard_dismiss_behavior`], else its scroll behaviour's.
     pub keyboard_dismiss: crate::KeyboardDismissBehavior,
+    /// How long this area's scrollbar waits after it stops before going, and how long it
+    /// takes to come and go: its theme's, read where the area is laid out (milestone 923).
+    pub scrollbar_timing: ScrollbarTiming,
     /// The scroll region this one sits **inside**, when there is one.
     ///
     /// Scroll areas nest — a sideways strip inside a page that scrolls down — and
     /// bringing something into view means moving every one of them, from the nearest
     /// outwards. Identities are hashes and carry no ancestry, so the walk records it.
     pub host: Option<WidgetId>,
+}
+
+/// **When a scrollbar comes and goes**: the seconds it waits after its area stops moving
+/// before it starts to go, and the seconds it takes to arrive or to leave.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScrollbarTiming {
+    /// Seconds from the last movement to the start of the fade.
+    pub time_to_fade: f32,
+    /// Seconds the fade in, or out, takes.
+    pub fade: f32,
+}
+
+impl Default for ScrollbarTiming {
+    /// The reference's: 0.6 seconds of wait, a 0.3-second fade (`scrollbar.dart:17-18`).
+    fn default() -> Self {
+        Self {
+            time_to_fade: BAR_TIME_TO_FADE,
+            fade: BAR_FADE,
+        }
+    }
+}
+
+/// How long a scrollbar waits after its area stops, before it starts to go
+/// (`scrollbar.dart:18`).
+const BAR_TIME_TO_FADE: f32 = 0.6;
+/// How long a scrollbar takes to arrive, and to leave (`scrollbar.dart:17`).
+const BAR_FADE: f32 = 0.3;
+/// The Apple style's (`cupertino/scrollbar.dart:16-17`): it waits 1.2 seconds and fades
+/// in 0.25.
+const APPLE_BAR_TIME_TO_FADE: f32 = 1.2;
+const APPLE_BAR_FADE: f32 = 0.25;
+
+/// Whether `theme` draws its scrollbars in the Apple style: its own word, else the
+/// platform's — iOS and macOS.
+pub(crate) fn apple_scrollbar(theme: &Theme) -> bool {
+    theme.widgets.scrollbar.cupertino.unwrap_or(matches!(
+        theme.platform,
+        frus_core::TargetPlatform::Ios | frus_core::TargetPlatform::MacOs
+    ))
+}
+
+/// The timing of a scrollbar laid out under `theme`.
+pub(crate) fn scrollbar_timing(theme: &Theme) -> ScrollbarTiming {
+    let bar = &theme.widgets.scrollbar;
+    let apple = apple_scrollbar(theme);
+    ScrollbarTiming {
+        time_to_fade: bar.time_to_fade.unwrap_or(if apple {
+            APPLE_BAR_TIME_TO_FADE
+        } else {
+            BAR_TIME_TO_FADE
+        }),
+        fade: bar
+            .fade_duration
+            .unwrap_or(if apple { APPLE_BAR_FADE } else { BAR_FADE }),
+    }
 }
 
 impl Scrollable {
@@ -6217,6 +6289,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             axis: crate::scroll::Axis::Vertical,
                             physics: region_physics(widget, &self.theme),
                             keyboard_dismiss: region_keyboard_dismiss(widget),
+                            scrollbar_timing: scrollbar_timing(&self.theme),
                             overscroll: crate::ScrollConfiguration::of()
                                 .overscroll_indicator(&self.theme),
                             fling: crate::ScrollConfiguration::of()
@@ -6514,6 +6587,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 host: None,
                 keep_visible: None,
                 keyboard_dismiss: Default::default(),
+                scrollbar_timing: scrollbar_timing(&self.theme),
             };
             // What the content asks to be kept in view — a tab bar's selected tab — in
             // the content's own coordinates, which is the only frame it can speak in.
@@ -6562,6 +6636,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 axis,
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
@@ -6731,6 +6806,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 },
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
@@ -7162,6 +7238,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 },
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
@@ -9141,29 +9218,74 @@ impl<Msg: Clone> Builder<'_, Msg> {
         // page; a permanent bar over the content is an affordance for a pointer that
         // cannot feel the edges. This drew one everywhere, on both axes, always.
         let behavior = crate::ScrollConfiguration::of().scrollbars(&self.theme);
-        if asked.unwrap_or(behavior) == crate::physics::Scrollbars::Never {
+        // A theme can ask for bars where the platform has none (a `CupertinoScrollbar`
+        // round a list on a phone); the area's own word still comes first.
+        let themed = self.theme.widgets.scrollbar.shown.map(|shown| {
+            if shown {
+                crate::physics::Scrollbars::Always
+            } else {
+                crate::physics::Scrollbars::Never
+            }
+        });
+        if asked.or(themed).unwrap_or(behavior) == crate::physics::Scrollbars::Never {
             return;
         }
+        // **In the Apple style** (milestone 923) the thumb is thinner, held clear of the
+        // track's ends too, grows while it is held, and is one colour.
+        let apple = apple_scrollbar(&self.theme);
+        let bar = &self.theme.widgets.scrollbar;
+        let end_margin =
+            bar.main_axis_margin
+                .unwrap_or(if apple { APPLE_MAIN_AXIS_MARGIN } else { 0.0 });
         let (track_start, track_len, content_len) = if vertical {
-            (viewport.y, viewport.height, viewport.height + max)
+            (
+                viewport.y + end_margin,
+                (viewport.height - 2.0 * end_margin).max(0.0),
+                viewport.height + max,
+            )
         } else {
-            (viewport.x, viewport.width, viewport.width + max)
+            (
+                viewport.x + end_margin,
+                (viewport.width - 2.0 * end_margin).max(0.0),
+                viewport.width + max,
+            )
         };
+        let fade = self.runtime.scrollbar_fade_of(id);
         // Every metric below is `theme ?? framework`. There is no per-call override for a
         // scrollbar — it is drawn by the walk, not by a widget a caller configured — so
         // the chain is two terms here rather than three.
-        let bar = &self.theme.widgets.scrollbar;
         // **Under an Android theme, the platform's own bar** (`scrollbar.dart:331`): half
         // as thick, flush with the edge, square-ended, an opaque grey at rest, and not
         // something a pointer takes hold of. The theme's platform decides it, as the
         // reference's does, so a theme set to Android draws it on any device.
-        let android = self.theme.platform == frus_core::TargetPlatform::Android;
-        let bar_size = bar
-            .thickness
-            .unwrap_or(if android { BAR_SIZE / 2.0 } else { BAR_SIZE });
-        let bar_margin = bar.margin.unwrap_or(if android { 0.0 } else { BAR_MARGIN });
+        let android = self.theme.platform == frus_core::TargetPlatform::Android && !apple;
+        let resting_size = bar.thickness.unwrap_or(if apple {
+            APPLE_BAR_SIZE
+        } else if android {
+            BAR_SIZE / 2.0
+        } else {
+            BAR_SIZE
+        });
+        let held_size = bar.thickness_while_dragging.unwrap_or(if apple {
+            APPLE_BAR_SIZE_HELD
+        } else {
+            resting_size
+        });
+        // A held thumb grows to its held size over a tenth of a second.
+        let grip = fade.grip.clamp(0.0, 1.0);
+        let bar_size = resting_size + (held_size - resting_size) * grip;
+        let bar_margin = bar.margin.unwrap_or(if apple {
+            APPLE_BAR_MARGIN
+        } else if android {
+            0.0
+        } else {
+            BAR_MARGIN
+        });
+        let min_thumb =
+            bar.min_thumb_length
+                .unwrap_or(if apple { APPLE_MIN_THUMB } else { MIN_THUMB });
         let thumb_len = (track_len * track_len / content_len)
-            .max(bar.min_thumb_length.unwrap_or(MIN_THUMB))
+            .max(min_thumb)
             .min(track_len);
         let travel = track_len - thumb_len;
         // Along a reversed axis the numbers run the other way, so the thumb does too:
@@ -9217,7 +9339,6 @@ impl<Msg: Clone> Builder<'_, Msg> {
         // **How present the bar is**, this frame. It arrives when the area moves and goes
         // again once the area has been still long enough; an area nobody has scrolled has
         // none at all. Unless it was asked to stay (`scrollbar.dart:214`).
-        let fade = self.runtime.scrollbar_fade_of(id);
         let opacity = if visible.unwrap_or(false) {
             1.0
         } else {
@@ -9259,17 +9380,33 @@ impl<Msg: Clone> Builder<'_, Msg> {
         } else {
             base.fade(rest)
         };
-        let color = if self.runtime.scrollbar_dragged == Some(id) {
+        let color = if apple && bar.thumb_color.is_none() && bar.opacity.is_none() {
+            // The Apple thumb is one colour, held or not (`cupertino/scrollbar.dart:21`).
+            APPLE_THUMB.resolve(&self.theme)
+        } else if self.runtime.scrollbar_dragged == Some(id) {
             base.fade(grabbed)
         } else {
             idle.lerp(base.fade(warm), fade.hover.clamp(0.0, 1.0))
         };
+        let resting_radius = bar.radius.unwrap_or(if apple {
+            APPLE_BAR_RADIUS
+        } else if android {
+            0.0
+        } else {
+            resting_size * 0.5
+        });
+        let held_radius = bar.radius_while_dragging.unwrap_or(if apple {
+            APPLE_BAR_RADIUS_HELD
+        } else if bar.radius.is_some() || android {
+            resting_radius
+        } else {
+            held_size * 0.5
+        });
         if opacity > 0.0 {
             self.scene.draw_rect(
                 thumb,
                 color.fade(opacity),
-                bar.radius
-                    .unwrap_or(if android { 0.0 } else { bar_size * 0.5 }),
+                resting_radius + (held_radius - resting_radius) * grip,
                 0.0,
                 Color::TRANSPARENT,
             );
@@ -11421,6 +11558,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // Inside: nothing.
         assert_eq!(
@@ -11472,6 +11610,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // A box below the window: the content must move **up** by 60 either way. On a
         // reversed axis a rising offset pushes the content down (`content_origin` is
@@ -11502,6 +11641,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // A box at 400..500 has its middle at 450; the window's is at 150.
         assert_eq!(

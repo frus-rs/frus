@@ -64,6 +64,7 @@ mod cupertinodialog;
 mod cupertinoformsection;
 mod cupertinolistsection;
 mod cupertinonavbar;
+mod cupertinoscrollbar;
 mod cupertinoswitch;
 mod cupertinotabbar;
 mod cupertinotheme;
@@ -429,6 +430,7 @@ pub use cupertinonavbar::{
     CupertinoNavigationBar, CUPERTINO_NAV_BAR_BORDER, CUPERTINO_NAV_BAR_HEIGHT,
     CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
 };
+pub use cupertinoscrollbar::CupertinoScrollbar;
 pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
 pub use cupertinotabbar::{
     CupertinoTabBar, CupertinoTabBarItem, CUPERTINO_TAB_BAR_BORDER, CUPERTINO_TAB_BAR_HEIGHT,
@@ -790,7 +792,7 @@ pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
     find_sheet_by_key, find_widget, focus_changes, reorder_siblings, reorderable_owners,
     subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, Scrollable,
-    Scrollbar, Ui,
+    Scrollbar, ScrollbarTiming, Ui,
 };
 pub use undo::{EditKind, EditSnapshot, UndoHistory, RUN_PAUSE};
 pub use visualdensity::VisualDensity;

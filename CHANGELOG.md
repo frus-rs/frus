@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **The Apple-style scrollbar, `CupertinoScrollbar`** (J923). Under an iOS or macOS theme
+  every scrollbar now takes the Apple style: a thumb 3 points thick and 3 clear of the edge
+  and of either end, corners of 1.5, at least 36 long, black at 35 % (white at 50 % in the
+  dark) whatever the pointer does, growing to 8 thick with corners of 4 in a tenth of a second
+  while it is held, and going 1.2 seconds after the area stops rather than 0.6.
+  `CupertinoScrollbar` asks for that style for a subtree on any platform, and shows the bars
+  even on a phone. `ScrollbarTheme` gains `cupertino`, `shown`, `main_axis_margin`,
+  `thickness_while_dragging`, `radius_while_dragging`, `time_to_fade` and `fade_duration`;
+  `Scrollable` carries the area's `scrollbar_timing`.
 - **`CupertinoFormSection` and `CupertinoFormRow`** (J922). The iOS form. A form section is a
   `CupertinoListSection` for fields: edge to edge with no room under its rows, or
   `inset_grouped` on a card 20 points in, its hairlines starting at the text and its header

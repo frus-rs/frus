@@ -298,6 +298,7 @@ mod tests {
             keep_visible: None,
             host: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 

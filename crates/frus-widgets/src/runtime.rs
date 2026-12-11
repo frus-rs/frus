@@ -141,11 +141,9 @@ impl ScrollBallistic {
     }
 }
 
-/// How long a scrollbar waits, after its area stops moving, before it starts to go
-/// (`scrollbar.dart:18`).
-const BAR_TIME_TO_FADE: f32 = 0.6;
-/// How long a scrollbar takes to arrive, and to leave (`scrollbar.dart:17`).
-const BAR_FADE: f32 = 0.3;
+/// How long a held thumb takes to grow to its held thickness, and back
+/// (`cupertino/scrollbar.dart:18`).
+const BAR_GRIP: f32 = 0.1;
 /// How long the thumb takes to reach its hovered colour (`scrollbar.dart:319`).
 const BAR_HOVER: f32 = 0.2;
 
@@ -167,6 +165,8 @@ pub struct ScrollbarFade {
     pub opacity: f32,
     /// `0.0..=1.0` — how far the thumb has gone towards its hovered colour.
     pub hover: f32,
+    /// `0.0..=1.0` — how far a held thumb has grown towards its held thickness.
+    pub grip: f32,
 }
 
 /// Stiffness of the scroll spring (px·s⁻²).
@@ -2069,7 +2069,7 @@ impl Runtime {
     /// Advances every area's **scrollbar fade** by `dt`, and returns `true` while any of
     /// them has something left to do — including simply *waiting* to start going.
     ///
-    /// The bar arrives on movement and leaves `BAR_TIME_TO_FADE` after it stops. Nothing
+    /// The bar arrives on movement and leaves its area's `time_to_fade` after it stops. Nothing
     /// reports that movement: the offset is written from the drag handler, from the
     /// fling and from the spring, and none of the three leaves word. So this compares
     /// the offset against the one it saw last frame, which catches every writer there
@@ -2082,12 +2082,14 @@ impl Runtime {
             let now = self.scroll.get(&area.id).copied().unwrap_or((0.0, 0.0));
             let hovered = self.scrollbar_hovered == Some(area.id);
             let held = hovered || self.scrollbar_dragged == Some(area.id);
+            let timing = area.scrollbar_timing;
+            let dragged = self.scrollbar_dragged == Some(area.id);
             let fade = self.scrollbar_fade.entry(area.id).or_insert(ScrollbarFade {
                 seen: now,
                 // An area **nobody has moved yet** has no bar: the reference's fade
                 // starts closed and is only ever opened by a scroll notification. A
                 // list that has just appeared shows its content, not its furniture.
-                since: BAR_TIME_TO_FADE,
+                since: timing.time_to_fade,
                 ..ScrollbarFade::default()
             });
             if fade.seen != now {
@@ -2098,9 +2100,16 @@ impl Runtime {
             } else {
                 fade.since += dt;
             }
-            let waiting = fade.since < BAR_TIME_TO_FADE;
+            let waiting = fade.since < timing.time_to_fade;
             let target = if waiting { 1.0 } else { 0.0 };
-            approach(&mut fade.opacity, target, dt / BAR_FADE, &mut animating);
+            approach(
+                &mut fade.opacity,
+                target,
+                dt / timing.fade.max(f32::EPSILON),
+                &mut animating,
+            );
+            let grip = if dragged { 1.0 } else { 0.0 };
+            approach(&mut fade.grip, grip, dt / BAR_GRIP, &mut animating);
             let warm = if hovered { 1.0 } else { 0.0 };
             approach(&mut fade.hover, warm, dt / BAR_HOVER, &mut animating);
             // The wait is not a movement, but it still needs a frame at the end of it,
@@ -3281,6 +3290,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -3317,6 +3327,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 

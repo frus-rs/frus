@@ -120,6 +120,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             },
             physics: region_physics(widget, &self.theme),
             keyboard_dismiss: region_keyboard_dismiss(widget),
+            scrollbar_timing: crate::ui::scrollbar_timing(&self.theme),
             overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
             fling: crate::ScrollConfiguration::of()
                 .velocity_tracker(&self.theme)

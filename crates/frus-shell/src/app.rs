@@ -13898,6 +13898,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -14349,6 +14350,7 @@ mod scroll_request_tests {
             keep_visible: None,
             host: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -15606,6 +15608,12 @@ pub mod testing {
             // A glide or a fling under way is movement too: a test that waits for the
             // screen to be still waits for it (milestone 719).
             let values_moving = s.win.runtime.advance(dt);
+            // Which bar is held, as the window's frame says it (milestone 923: a held Apple
+            // thumb grows, and the driver never told the runtime one was held).
+            s.win.runtime.scrollbar_dragged = match s.win.drag {
+                Some(Drag::Scrollbar { id, .. }) => Some(id),
+                _ => None,
+            };
             let scrolling = s.win.runtime.advance_scroll(&regions, dt);
             let tree = s.win.tree.as_deref().expect("the view was built");
             // The widgets' own values, as the window's frame steps them: without it a value
@@ -21203,5 +21211,91 @@ mod cupertino_form_section_tests {
         d.release(at);
         d.run(0.3);
         assert_eq!(d.app().edits, 1);
+    }
+}
+
+/// The Apple-style scrollbar through the shell (milestone 923): scrolled by a finger, the
+/// thin bar arrives, lingers 1.2 seconds and goes; held, it grows.
+#[cfg(test)]
+mod cupertino_scrollbar_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, CupertinoScrollbar, Point, Rect, SingleChildScrollView, Theme, Widget,
+    };
+
+    const W: f32 = 300.0;
+    const H: f32 = 400.0;
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(CupertinoScrollbar::new(
+                SingleChildScrollView::new()
+                    .width(W)
+                    .height(H)
+                    .child(Container::new().width(W).height(4000.0)),
+            ))
+        }
+    }
+
+    /// The thumb drawn this frame, if any: the bar's rectangle at the right-hand edge.
+    fn thumb(d: &Driver<Page>) -> Option<Rect> {
+        let (ui, _) = d.frame_parts().expect("a frame");
+        let bar = ui.scrollbars().first().copied()?;
+        (bar.opacity > 0.0).then_some(bar.thumb)
+    }
+
+    fn scrolled() -> Driver<Page> {
+        let mut d = Driver::new(Page, W, H);
+        d.run(0.2);
+        assert_eq!(thumb(&d), None, "no bar before anything moves");
+        let from = Point::new(W * 0.5, H * 0.7);
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 20.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 160.0));
+        d
+    }
+
+    #[test]
+    fn a_thin_bar_arrives_lingers_and_goes() {
+        let mut d = scrolled();
+        d.run(0.4);
+        let shown = thumb(&d).expect("the bar arrived");
+        assert_eq!(shown.width, 3.0);
+        assert_eq!(shown.x + shown.width, W - 3.0);
+        // A second after the content stopped it is still there; three seconds after, gone.
+        d.run(1.0);
+        assert!(thumb(&d).is_some(), "it lingers");
+        d.run(2.0);
+        assert_eq!(thumb(&d), None, "and goes");
+    }
+
+    #[test]
+    fn a_held_thumb_grows_to_eight() {
+        let mut d = scrolled();
+        // The fling settles first: a press on a moving area stops it rather than grabbing.
+        d.run(0.9);
+        let shown = thumb(&d).expect("the bar arrived");
+        // A mouse takes hold of the thumb, as on a Mac.
+        let on = Point::new(shown.x + 1.0, shown.y + shown.height * 0.5);
+        d.press_mouse(on);
+        d.run(0.3);
+        let held = thumb(&d).expect("still shown while held");
+        assert_eq!(held.width, 8.0, "{held:?}");
+        assert_eq!(held.x + held.width, W - 3.0);
+        d.release_mouse(on);
+        d.run(0.3);
+        assert_eq!(thumb(&d).expect("shown").width, 3.0);
     }
 }
