@@ -60,6 +60,14 @@ sqlite = ["dep:rusqlite", "dep:async-channel"]
 # `auth_session()` (milestone 795). Off by default. The hashing and the random bytes come
 # from `ring`, already in the tree through the `net` feature's TLS.
 auth = ["json", "dep:ring", "dep:async-channel", "web-sys/Crypto", "web-sys/SubtleCrypto"]
+# Bluetooth Low Energy as a central: `ble::scan`, `ble::connect`, GATT reads, writes and
+# notifications (milestone 940). Off by default.
+ble = [
+    "windows/Devices_Bluetooth",
+    "windows/Devices_Bluetooth_Advertisement",
+    "windows/Devices_Bluetooth_GenericAttributeProfile",
+    "windows/Devices_Radios",
+]
 # Passkeys, WebAuthn's credentials: `passkeys::create` and `passkeys::get` (milestone 938). Off
 # by default. Windows calls `webauthn.dll` (Windows Hello and security keys), Android the
 # system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`.

@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Bluetooth Low Energy** (J940, feature `ble`). `frus::ble::scan(filter)` reports the
+  devices around with their advertisements, `connect(&device)` opens a GATT connection whose
+  `Peripheral` lists services, reads, writes and subscribes to characteristics, the
+  notifications ending with `Disconnected` when the link is lost. Through the system's stack on
+  Windows and Web Bluetooth on the web, where each scan step opens the browser's chooser.
+
 - **Every SVG filter** (J939). `feMorphology` is drawn as a dilate or an erode layer; with the
   new `svg-filters` feature (off by default, about 470 KB), lighting, turbulence, convolution,
   displacement maps, arithmetic compositing and colour operations in linear light are drawn by

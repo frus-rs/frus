@@ -68,6 +68,9 @@ sqlite = ["frus-shell/sqlite"]
 # Signing in through the system's browser, OAuth 2 / OpenID Connect with PKCE:
 # `auth_session()` (milestone 795). Off by default; implies `net` and `json`.
 auth = ["frus-shell/auth"]
+# Bluetooth Low Energy: `ble::scan`, `ble::connect` and a connected device's GATT services.
+# Off by default.
+ble = ["frus-shell/ble"]
 # Passkeys: `passkeys::create` and `passkeys::get`, through Windows Hello, Android's credential
 # manager (Android 14 and later) and the browser (milestone 938). Off by default.
 passkeys = ["frus-shell/passkeys"]

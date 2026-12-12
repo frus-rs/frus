@@ -501,6 +501,38 @@ answer `InvalidOptions` before anything opens.
 | Web | `navigator.credentials`. | the page's own |
 | Older Android, iOS, macOS, Linux | `PasskeyError::Unsupported` for now; `passkeys::is_supported()` says so. | |
 
+## Bluetooth Low Energy
+
+With the `ble` feature, `frus::ble` finds the BLE devices around (a heart-rate strap, a
+sensor, a lock), connects to one, and reads, writes and follows its characteristics.
+
+```rust,no_run
+use frus::ble::{self, BleError, ScanFilter, Uuid};
+
+# async fn battery() -> Result<(), BleError> {
+let battery = Uuid::from_u16(0x180F);
+let mut scan = ble::scan(ScanFilter::new().service(battery));
+let found = scan.next().await?;
+drop(scan); // stops scanning
+
+let peripheral = ble::connect(&found.device).await?;
+let level = peripheral.read(battery, Uuid::from_u16(0x2A19)).await?;
+frus::log::info!("{}% left", level.first().copied().unwrap_or(0));
+# Ok(()) }
+```
+
+Each `scan.next()` answers an advertisement: the device, its name, signal strength, services,
+and the manufacturer and service data it carries. `peripheral.services()` lists the services
+and what each characteristic allows; `write` sends bytes with or without a response;
+`subscribe` answers the characteristic's new values until they are dropped, and ends with
+`BleError::Disconnected` if the connection is lost. Dropping the peripheral disconnects.
+
+| Platform | What it uses | Scanning |
+| --- | --- | --- |
+| Windows | The system's Bluetooth stack. `ble::availability()` says `Disabled` while the radio is off. | Every advertisement heard |
+| Web | Web Bluetooth, in Chrome and Edge. Name every service the page will use in the filter (`service` or `optional_service`), or the browser refuses it. | Each `next()` opens the browser's chooser and answers the device picked; call it from a tap |
+| Android, iOS, macOS, Linux | `BleError::Unsupported` for now. | |
+
 ## Which network
 
 `frus::connectivity()` says which network the device is on: `None`, `Wifi`, `Cellular`,

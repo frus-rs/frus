@@ -186,6 +186,13 @@ mod scoped_tests;
 #[cfg(target_os = "macos")]
 mod macos_permission;
 mod permission;
+// Bluetooth Low Energy: scanning, connecting, GATT (feature `ble`, milestone 940).
+#[cfg(feature = "ble")]
+pub mod ble;
+#[cfg(all(web, feature = "ble"))]
+mod ble_web;
+#[cfg(all(windows, feature = "ble"))]
+mod ble_windows;
 // Passkeys: creating one and signing in with it (feature `passkeys`, milestone 938).
 #[cfg(all(android, feature = "passkeys"))]
 mod android_passkeys;

@@ -92,7 +92,8 @@ pub struct GuidePurchases;
     feature = "taskbar",
     feature = "global-shortcuts",
     feature = "secure-store",
-    feature = "passkeys"
+    feature = "passkeys",
+    feature = "ble"
 ))]
 #[doc = include_str!("../../../docs/guide/platform.md")]
 pub struct GuidePlatform;
@@ -270,6 +271,23 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Bluetooth Low Energy** (feature `ble`, milestone 940): `frus::ble::scan(filter)` hears
+/// the devices around, `frus::ble::connect(&device)` opens one, whose GATT characteristics are
+/// then read, written and followed.
+///
+/// ```no_run
+/// use frus::ble::{self, ScanFilter, Uuid};
+///
+/// # async fn f() -> Result<(), ble::BleError> {
+/// let battery = Uuid::from_u16(0x180F);
+/// let device = ble::scan(ScanFilter::new().service(battery)).next().await?;
+/// let peripheral = ble::connect(&device.device).await?;
+/// let level = peripheral.read(battery, Uuid::from_u16(0x2A19)).await?;
+/// println!("{}%", level.first().copied().unwrap_or(0));
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "ble")]
+pub use frus_shell::ble;
 /// **Adding an event to the calendar** (milestone 936): `frus::calendar::add_event(&event)`
 /// opens the calendar's event editor on Android and an `.ics` file elsewhere;
 /// `Event::to_ics()` gives the iCalendar text.

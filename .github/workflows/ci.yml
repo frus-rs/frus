@@ -91,8 +91,8 @@ jobs:
           cargo build -p frus-shell --features tray
           cargo test -p frus-shell --features tray --lib tray::
           # The guide's platform page, whose examples need every platform feature (milestone 718).
-          # Without `secure-store` it was compiled out; passkeys since milestone 938.
-          cargo test -p frus --features "file-dialogs notifications tray taskbar global-shortcuts secure-store passkeys" --doc
+          # Without `secure-store` it was compiled out; passkeys since milestone 938, ble since 940.
+          cargo test -p frus --features "file-dialogs notifications tray taskbar global-shortcuts secure-store passkeys ble" --doc
 
       # One iteration of every benchmark, for compile rot rather than for numbers:
       # a bench suite nobody builds decays exactly like an advisory check nobody
