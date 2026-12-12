@@ -756,6 +756,8 @@ pub(crate) fn android_done(
         2 => Err(BleError::NoCharacteristic(characteristic)),
         3 => Err(BleError::NotPermitted),
         4 => Err(match status {
+            // An invalid handle: the characteristic is gone (the device changed its services).
+            0x01 => BleError::NoCharacteristic(characteristic),
             // Read or write not permitted, request not supported.
             0x02 | 0x03 | 0x06 => BleError::NotPermitted,
             // Insufficient authentication, authorization or encryption.
@@ -1068,6 +1070,10 @@ mod tests {
         assert_eq!(android_done(2, 0, s, c), Err(BleError::NoCharacteristic(c)));
         assert_eq!(android_done(3, 0, s, c), Err(BleError::NotPermitted));
         assert_eq!(android_done(4, 0x02, s, c), Err(BleError::NotPermitted));
+        assert_eq!(
+            android_done(4, 0x01, s, c),
+            Err(BleError::NoCharacteristic(c))
+        );
         assert_eq!(android_done(4, 0x0F, s, c), Err(BleError::PermissionDenied));
         assert!(
             matches!(android_done(4, 0x85, s, c), Err(BleError::Failed(why)) if why.contains("133"))

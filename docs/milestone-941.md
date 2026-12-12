@@ -33,7 +33,7 @@ Windows.
   and 8 (timeouts) are `NotFound`, 5 and 15 (authentication, encryption) `PermissionDenied`. A
   connection lost later ends every pending operation and every subscription with
   `Disconnected`.
-- **GATT statuses of operations**: 2, 3 and 6 (not permitted, not supported) are
+- **GATT statuses of operations**: 1 (invalid handle) is `NoCharacteristic`; 2, 3 and 6 (not permitted, not supported) are
   `NotPermitted`; 5, 8 and 15 `PermissionDenied`; any other `Failed("GATT status n")`.
 
 ## Permissions
@@ -60,6 +60,25 @@ location granted), and `maxSdkVersion="30"` on `BLUETOOTH` and `BLUETOOTH_ADMIN`
 
 ## Checked
 
+- **On a phone (Huawei, Android 10), as the client of this PC**, which ran a scratch GATT
+  server (a `GattServiceProvider` with a read, a write and a notify characteristic):
+  - Bluetooth off: `availability` is `Disabled` and both scans end with `Disabled`;
+  - on, the first scan asked for the location and waited for the answer;
+  - a scan with the permission granted heard 4 devices in 5 s (a count only);
+  - the server was found by its service in 0.26 s, at -36 dBm, named, with its two
+    advertised services;
+  - connected in 2.05 s; 7 services, ours with the right properties on its three
+    characteristics;
+  - read "frus-ok"; wrote with and without a response (the server saw options 0 and 1 and the
+    bytes);
+  - `NoCharacteristic`, `NoService` and `NotPermitted` (a write on the read-only one);
+  - three notifications, then the subscription dropped (the server's subscriber count went
+    back to 0) and a read right after it answered;
+  - subscribed again: 128 notifications.
+  - Once the server process ended, Windows kept the link: no disconnection came, and the next
+    read answered GATT status 1 (invalid handle). That status is now
+    `NoCharacteristic`, the characteristic being gone; it was `Failed`.
+- **Windows**: the ignored radio test heard 3 devices.
 - Unit tests on every host: the advertisement parser (every section kind, padding, a section
   cut short), the mapping of `FrusBle`'s answers and GATT statuses to errors, the service list
   text, the `bluetooth` declaration and the manifest attributes.
