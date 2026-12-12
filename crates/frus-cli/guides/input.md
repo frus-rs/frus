@@ -514,3 +514,51 @@ A text field and a selection area answer `Intent::COPY`, `CUT`, `PASTE`, `SELECT
 `REDO` themselves, on the keys `default_editing_shortcuts(platform)` lists: the primary modifier
 with C, X, V, A and Z, Shift+Z for Redo, and Ctrl+Y as well off Apple keyboards. A binding of
 yours on one of those keys wins; bound to `Intent::DO_NOTHING`, the key does nothing at all.
+
+## Game controllers
+
+`frus::gamepad` reads the pads plugged into or paired with the device. A game that reads its
+input once a frame asks where everything is now:
+
+```rust
+use frus::gamepad::{self, Axis, Button};
+
+for pad in gamepad::gamepads() {
+    if let Some(state) = gamepad::state(pad.id) {
+        let run = (state.axis(Axis::LeftX), state.axis(Axis::LeftY));
+        let jump = state.pressed(Button::South);
+        let brake = state.value(Button::LeftTrigger);
+        # let _ = (run, jump, brake);
+    }
+}
+```
+
+A menu that only cares about what changes watches the events instead:
+
+```rust,no_run
+use frus::gamepad::{self, Button, EventKind};
+
+# async fn menu() {
+let mut pads = gamepad::watch();
+while let Ok(event) = pads.next().await {
+    match event.kind {
+        EventKind::Connected => println!("{} joined", event.gamepad),
+        EventKind::Pressed(Button::DpadDown) => { /* next item */ }
+        EventKind::Pressed(Button::South) => { /* choose it */ }
+        _ => {}
+    }
+}
+# }
+```
+
+Every pad has one layout. The face buttons are named by where they sit (`South` is the bottom
+one, whatever is printed on it); there are two bumpers, two analog triggers, select and start,
+the two stick clicks, the four directions and the maker's button in the middle. Sticks read from -1 to 1 with
+right and up positive, and a small dead zone keeps a worn stick at rest on 0. A trigger reads from 0 to 1
+and counts as pressed from half way.
+
+The pads are read only while somebody asks: a watch reads them 125 times a second until it is
+dropped. Windows reads the pads the system knows as gamepads (Xbox pads and the many that speak
+XInput), Linux reads the kernel's gamepad devices directly, and the web reads the browser's
+Gamepad API. A browser shows a pad to the page only after one of its buttons is pressed, and
+only on https or localhost. Android, iOS and macOS answer `GamepadError::Unsupported` for now.
