@@ -141,6 +141,9 @@ pub(crate) fn finish_package(
         return Ok(false);
     };
     let verified = add_auto_verify(&manifest);
+    // Bluetooth's permission attributes (milestone 941), which cargo-apk cannot write.
+    let flagged = crate::permissions::android_flags(verified.as_deref().unwrap_or(&manifest));
+    let verified = flagged.or(verified);
     let current = verified.as_deref().unwrap_or(&manifest);
     let activity = if project.android_activity.is_none() {
         crate::android_activity::use_frus_activity(current)

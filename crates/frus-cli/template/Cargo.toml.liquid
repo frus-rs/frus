@@ -152,7 +152,8 @@ platforms = ["android", "web", "windows", "macos", "linux"]
 # Info.plist, and the Android manifest's permissions (added below as
 # `[[package.metadata.android.uses_permission]]`). The text is what macOS and iOS show in their
 # question, and they end an application that asks without one: the camera, the microphone and
-# the location need it, and so does NFC (`frus::nfc`). Notifications show none, so `true`
+# the location need it, and so do NFC (`frus::nfc`) and Bluetooth (`frus::ble`). Notifications
+# show none, so `true`
 # declares them.
 #
 # [package.metadata.frus.permissions]
@@ -161,6 +162,7 @@ platforms = ["android", "web", "windows", "macos", "linux"]
 # location = "Shows the shops near you."
 # notifications = true
 # nfc = "Reads the tag on your locker."
+# bluetooth = "Reads your heart-rate strap."
 
 # --- While you develop ---
 #

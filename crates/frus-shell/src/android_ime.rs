@@ -144,6 +144,9 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // And passkeys (feature `passkeys`, milestone 938).
     #[cfg(feature = "passkeys")]
     crate::android_passkeys::install(&mut env, &loader, &activity);
+    // And Bluetooth Low Energy (feature `ble`, milestone 941).
+    #[cfg(feature = "ble")]
+    crate::ble_android::install(&mut env, &loader, &activity);
     // And NFC tags (milestone 934).
     crate::android_nfc::install(&mut env, &loader, &activity);
     // And the system's memory signals (milestone 840).

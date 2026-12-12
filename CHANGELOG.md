@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Bluetooth Low Energy on Android** (J941). `frus::ble` scans, connects, reads, writes and
+  subscribes through the system's Bluetooth stack, asking for "Nearby devices" (or, before
+  Android 12, the precise location) on first use. `bluetooth = "why"` in
+  `[package.metadata.frus.permissions]` declares what it needs; the packaging step marks
+  scanning as never used to locate the person.
+
 - **Bluetooth Low Energy** (J940, feature `ble`). `frus::ble::scan(filter)` reports the
   devices around with their advertisements, `connect(&device)` opens a GATT connection whose
   `Peripheral` lists services, reads, writes and subscribes to characteristics, the

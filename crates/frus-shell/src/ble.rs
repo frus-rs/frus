@@ -46,18 +46,25 @@
 //!   page will use must be named in the filter ([`ScanFilter::service`] or
 //!   [`ScanFilter::optional_service`]), or the browser refuses them. Advertisement data is not
 //!   given.
-//! - **Android, iOS, macOS, Linux**: [`BleError::Unsupported`] for now.
+//! - **Android**: the system's Bluetooth stack (`android.bluetooth`). The first scan asks for
+//!   the permissions (from Android 12 "Nearby devices", before it the precise location, which
+//!   must also be switched on for a scan to hear anything); the first connection asks for
+//!   "Nearby devices" too. The application declares `bluetooth` in
+//!   `[package.metadata.frus.permissions]`, or Android refuses without asking.
+//! - **iOS, macOS, Linux**: [`BleError::Unsupported`] for now.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
+#[cfg(android)]
+use crate::ble_android as platform;
 #[cfg(web)]
 use crate::ble_web as platform;
 #[cfg(windows)]
 use crate::ble_windows as platform;
-#[cfg(not(any(windows, web)))]
+#[cfg(not(any(windows, web, android)))]
 use unsupported as platform;
 
 /// A Bluetooth UUID, naming a service, a characteristic or a descriptor.
@@ -152,7 +159,7 @@ impl fmt::Debug for Uuid {
     }
 }
 
-/// A device, as the platform names it: its address on Windows, the browser's own identifier
+/// A device, as the platform names it: its address on Windows and Android, the browser's own identifier
 /// on the web. Good for [`connect`] and for telling devices apart, not for showing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub(crate) String);
@@ -558,7 +565,7 @@ impl<T> Feed<T> {
     }
 
     /// Queues `value` for the waiter; nothing once ended.
-    #[cfg_attr(not(any(windows, web)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, web, android)), allow(dead_code))]
     pub(crate) fn push(&self, value: T) {
         let waker = {
             let mut state = self.lock();
@@ -577,7 +584,7 @@ impl<T> Feed<T> {
     }
 
     /// Ends the feed with `error`; the first end stays.
-    #[cfg_attr(not(any(windows, web)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, web, android)), allow(dead_code))]
     pub(crate) fn end(&self, error: BleError) {
         let waker = {
             let mut state = self.lock();
@@ -602,10 +609,194 @@ impl<T> Feed<T> {
         state.waker = Some(waker.clone());
         Poll::Pending
     }
+
+    /// The next value, or the end.
+    #[cfg_attr(not(android), allow(dead_code))]
+    pub(crate) async fn next(&self) -> Result<T, BleError> {
+        std::future::poll_fn(|cx| self.poll(cx.waker())).await
+    }
+}
+
+/// The service data of an advertisement's data sections: types 0x16, 0x20 and 0x21 hold a
+/// 16-, 32- or 128-bit service UUID (little-endian), then the data.
+#[cfg_attr(not(any(windows, android, test)), allow(dead_code))]
+pub(crate) fn service_data(kind: u8, data: &[u8]) -> Option<(Uuid, Vec<u8>)> {
+    let (len, uuid) = match kind {
+        0x16 if data.len() >= 2 => (2, Uuid::from_u16(u16::from_le_bytes([data[0], data[1]]))),
+        0x20 if data.len() >= 4 => (
+            4,
+            Uuid::from_u32(u32::from_le_bytes([data[0], data[1], data[2], data[3]])),
+        ),
+        0x21 if data.len() >= 16 => {
+            let mut le = [0u8; 16];
+            le.copy_from_slice(&data[..16]);
+            (16, Uuid(u128::from_le_bytes(le)))
+        }
+        _ => return None,
+    };
+    Some((uuid, data[len..].to_vec()))
+}
+
+/// An advertisement read from its raw data, as the Bluetooth Core Specification lays it out
+/// (a length, a type, the data, again and again; the scan response follows the same way). A
+/// zero length ends it: what follows is padding.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn from_advertising_data(device: DeviceId, bytes: &[u8]) -> Advertisement {
+    fn add(services: &mut Vec<Uuid>, uuid: Uuid) {
+        if !services.contains(&uuid) {
+            services.push(uuid);
+        }
+    }
+    let mut out = Advertisement::new(device);
+    let mut rest = bytes;
+    while let Some((&len, tail)) = rest.split_first() {
+        let len = usize::from(len);
+        if len == 0 || len > tail.len() {
+            break;
+        }
+        let (section, next) = tail.split_at(len);
+        rest = next;
+        let (kind, data) = (section[0], &section[1..]);
+        match kind {
+            0x02 | 0x03 => {
+                for c in data.chunks_exact(2) {
+                    add(
+                        &mut out.services,
+                        Uuid::from_u16(u16::from_le_bytes([c[0], c[1]])),
+                    );
+                }
+            }
+            0x04 | 0x05 => {
+                for c in data.chunks_exact(4) {
+                    let short = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    add(&mut out.services, Uuid::from_u32(short));
+                }
+            }
+            0x06 | 0x07 => {
+                for c in data.chunks_exact(16) {
+                    let mut le = [0u8; 16];
+                    le.copy_from_slice(c);
+                    add(&mut out.services, Uuid(u128::from_le_bytes(le)));
+                }
+            }
+            // The complete name wins over a shortened one.
+            0x08 | 0x09 => {
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                if !name.is_empty() && (kind == 0x09 || out.name.is_none()) {
+                    out.name = Some(name);
+                }
+            }
+            0x0A if data.len() == 1 => out.tx_power = Some(i16::from(data[0] as i8)),
+            0x16 | 0x20 | 0x21 => out.service_data.extend(service_data(kind, data)),
+            0xFF if data.len() >= 2 => out
+                .manufacturer_data
+                .push((u16::from_le_bytes([data[0], data[1]]), data[2..].to_vec())),
+            _ => {}
+        }
+    }
+    out
+}
+
+// What Android's bridge (`FrusBle`) answers, read here so that it is tested on every host.
+
+/// `FrusBle.startScan` and `connect`'s answer.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn android_started(code: i32) -> Result<(), BleError> {
+    match code {
+        0 => Ok(()),
+        1 => Err(BleError::Unsupported),
+        2 => Err(BleError::Disabled),
+        3 => Err(BleError::PermissionDenied),
+        5 => Err(BleError::NotFound),
+        _ => Err(BleError::Failed("Android did not start it".into())),
+    }
+}
+
+/// `ScanCallback`'s error codes.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn android_scan_failed(code: i32) -> BleError {
+    BleError::Failed(match code {
+        1 => "a scan was already started".into(),
+        2 => "Android could not register the scan (too many scans started recently?)".into(),
+        3 => "Android's Bluetooth failed".into(),
+        4 => "this device cannot scan for Bluetooth Low Energy".into(),
+        5 => "out of hardware resources".into(),
+        6 => "scans were started too often".into(),
+        _ => format!("scan error {code}"),
+    })
+}
+
+/// A connection's closing GATT status: why it closed (or never opened).
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn android_closed(status: i32) -> BleError {
+    match status {
+        // GATT_ERROR, the timeout, the link lost: the device did not answer.
+        0x85 | 0x93 | 0x08 => BleError::NotFound,
+        // Insufficient authentication or encryption: pairing was refused.
+        0x05 | 0x0F => BleError::PermissionDenied,
+        -1 => BleError::Failed("the device's services could not be discovered".into()),
+        _ => BleError::Disconnected,
+    }
+}
+
+/// `FrusBle.nativeDone`'s code and GATT status, for an operation on `characteristic` of
+/// `service`.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn android_done(
+    code: i32,
+    status: i32,
+    service: Uuid,
+    characteristic: Uuid,
+) -> Result<(), BleError> {
+    match code {
+        0 => Ok(()),
+        1 => Err(BleError::NoService(service)),
+        2 => Err(BleError::NoCharacteristic(characteristic)),
+        3 => Err(BleError::NotPermitted),
+        4 => Err(match status {
+            // Read or write not permitted, request not supported.
+            0x02 | 0x03 | 0x06 => BleError::NotPermitted,
+            // Insufficient authentication, authorization or encryption.
+            0x05 | 0x08 | 0x0F => BleError::PermissionDenied,
+            _ => BleError::Failed(format!("GATT status {status}")),
+        }),
+        _ => Err(BleError::Failed(if status > 0 {
+            format!("Android did not start the operation (status {status})")
+        } else {
+            "Android did not start the operation".into()
+        })),
+    }
+}
+
+/// `FrusBle.services`' text: a service per line, its UUID then `uuid/properties` for each
+/// characteristic.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+pub(crate) fn android_services(text: &str) -> Vec<Service> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let uuid = Uuid::parse(words.next()?)?;
+            let characteristics = words
+                .filter_map(|word| {
+                    let (uuid, bits) = word.split_once('/')?;
+                    Some(Characteristic {
+                        uuid: Uuid::parse(uuid)?,
+                        properties: Properties::from_bits(bits.parse().ok()?),
+                    })
+                })
+                .collect();
+            Some(Service {
+                uuid,
+                characteristics,
+            })
+        })
+        .collect()
 }
 
 /// Every platform without Bluetooth Low Energy in frus yet.
-#[cfg(not(any(windows, web)))]
+#[cfg(not(any(windows, web, android)))]
 mod unsupported {
     use std::sync::Arc;
 
@@ -780,7 +971,7 @@ mod tests {
         assert_eq!(got, Ok("beat"));
     }
 
-    #[cfg(not(any(windows, web)))]
+    #[cfg(not(any(windows, web, android)))]
     #[test]
     fn elsewhere_everything_is_unsupported() {
         assert_eq!(availability(), Availability::Unsupported);
@@ -788,5 +979,119 @@ mod tests {
         assert_eq!(block(scan.next()), Err(BleError::Unsupported));
         let id = DeviceId::from_string("x");
         assert_eq!(block(connect(&id)).err(), Some(BleError::Unsupported));
+    }
+
+    #[test]
+    fn service_data_reads_its_uuid_little_endian() {
+        assert_eq!(
+            service_data(0x16, &[0x0F, 0x18, 87]),
+            Some((Uuid::from_u16(0x180F), vec![87]))
+        );
+        assert_eq!(
+            service_data(0x20, &[0x78, 0x56, 0x34, 0x12, 1, 2]),
+            Some((Uuid::from_u32(0x1234_5678), vec![1, 2]))
+        );
+        let nordic = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
+        let mut data = nordic.0.to_le_bytes().to_vec();
+        data.push(9);
+        assert_eq!(service_data(0x21, &data), Some((nordic, vec![9])));
+        assert_eq!(service_data(0x16, &[0x0F]), None);
+        assert_eq!(service_data(0xFF, &[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn advertising_data_reads_every_section() {
+        let nordic = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
+        let mut bytes = vec![
+            2, 0x01, 0x06, // flags, ignored
+            5, 0x03, 0x0D, 0x18, 0x0F, 0x18, // complete 16-bit services
+            3, 0x02, 0x0D, 0x18, // the same one again, incomplete list: kept once
+            5, 0x05, 0x78, 0x56, 0x34, 0x12, // a 32-bit service
+            17, 0x07, // a 128-bit service
+        ];
+        bytes.extend(nordic.0.to_le_bytes());
+        bytes.extend([
+            4, 0x08, b'S', b't', b'r', // shortened name
+            2, 0x0A, 0xF4, // transmit power, -12 dBm
+            4, 0x16, 0x0F, 0x18, 87, // battery service data
+            5, 0xFF, 0x59, 0x00, 1, 2, // Nordic's manufacturer data
+            7, 0x09, b'S', b't', b'r', b'a', b'p', 0, // complete name, wins
+            0, 0, 0, // padding
+        ]);
+        let ad = from_advertising_data(DeviceId::from_string("AA"), &bytes);
+        assert_eq!(
+            ad.services,
+            [
+                Uuid::from_u16(0x180D),
+                Uuid::from_u16(0x180F),
+                Uuid::from_u32(0x1234_5678),
+                nordic
+            ]
+        );
+        assert_eq!(ad.name.as_deref(), Some("Strap"));
+        assert_eq!(ad.tx_power, Some(-12));
+        assert_eq!(ad.service_data, [(Uuid::from_u16(0x180F), vec![87])]);
+        assert_eq!(ad.manufacturer_data, [(0x0059, vec![1, 2])]);
+        assert_eq!(ad.rssi, None);
+    }
+
+    #[test]
+    fn advertising_data_stops_at_a_section_too_long() {
+        // The name says 9 bytes and has 3: nothing after the services is read.
+        let ad = from_advertising_data(
+            DeviceId::from_string("AA"),
+            &[3, 0x03, 0x0D, 0x18, 9, 0x09, b'a', b'b'],
+        );
+        assert_eq!(ad.services, [Uuid::from_u16(0x180D)]);
+        assert_eq!(ad.name, None);
+        assert_eq!(
+            from_advertising_data(DeviceId::from_string("AA"), &[]).services,
+            []
+        );
+    }
+
+    #[test]
+    fn android_answers_become_errors() {
+        assert_eq!(android_started(0), Ok(()));
+        assert_eq!(android_started(2), Err(BleError::Disabled));
+        assert_eq!(android_started(3), Err(BleError::PermissionDenied));
+        assert_eq!(android_started(5), Err(BleError::NotFound));
+        assert!(matches!(android_started(4), Err(BleError::Failed(_))));
+        assert!(matches!(android_scan_failed(6), BleError::Failed(why) if why.contains("often")));
+        assert_eq!(android_closed(0), BleError::Disconnected);
+        assert_eq!(android_closed(0x13), BleError::Disconnected);
+        assert_eq!(android_closed(133), BleError::NotFound);
+        assert_eq!(android_closed(0x05), BleError::PermissionDenied);
+        let (s, c) = (Uuid::from_u16(0x180F), Uuid::from_u16(0x2A19));
+        assert_eq!(android_done(0, 0, s, c), Ok(()));
+        assert_eq!(android_done(1, 0, s, c), Err(BleError::NoService(s)));
+        assert_eq!(android_done(2, 0, s, c), Err(BleError::NoCharacteristic(c)));
+        assert_eq!(android_done(3, 0, s, c), Err(BleError::NotPermitted));
+        assert_eq!(android_done(4, 0x02, s, c), Err(BleError::NotPermitted));
+        assert_eq!(android_done(4, 0x0F, s, c), Err(BleError::PermissionDenied));
+        assert!(
+            matches!(android_done(4, 0x85, s, c), Err(BleError::Failed(why)) if why.contains("133"))
+        );
+        assert!(matches!(
+            android_done(5, -1, s, c),
+            Err(BleError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn android_services_read_their_text() {
+        let text = "0000180d-0000-1000-8000-00805f9b34fb                     00002a37-0000-1000-8000-00805f9b34fb/16 00002a38-0000-1000-8000-00805f9b34fb/2
+                    0000180f-0000-1000-8000-00805f9b34fb
+                    not-a-uuid 00002a19-0000-1000-8000-00805f9b34fb/18";
+        let services = android_services(text);
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].uuid, Uuid::from_u16(0x180D));
+        assert_eq!(services[0].characteristics.len(), 2);
+        assert_eq!(services[0].characteristics[0].uuid, Uuid::from_u16(0x2A37));
+        assert!(services[0].characteristics[0].properties.notify);
+        assert!(services[0].characteristics[1].properties.read);
+        assert_eq!(services[1].uuid, Uuid::from_u16(0x180F));
+        assert!(services[1].characteristics.is_empty());
+        assert!(android_services("").is_empty());
     }
 }

@@ -189,6 +189,8 @@ mod permission;
 // Bluetooth Low Energy: scanning, connecting, GATT (feature `ble`, milestone 940).
 #[cfg(feature = "ble")]
 pub mod ble;
+#[cfg(all(android, feature = "ble"))]
+mod ble_android;
 #[cfg(all(web, feature = "ble"))]
 mod ble_web;
 #[cfg(all(windows, feature = "ble"))]

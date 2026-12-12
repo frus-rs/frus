@@ -267,18 +267,19 @@ microphone = "Records your voice notes."
 location = "Shows the shops near you."
 notifications = true
 nfc = "Reads the tag on your locker."
+bluetooth = "Reads your heart-rate strap."
 ```
 
-The camera, the microphone, the location and NFC must have a reason: macOS and iOS end an
+The camera, the microphone, the location, NFC and Bluetooth must have a reason: macOS and iOS end an
 application that asks without one. Notifications show none, so `true` declares them; `false`
 declares nothing. `frus build` and `frus run` stop with an error before building when a reason
-is missing or a key is not one of these five, and write each platform's declaration from the
+is missing or a key is not one of these six, and write each platform's declaration from the
 table:
 
 | Platform | What is written |
 | --- | --- |
-| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`) as declared. `frus run` starts the program from such a bundle too. |
-| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`. What is already there stays. |
+| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`) and `NSBluetoothAlwaysUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
+| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, and for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before). What is already there stays. |
 | Web, Windows, Linux | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
@@ -530,8 +531,9 @@ and what each characteristic allows; `write` sends bytes with or without a respo
 | Platform | What it uses | Scanning |
 | --- | --- | --- |
 | Windows | The system's Bluetooth stack. `ble::availability()` says `Disabled` while the radio is off. | Every advertisement heard |
+| Android | The system's Bluetooth stack. The first scan and the first connection ask for "Nearby devices" (Android 12 and later) or the precise location (before, and the location must be switched on); declare `bluetooth` in `[package.metadata.frus.permissions]`. | Every advertisement heard |
 | Web | Web Bluetooth, in Chrome and Edge. Name every service the page will use in the filter (`service` or `optional_service`), or the browser refuses it. | Each `next()` opens the browser's chooser and answers the device picked; call it from a tap |
-| Android, iOS, macOS, Linux | `BleError::Unsupported` for now. | |
+| iOS, macOS, Linux | `BleError::Unsupported` for now. | |
 
 ## Which network
 

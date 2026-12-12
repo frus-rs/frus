@@ -31,8 +31,8 @@ use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 
 use crate::ble::{
-    Advertisement, Availability, BleError, Characteristic, DeviceId, Feed, Properties, ScanFilter,
-    Service, Uuid,
+    service_data, Advertisement, Availability, BleError, Characteristic, DeviceId, Feed,
+    Properties, ScanFilter, Service, Uuid,
 };
 
 /// A scan hears every device until it is dropped.
@@ -104,25 +104,6 @@ fn buffer(value: &[u8]) -> windows::core::Result<IBuffer> {
     let writer = DataWriter::new()?;
     writer.WriteBytes(value)?;
     writer.DetachBuffer()
-}
-
-/// The service data of an advertisement's data sections: types 0x16, 0x20 and 0x21 hold a
-/// 16-, 32- or 128-bit service UUID (little-endian), then the data.
-pub(crate) fn service_data(kind: u8, data: &[u8]) -> Option<(Uuid, Vec<u8>)> {
-    let (len, uuid) = match kind {
-        0x16 if data.len() >= 2 => (2, Uuid::from_u16(u16::from_le_bytes([data[0], data[1]]))),
-        0x20 if data.len() >= 4 => (
-            4,
-            Uuid::from_u32(u32::from_le_bytes([data[0], data[1], data[2], data[3]])),
-        ),
-        0x21 if data.len() >= 16 => {
-            let mut le = [0u8; 16];
-            le.copy_from_slice(&data[..16]);
-            (16, Uuid(u128::from_le_bytes(le)))
-        }
-        _ => return None,
-    };
-    Some((uuid, data[len..].to_vec()))
 }
 
 fn advertisement(
@@ -531,24 +512,6 @@ mod tests {
         assert_eq!(g.data3, 0x1000);
         assert_eq!(g.data4, [0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB]);
         assert_eq!(uuid(g), heart);
-    }
-
-    #[test]
-    fn service_data_reads_its_uuid_little_endian() {
-        assert_eq!(
-            service_data(0x16, &[0x0F, 0x18, 87]),
-            Some((Uuid::from_u16(0x180F), vec![87]))
-        );
-        assert_eq!(
-            service_data(0x20, &[0x78, 0x56, 0x34, 0x12, 1, 2]),
-            Some((Uuid::from_u32(0x1234_5678), vec![1, 2]))
-        );
-        let nordic = Uuid::parse("6e400001-b5a3-f393-e0a9-e50e24dcca9e").unwrap();
-        let mut data = nordic.0.to_le_bytes().to_vec();
-        data.push(9);
-        assert_eq!(service_data(0x21, &data), Some((nordic, vec![9])));
-        assert_eq!(service_data(0x16, &[0x0F]), None);
-        assert_eq!(service_data(0xFF, &[1, 2, 3]), None);
     }
 
     #[test]

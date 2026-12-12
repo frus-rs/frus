@@ -11,6 +11,7 @@
 //! location = "Shows the shops near you."
 //! notifications = true
 //! nfc = "Reads the tag on your locker."
+//! bluetooth = "Reads your heart-rate strap."
 //! ```
 //!
 //! The text is the reason the person reads in the system's question on macOS and iOS, which end
@@ -45,15 +46,19 @@ pub(crate) enum Kind {
     /// Reading and writing NFC tags (`frus::nfc`, milestone 934): granted on install on
     /// Android, a reason shown on iOS.
     Nfc,
+    /// Bluetooth Low Energy (`frus::ble`, milestone 941): "Nearby devices" from Android 12, the
+    /// precise location before it, a reason shown on iOS and macOS.
+    Bluetooth,
 }
 
 impl Kind {
-    const ALL: [Kind; 5] = [
+    const ALL: [Kind; 6] = [
         Kind::Camera,
         Kind::Microphone,
         Kind::Location,
         Kind::Notifications,
         Kind::Nfc,
+        Kind::Bluetooth,
     ];
 
     fn key(self) -> &'static str {
@@ -63,6 +68,7 @@ impl Kind {
             Kind::Location => "location",
             Kind::Notifications => "notifications",
             Kind::Nfc => "nfc",
+            Kind::Bluetooth => "bluetooth",
         }
     }
 
@@ -79,6 +85,7 @@ impl Kind {
             Kind::Location => Some("NSLocationWhenInUseUsageDescription"),
             Kind::Notifications => None,
             Kind::Nfc => Some("NFCReaderUsageDescription"),
+            Kind::Bluetooth => Some("NSBluetoothAlwaysUsageDescription"),
         }
     }
 
@@ -93,6 +100,14 @@ impl Kind {
             ],
             Kind::Notifications => &["android.permission.POST_NOTIFICATIONS"],
             Kind::Nfc => &["android.permission.NFC"],
+            // From Android 12 the first two; before, the last three (see `android_flags`).
+            Kind::Bluetooth => &[
+                "android.permission.BLUETOOTH_SCAN",
+                "android.permission.BLUETOOTH_CONNECT",
+                "android.permission.BLUETOOTH",
+                "android.permission.BLUETOOTH_ADMIN",
+                "android.permission.ACCESS_FINE_LOCATION",
+            ],
         }
     }
 }
@@ -134,6 +149,7 @@ pub(crate) fn parse(lines: &[(String, String)]) -> Result<Vec<Declared>, String>
                     Kind::Camera => "the camera",
                     Kind::Microphone => "the microphone",
                     Kind::Nfc => "NFC",
+                    Kind::Bluetooth => "Bluetooth",
                     _ => "the location",
                 }
             )
@@ -268,6 +284,50 @@ pub(crate) fn android_additions(manifest: &str, wanted: &[&str]) -> Result<Optio
         text.push_str(&format!("[{ANDROID}]{newline}name = \"{name}\"{newline}"));
     }
     Ok(Some(text))
+}
+
+/// `manifest` (the `AndroidManifest.xml` cargo-apk wrote) with the attributes cargo-apk cannot
+/// write on Bluetooth's permissions, or `None` when nothing is missing: `BLUETOOTH_SCAN` says
+/// the scans never locate the person (`neverForLocation`), so that Android 12 and later deliver
+/// results without the location, and the permissions Android 12 replaced stop at Android 11
+/// (`maxSdkVersion="30"`). An attribute the application wrote itself is kept.
+pub(crate) fn android_flags(manifest: &str) -> Option<String> {
+    let mut xml = manifest.to_string();
+    let wanted = [
+        (
+            "android.permission.BLUETOOTH_SCAN",
+            "android:usesPermissionFlags",
+            "neverForLocation",
+        ),
+        (
+            "android.permission.BLUETOOTH",
+            "android:maxSdkVersion",
+            "30",
+        ),
+        (
+            "android.permission.BLUETOOTH_ADMIN",
+            "android:maxSdkVersion",
+            "30",
+        ),
+    ];
+    for (name, attribute, value) in wanted {
+        let named = format!("android:name=\"{name}\"");
+        let Some(at) = xml.find(&named) else {
+            continue;
+        };
+        let Some(start) = xml[..at].rfind('<') else {
+            continue;
+        };
+        let Some(length) = xml[start..].find('>') else {
+            continue;
+        };
+        let element = &xml[start..start + length];
+        if !element.starts_with("<uses-permission") || element.contains(attribute) {
+            continue;
+        }
+        xml.insert_str(at, &format!("{attribute}=\"{value}\" "));
+    }
+    (xml != manifest).then_some(xml)
 }
 
 /// Adds to the application's `Cargo.toml` the Android permissions its declarations need, saying
@@ -487,6 +547,57 @@ mod tests {
             [("NFCReaderUsageDescription", "Reads the tag on your locker.")]
         );
         assert_eq!(android_permissions(&declared), ["android.permission.NFC"]);
+    }
+
+    #[test]
+    fn bluetooth_is_declared_with_its_reason() {
+        let error = parse(&lines(&[("bluetooth", " true")])).unwrap_err();
+        assert!(error.contains("wants Bluetooth"), "{error}");
+        let declared = parse(&lines(&[(
+            "bluetooth",
+            r#" "Reads your heart-rate strap.""#,
+        )]))
+        .unwrap();
+        assert_eq!(
+            usage_strings(&declared),
+            [(
+                "NSBluetoothAlwaysUsageDescription",
+                "Reads your heart-rate strap."
+            )]
+        );
+        let android = android_permissions(&declared);
+        for name in [
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH",
+            "android.permission.ACCESS_FINE_LOCATION",
+        ] {
+            assert!(android.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn bluetooth_permissions_get_their_android_attributes() {
+        let manifest = r#"<manifest><uses-permission android:name="android.permission.BLUETOOTH_SCAN"/><uses-permission android:name="android.permission.BLUETOOTH"/><uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="28"/><uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/><application/></manifest>"#;
+        let flagged = android_flags(manifest).unwrap();
+        assert!(flagged.contains(r#"<uses-permission android:usesPermissionFlags="neverForLocation" android:name="android.permission.BLUETOOTH_SCAN"/>"#), "{flagged}");
+        assert!(flagged.contains(r#"<uses-permission android:maxSdkVersion="30" android:name="android.permission.BLUETOOTH"/>"#), "{flagged}");
+        // What the application wrote itself stays.
+        assert!(
+            flagged.contains(
+                r#"android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="28"/>"#
+            ),
+            "{flagged}"
+        );
+        assert!(
+            flagged.contains(
+                r#"<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>"#
+            ),
+            "{flagged}"
+        );
+        // Done once: nothing more to add.
+        assert_eq!(android_flags(&flagged), None);
+        assert_eq!(android_flags("<manifest><application/></manifest>"), None);
     }
 
     #[test]
