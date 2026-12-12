@@ -40,9 +40,14 @@ fn reference(source: &str) -> Snapshot {
 /// renderers would otherwise differ by the space they mix in (milestone 437), not by what
 /// they drew.
 fn reference_in_linear_light(source: &str) -> Snapshot {
+    reference_in_linear_light_at(source, SIZE)
+}
+
+/// As [`reference_in_linear_light`], `size` pixels a side.
+fn reference_in_linear_light_at(source: &str, size: u32) -> Snapshot {
     let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default()).unwrap();
-    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).unwrap();
-    let scale = SIZE as f32 / tree.size().width();
+    let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
+    let scale = size as f32 / tree.size().width();
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
@@ -77,27 +82,32 @@ fn reference_in_linear_light(source: &str) -> Snapshot {
         rgba.push(255);
     }
     Snapshot {
-        width: SIZE,
-        height: SIZE,
+        width: size,
+        height: size,
         rgba,
     }
 }
 
 /// frus's picture of `source` on white, or `None` without a GPU.
 fn painted(source: &str) -> Option<Snapshot> {
+    painted_at(source, SIZE)
+}
+
+/// As [`painted`], `size` pixels a side.
+fn painted_at(source: &str, size: u32) -> Option<Snapshot> {
     let svg = Svg::parse(source.as_bytes()).unwrap();
     assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
     let mut scene = Scene::new();
-    scene.set_clip(Rect::new(0.0, 0.0, SIZE as f32, SIZE as f32));
+    scene.set_clip(Rect::new(0.0, 0.0, size as f32, size as f32));
     svg.paint(
         &mut scene,
-        Rect::new(0.0, 0.0, SIZE as f32, SIZE as f32),
+        Rect::new(0.0, 0.0, size as f32, size as f32),
         BoxFit::Contain,
         AlignmentGeometry::Physical(Alignment::CENTER),
         None,
         1.0,
     );
-    render_scene(&scene, SIZE, SIZE, Color::WHITE)
+    render_scene(&scene, size, size, Color::WHITE)
 }
 
 /// Fewer than 2 % of the pixels may differ by more than 40 levels on a channel: the
@@ -112,11 +122,15 @@ fn matches_the_reference_in_linear_light(name: &str, source: &str) {
 }
 
 fn agrees(name: &str, source: &str, theirs: Snapshot) {
-    let Some(ours) = painted(source) else {
+    agrees_at(name, source, SIZE, theirs);
+}
+
+fn agrees_at(name: &str, source: &str, size: u32, theirs: Snapshot) {
+    let Some(ours) = painted_at(source, size) else {
         return;
     };
     let off = ours.diff_count(&theirs, 40);
-    let limit = (SIZE * SIZE) as usize / 50;
+    let limit = (size * size) as usize / 50;
     if off > limit {
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("svg");
         ours.write_png(dir.join(format!("{name}.frus.png")));
@@ -636,6 +650,72 @@ fn blend_and_component_transfer_filters() {
           </defs>
           <rect x="10" y="10" width="35" height="80" fill="#1e88e5" filter="url(#mul)"/>
           <rect x="55" y="10" width="35" height="80" fill="#e53935" filter="url(#ct)"/>
+        </svg>"##,
+    );
+}
+
+/// **Filters that work on pixels, drawn as bitmaps** (milestone 939): turbulence, lighting,
+/// a convolution, a displacement map, arithmetic compositing and a blend in linear light,
+/// one of them in a turned group, among shapes that stay vectors.
+#[test]
+fn pixel_filters_drawn_as_bitmaps() {
+    // At the bitmap's own fineness, 5.12 pixels a unit: lighting and displacement work on
+    // pixels, and come out otherwise at another one, in the reference renderer as in browsers.
+    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="noise" x="0" y="0" width="1" height="1">
+              <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="3"/>
+              <feComposite in2="SourceGraphic" operator="in"/></filter>
+            <filter id="light" x="0" y="0" width="1" height="1">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="3" result="b"/>
+              <feDiffuseLighting in="b" surfaceScale="4" lighting-color="#fdd835">
+                <feDistantLight azimuth="225" elevation="40"/></feDiffuseLighting>
+              <feComposite in2="SourceGraphic" operator="in"/></filter>
+            <filter id="sharp" x="0" y="0" width="1" height="1">
+              <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1"/></filter>
+            <filter id="wave" x="-0.2" y="-0.2" width="1.4" height="1.4">
+              <feTurbulence baseFrequency="0.05" seed="1" result="t"/>
+              <feDisplacementMap in="SourceGraphic" in2="t" scale="6"
+                xChannelSelector="R" yChannelSelector="G"/></filter>
+            <filter id="mix" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#43a047" result="f"/>
+              <feComposite in="SourceGraphic" in2="f" operator="arithmetic" k2="0.5" k3="0.5"/></filter>
+            <filter id="mul" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#fdd835" result="f"/>
+              <feBlend in="SourceGraphic" in2="f" mode="multiply"/></filter>
+          </defs>
+          <rect width="100" height="100" fill="#eceff1"/>
+          <rect x="5" y="5" width="28" height="40" fill="#1e88e5" filter="url(#noise)"/>
+          <circle cx="52" cy="25" r="16" fill="#e53935" filter="url(#light)"/>
+          <rect x="72" y="8" width="24" height="34" fill="#8e24aa" filter="url(#sharp)"/>
+          <g transform="rotate(15 22 75)">
+            <rect x="8" y="60" width="28" height="28" fill="#00897b" filter="url(#wave)"/></g>
+          <rect x="44" y="58" width="22" height="34" fill="#e53935" filter="url(#mix)"/>
+          <rect x="72" y="58" width="22" height="34" fill="#1e88e5" filter="url(#mul)"/>
+          <path d="M0 50 H100" stroke="#263238" stroke-width="1.5"/>
+        </svg>"##;
+    agrees_at(
+        "pixel_filters",
+        source,
+        512,
+        reference_in_linear_light_at(source, 512),
+    );
+}
+
+/// **`feMorphology` as frus's dilate and erode layers** (milestone 939): a ring grown and a
+/// bar shrunk, unequal radii included.
+#[test]
+fn morphology_dilates_and_erodes() {
+    matches_the_reference(
+        "morphology",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="grow"><feMorphology operator="dilate" radius="3 1"/></filter>
+            <filter id="shrink"><feMorphology operator="erode" radius="4"/></filter>
+          </defs>
+          <circle cx="30" cy="50" r="16" fill="none" stroke="#1e88e5" stroke-width="3"
+            filter="url(#grow)"/>
+          <rect x="60" y="15" width="30" height="70" fill="#e53935" filter="url(#shrink)"/>
         </svg>"##,
     );
 }

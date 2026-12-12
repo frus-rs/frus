@@ -14,18 +14,20 @@
 //!   blurred layer, an offset moves the items, a flood is a rectangle, a merge lists its
 //!   inputs one over the other, `in` and `out` are layers blending by `SrcIn` and `SrcOut`, a
 //!   blend a layer meeting the other input by its blend mode, a colour matrix or a component
-//!   transfer that is a straight line a colour-filtered layer.
+//!   transfer that is a straight line a colour-filtered layer, a morphology a dilated or an
+//!   eroded layer.
 //!
 //! A filter using a primitive with no such layer — lighting, turbulence, a convolution, a
-//! displacement, morphology, arithmetic compositing, a transfer by table or by a power, a
-//! colour matrix or a blend that mixes channels in linear light — is not drawn at all, and the
-//! picture names `"filter"` among what it does not draw.
+//! displacement, arithmetic compositing, a transfer by table or by a power, a colour matrix or
+//! a blend that mixes channels in linear light — gives `None`, and its group is drawn as a
+//! bitmap instead (`raster.rs`).
 
 use std::sync::Arc;
 
-use frus_core::{Affine, BlendMode, ColorFilter, FillRule, Path, Rect};
+use frus_core::{Affine, BlendMode, ColorFilter, FillRule, ImageFilter, Path, Rect};
 use usvg::filter::{
-    ColorInterpolation, ColorMatrixKind, CompositeOperator, Input, Kind, TransferFunction,
+    ColorInterpolation, ColorMatrixKind, CompositeOperator, Input, Kind, MorphologyOperator,
+    TransferFunction,
 };
 
 use crate::{axis_scales, color, group_items, mapped, Effect, Item, Paint};
@@ -150,13 +152,27 @@ fn apply(filter: &usvg::filter::Filter, source: Vec<Item>, to_root: Affine) -> O
                 match blur(fe.std_dev_x().get(), fe.std_dev_y().get(), to_root)? {
                     Some(blur) => vec![Item::layer(
                         Effect {
-                            blur: Some(blur),
+                            image: Some(blur),
                             ..Effect::default()
                         },
                         None,
                         input,
                     )],
                     None => input,
+                }
+            }
+            Kind::Morphology(fe) => {
+                let (x, y) = (fe.radius_x().get(), fe.radius_y().get());
+                match morphology(fe.operator(), x, y, to_root)? {
+                    Some(filter) => vec![Item::layer(
+                        Effect {
+                            image: Some(filter),
+                            ..Effect::default()
+                        },
+                        None,
+                        input(fe.input()),
+                    )],
+                    None => Vec::new(),
                 }
             }
             Kind::Offset(fe) => offset(input(fe.input()), fe.dx(), fe.dy(), to_root),
@@ -172,7 +188,7 @@ fn apply(filter: &usvg::filter::Filter, source: Vec<Item>, to_root: Affine) -> O
                 // input over it.
                 let shadow = Item::layer(
                     Effect {
-                        blur: blur(fe.std_dev_x().get(), fe.std_dev_y().get(), to_root)?,
+                        image: blur(fe.std_dev_x().get(), fe.std_dev_y().get(), to_root)?,
                         color: Some(ColorFilter::Mode(
                             color(fe.color(), fe.opacity().get()),
                             BlendMode::SrcIn,
@@ -294,11 +310,11 @@ fn offset(items: Vec<Item>, dx: f32, dy: f32, to_root: Affine) -> Vec<Item> {
     items.into_iter().map(|item| item.mapped(by)).collect()
 }
 
-/// A blur's standard deviations in the picture's units, from the filtered group's:
+/// A blur in the picture's units, from the filtered group's standard deviations:
 /// `Some(None)` for no blur at all, `None` for one that is not drawn — a blur longer one
 /// way than the other, on a group turned or slanted, which frus's layers would blur along
 /// the screen's axes and not along the group's.
-fn blur(x: f32, y: f32, to_root: Affine) -> Option<Option<(f32, f32)>> {
+fn blur(x: f32, y: f32, to_root: Affine) -> Option<Option<ImageFilter>> {
     let (sx, sy) = axis_scales(to_root);
     // A tiny deviation blurs nothing, as the reference renderer has it.
     let keep = |v: f32| if v < 0.05 { 0.0 } else { v };
@@ -309,7 +325,39 @@ fn blur(x: f32, y: f32, to_root: Affine) -> Option<Option<(f32, f32)>> {
     if !to_root.is_axis_aligned() && (x - y).abs() > 1e-3 * x.max(y) {
         return None;
     }
-    Some(Some((x, y)))
+    Some(Some(ImageFilter::Blur {
+        sigma_x: x,
+        sigma_y: y,
+    }))
+}
+
+/// An `feMorphology` as frus's dilate or erode, its radii in the picture's units: `Some(None)`
+/// when the group is flattened to nothing, which leaves nothing, as the reference renderer has
+/// it; `None` under the same rule as a blur on a turned group.
+fn morphology(
+    operator: MorphologyOperator,
+    x: f32,
+    y: f32,
+    to_root: Affine,
+) -> Option<Option<ImageFilter>> {
+    let (sx, sy) = axis_scales(to_root);
+    let (x, y) = (x * sx, y * sy);
+    if x <= 0.0 || y <= 0.0 {
+        return Some(None);
+    }
+    if !to_root.is_axis_aligned() && (x - y).abs() > 1e-3 * x.max(y) {
+        return None;
+    }
+    Some(Some(match operator {
+        MorphologyOperator::Dilate => ImageFilter::Dilate {
+            radius_x: x,
+            radius_y: y,
+        },
+        MorphologyOperator::Erode => ImageFilter::Erode {
+            radius_x: x,
+            radius_y: y,
+        },
+    }))
 }
 
 /// An `feColorMatrix` as frus's colour matrix, which works on sRGB-encoded values.

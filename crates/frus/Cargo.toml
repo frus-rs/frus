@@ -101,6 +101,10 @@ default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]
 images = ["frus-widgets/images"]
 # SVG pictures: `SvgPicture`. Off by default.
 svg = ["frus-widgets/svg"]
+# SVG filters that work on pixels — lighting, turbulence, convolution, displacement, arithmetic
+# compositing, colour operations in linear light — drawn as bitmaps. Off by default: about
+# 470 KB; without it such a filter is left off and named by `Svg::unsupported`.
+svg-filters = ["svg", "frus-widgets/svg-filters"]
 # Lottie animations: `Lottie`. Off by default.
 lottie = ["frus-widgets/lottie"]
 # Restorable values of any serde type: `BuildContext::use_restorable_serde`. Off by default.

@@ -78,6 +78,8 @@ jobs:
           # answers, and their guide.
           cargo test -p frus-shell --features purchases --lib purchases::
           cargo test -p frus --features purchases --doc
+          # SVG pictures without the filters drawn as bitmaps (milestone 939): named, not drawn.
+          cargo test -p frus-svg --no-default-features --lib
 
       # The tray icon on Linux (milestone 706): its menus are made with GTK 3, which nothing
       # else here needs, so it is built on its own rather than through the demo, which leaves

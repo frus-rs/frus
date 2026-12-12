@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Every SVG filter** (J939). `feMorphology` is drawn as a dilate or an erode layer; with the
+  new `svg-filters` feature (off by default, about 470 KB), lighting, turbulence, convolution,
+  displacement maps, arithmetic compositing and colour operations in linear light are drawn by
+  rendering their group once as a bitmap when the picture is parsed, the rest staying vectors.
+  `ImageFiltered`'s dilate and erode now read whole pixels and keep their edges hard.
+
 - **Passkeys** (J938, feature `passkeys`). `frus::passkeys::create(&options)` and
   `get(&options)` create a passkey or sign in with one through the system's sheet: Windows
   Hello and security keys through `webauthn.dll` on Windows, the credential manager on

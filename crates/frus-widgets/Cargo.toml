@@ -27,6 +27,9 @@ images = ["dep:frus-image"]
 # SVG pictures (`SvgPicture`), drawn as vector paths. Off by default: the parser is weight an
 # application without SVG artwork should not carry.
 svg = ["dep:frus-svg"]
+# SVG filters that work on pixels (lighting, turbulence, convolution, displacement...), drawn
+# as bitmaps (milestone 939). Off by default: about 470 KB.
+svg-filters = ["svg", "frus-svg/bitmap-filters"]
 # Lottie animations (`Lottie`), drawn as vector paths. Off by default, as `svg` is.
 lottie = ["dep:frus-lottie"]
 # Restorable values of any serde type (`BuildContext::use_restorable_serde`), kept as JSON.
@@ -55,7 +58,7 @@ frus-core = { path = "../frus-core", version = "0.6" }
 # `#[derive(Routes)]`: typed routes (milestone 826).
 frus-macros = { path = "../frus-macros", version = "0.6" }
 frus-image = { path = "../frus-image", version = "0.6", optional = true }
-frus-svg = { path = "../frus-svg", version = "0.6", optional = true }
+frus-svg = { path = "../frus-svg", version = "0.6", optional = true, default-features = false }
 frus-lottie = { path = "../frus-lottie", version = "0.6", optional = true }
 frus-layout = { path = "../frus-layout", version = "0.6" }
 frus-text = { path = "../frus-text", version = "0.6", default-features = false }

@@ -13,19 +13,21 @@
 //! gradient); flat colours, linear and radial gradients with any number of stops, their
 //! spread method and their own transform; **patterns**, their tile drawn again as vectors
 //! wherever it repeats over the shape, in any units, `viewBox` and `patternTransform`, for
-//! fills and strokes alike; group opacity; clip paths; masks, by luminance
-//! or by alpha; groups blending with what is under them (`mix-blend-mode`); filters built from
-//! Gaussian blurs, drop shadows, offsets, floods, merges, `over`, `in` and `out` composites,
-//! blends, colour matrices and component transfers that are straight lines (see below);
-//! embedded PNG and JPEG bitmaps, decoded once, when the picture is parsed, and embedded
-//! SVG pictures, drawn as vectors like the rest; and **text** — `<text>`, `<tspan>` and their
-//! positions, anchors and fonts — shaped by frus's own text stack, with the fonts the
-//! application has, and drawn as glyph outlines filled, stroked, transformed and clipped
-//! like any other shape. What is not yet: the other filter primitives, a pattern so fine that
-//! one shape holds thousands of its tiles (a texture, better drawn as a bitmap), GIF and
-//! WebP bitmaps, and text on a path, rotated glyphs, `textLength`, decorations and vertical
-//! text — each is skipped, and named in [`Svg::unsupported`], so an application can say why
-//! a picture looks incomplete.
+//! fills and strokes alike; group opacity; clip paths; masks, by luminance or by alpha;
+//! groups blending with what is under them (`mix-blend-mode`); filters built from Gaussian
+//! blurs, drop shadows, offsets, floods, merges, `over`, `in` and `out` composites, blends,
+//! colour matrices and component transfers that are straight lines, dilations and erosions,
+//! and every other filter — lighting, turbulence, convolutions, displacement maps,
+//! arithmetic composites, colour operations in linear light — by drawing its group as a
+//! bitmap (see below); embedded PNG and JPEG bitmaps, decoded once, when the picture is
+//! parsed, and embedded SVG pictures, drawn as vectors like the rest; and **text** —
+//! `<text>`, `<tspan>` and their positions, anchors and fonts — shaped by frus's own text
+//! stack, with the fonts the application has, and drawn as glyph outlines filled, stroked,
+//! transformed and clipped like any other shape. What is not yet: a filter that needs a
+//! bitmap over text or over a bitmap, a pattern so fine that one shape holds thousands of its
+//! tiles (a texture, better drawn as a bitmap), GIF and WebP bitmaps, and text on a path,
+//! rotated glyphs, `textLength`, decorations and vertical text — each is skipped, and named
+//! in [`Svg::unsupported`], so an application can say why a picture looks incomplete.
 //!
 //! Masks and filters are layers of the scene: a mask is a layer meeting the masked group
 //! with `DstIn`, a blur a blurred layer, and so on. Filters mix colours in linear light by
@@ -34,8 +36,18 @@
 //! scales alpha — what design tools export for shadows; a component transfer likewise;
 //! `atop`, `xor` and `lighter` composites and blends other than `normal` in sRGB only. A
 //! group's `mix-blend-mode` is CSS's, always in sRGB, and drawn as such; a picture with one is
-//! painted in a layer of its own, blending with nothing outside it. A filter with a primitive that is not drawn is left
-//! off entirely — the group is drawn unfiltered — and named `"filter"`.
+//! painted in a layer of its own, blending with nothing outside it.
+//!
+//! A filter with any other primitive, or one of those in linear light, works on the group's
+//! pixels: the group is drawn once, when the picture is parsed, by the parser's own reference
+//! renderer, and stands in the picture as a bitmap of a few pixels per unit (more for a small
+//! picture, at most 2048 a side), with its opacity, clip and mask; this needs the
+//! `bitmap-filters` feature, on by default, without which such a filter is left off and named
+//! `"filter"`. The rest of the picture
+//! stays vectors; that group does not take a `tint`, and looks soft when shown much larger
+//! than its picture. A group holding text or a bitmap is not drawn that way, since the
+//! reference renderer would draw those otherwise than frus: its filter is left off — the group
+//! drawn unfiltered — and named `"filter"`.
 //!
 //! A bitmap is read only from the picture itself, as a `data:` address: a picture never
 //! makes the application open a file it names.
@@ -56,6 +68,8 @@ use frus_core::{
 use usvg::tiny_skia_path;
 
 mod effect;
+#[cfg(feature = "bitmap-filters")]
+mod raster;
 mod text;
 
 /// A parsing failure: the bytes are not an SVG this parser can read.
@@ -83,6 +97,8 @@ struct Cx {
     /// The glyph outlines of each text placeholder ([`text::MARKER`]), in its text
     /// element's coordinates.
     text: Vec<Option<tiny_skia_path::Path>>,
+    /// The picture's size, in its own units: how fine a group drawn as a bitmap is.
+    picture: (f32, f32),
 }
 
 impl Cx {
@@ -132,8 +148,8 @@ enum Item {
 /// What a group's layer does to its pixels, beyond fading and clipping them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Effect {
-    /// A Gaussian blur's standard deviations, in the picture's units along its axes.
-    blur: Option<(f32, f32)>,
+    /// A blur, a dilate or an erode, its reach in the picture's units along its axes.
+    image: Option<ImageFilter>,
     /// A function of each pixel, on straight sRGB-encoded values.
     color: Option<ColorFilter>,
     /// How the layer meets what is drawn under it in its parent: `DstIn` keeps the parent's
@@ -149,11 +165,11 @@ struct Effect {
 }
 
 impl Effect {
-    /// The effect carried into another picture by `map`: a blur's reach follows the scale.
+    /// The effect carried into another picture by `map`: a filter's reach follows the scale.
     fn mapped(self, map: Affine) -> Effect {
         let (sx, sy) = axis_scales(map);
         Effect {
-            blur: self.blur.map(|(x, y)| (x * sx, y * sy)),
+            image: self.image.map(|filter| filter.scaled_xy(sx, sy)),
             cut: self.cut.map(|cut| map.apply_rect(cut)),
             ..self
         }
@@ -286,6 +302,7 @@ impl Svg {
         let mut cx = Cx {
             unsupported: Vec::new(),
             text: Vec::new(),
+            picture: (tree.size().width(), tree.size().height()),
         };
         if let Some(prepared) = prepared {
             cx.unsupported = prepared.notes;
@@ -310,7 +327,8 @@ impl Svg {
     }
 
     /// The SVG features this picture uses that are not drawn yet, by name (`"filter"` — a
-    /// filter with a primitive not drawn, its group then drawn unfiltered —, `"pattern"` — a
+    /// filter that needs a bitmap over text or a bitmap, its group then drawn unfiltered —,
+    /// `"pattern"` — a
     /// pattern whose tiles over one shape are too many to draw, the shape then left out —,
     /// `"image"` — a GIF, a WebP or a broken bitmap —, and for text
     /// `"text on a path"`, `"rotated glyphs"`, `"text length"`, `"text decoration"`,
@@ -448,13 +466,10 @@ fn paint_items(scene: &mut Scene, items: &[Item], place: Affine, tint: Option<Co
                     Some(clip) => ClipShape::Path(mapped(clip, place)),
                     None => ClipShape::Rect,
                 };
-                // `place` only moves and scales: a blur's reach scales with it, per axis.
+                // `place` only moves and scales: a filter's reach scales with it, per axis.
                 let (sx, sy) = axis_scales(place);
                 let filter = LayerFilter {
-                    image: effect.blur.map(|(x, y)| ImageFilter::Blur {
-                        sigma_x: x * sx,
-                        sigma_y: y * sy,
-                    }),
+                    image: effect.image.map(|filter| filter.scaled_xy(sx, sy)),
                     color: effect.color,
                     blend: effect.blend,
                     ..LayerFilter::NONE
@@ -602,8 +617,26 @@ fn group_items(group: &usvg::Group, cx: &mut Cx) -> Vec<Item> {
                 if !child.filters().is_empty() {
                     match effect::filtered(child.filters(), inner.clone(), to_root) {
                         Some(output) => inner = output,
-                        // Drawn unfiltered, and said so.
-                        None => cx.push("filter"),
+                        // A primitive no layer draws: the whole group as a bitmap, its
+                        // opacity, clip and mask in it; only its blend is left to do.
+                        None => match bitmap(node, cx.picture) {
+                            Some(image) => {
+                                match blend {
+                                    Some(_) => items.push(Item::layer(
+                                        Effect {
+                                            blend,
+                                            ..Effect::default()
+                                        },
+                                        None,
+                                        vec![image],
+                                    )),
+                                    None => items.push(image),
+                                }
+                                continue;
+                            }
+                            // Drawn unfiltered, and said so.
+                            None => cx.push("filter"),
+                        },
                     }
                 }
                 let opacity = child.opacity().get();
@@ -638,6 +671,18 @@ fn group_items(group: &usvg::Group, cx: &mut Cx) -> Vec<Item> {
         }
     }
     items
+}
+
+/// A filtered group as a bitmap (`raster.rs`).
+#[cfg(feature = "bitmap-filters")]
+fn bitmap(node: &usvg::Node, picture: (f32, f32)) -> Option<Item> {
+    raster::group(node, picture)
+}
+
+/// Without the `bitmap-filters` feature, no filtered group is drawn as a bitmap.
+#[cfg(not(feature = "bitmap-filters"))]
+fn bitmap(_: &usvg::Node, _: (f32, f32)) -> Option<Item> {
+    None
 }
 
 /// An embedded picture: a PNG or a JPEG decoded now, once, or an SVG drawn as vectors.
@@ -1234,6 +1279,7 @@ mod tests {
         assert!((fill.a - 0.5).abs() < 0.01);
     }
 
+    #[cfg(feature = "bitmap-filters")]
     #[test]
     fn what_is_not_drawn_is_named() {
         let svg = parse(
@@ -1244,12 +1290,115 @@ mod tests {
             <rect width="5" height="5" filter="url(#f)"/>
             <rect x="5" width="5" height="5" fill="url(#p)"/></svg>"##,
         );
-        assert_eq!(svg.unsupported(), &["filter", "pattern"]);
-        // The filtered square is drawn as it is, unfiltered; the pattern, ten thousand tiles
-        // for one square, is not drawn.
+        assert_eq!(svg.unsupported(), &["pattern"]);
+        // The turbulence is drawn as a bitmap (milestone 939); the pattern, ten thousand
+        // tiles for one square, is not drawn.
         let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
         assert_eq!(drawn.len(), 1);
-        assert!(matches!(&drawn[0], Primitive::Path { .. }), "{drawn:?}");
+        assert!(matches!(&drawn[0], Primitive::Image { .. }), "{drawn:?}");
+    }
+
+    #[cfg(feature = "bitmap-filters")]
+    /// The filtered group as a bitmap, or a panic naming what was drawn instead.
+    fn bitmap(svg: &Svg) -> (Rect, u32, u32) {
+        let drawn = painted(svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        match drawn.as_slice() {
+            [Primitive::Image { image, rect, .. }] => (*rect, image.width(), image.height()),
+            _ => panic!("one bitmap: {drawn:?}"),
+        }
+    }
+
+    #[cfg(feature = "bitmap-filters")]
+    /// **A filter with a primitive no layer draws is drawn as a bitmap** (milestone 939),
+    /// by the reference renderer: the group's pixels, filter region and all, where they stand
+    /// in the picture, at the picture's fineness.
+    #[test]
+    fn a_filter_no_layer_draws_is_drawn_as_a_bitmap() {
+        let filter = |inner: &str| {
+            parse(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+                <defs><filter id="f" x="0" y="0" width="1" height="1">{inner}</filter></defs>
+                <g transform="translate(2 3)">
+                  <rect width="4" height="5" fill="#1e88e5" filter="url(#f)"/></g></svg>"##
+            ))
+        };
+        for inner in [
+            r#"<feTurbulence baseFrequency="0.5" numOctaves="2"/>"#,
+            r#"<feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0"/>"#,
+            r#"<feDiffuseLighting><feDistantLight azimuth="45" elevation="45"/></feDiffuseLighting>"#,
+            r#"<feTurbulence result="t" baseFrequency="0.3"/><feDisplacementMap in="SourceGraphic" in2="t" scale="1"/>"#,
+            r#"<feFlood flood-color="red" result="r"/><feComposite in="SourceGraphic" in2="r" operator="arithmetic" k2="0.5" k3="0.5"/>"#,
+            // A blend in linear light, which frus's layers would mix in sRGB.
+            r#"<feFlood flood-color="red" result="r"/><feBlend in="SourceGraphic" in2="r" mode="multiply"/>"#,
+        ] {
+            let svg = filter(inner);
+            assert!(
+                svg.unsupported().is_empty(),
+                "{inner}: {:?}",
+                svg.unsupported()
+            );
+            let (dst, width, height) = bitmap(&svg);
+            // The filter region is the rectangle, moved by the group around it.
+            assert!(
+                (dst.x - 2.0).abs() < 1e-3 && (dst.y - 3.0).abs() < 1e-3,
+                "{dst:?}"
+            );
+            assert!(dst.width >= 4.0 && dst.width < 4.1, "{dst:?}");
+            assert!(dst.height >= 5.0 && dst.height < 5.1, "{dst:?}");
+            // A ten-unit picture is drawn at 51.2 pixels a unit.
+            assert_eq!((width, height), (205, 256), "{inner}");
+        }
+    }
+
+    #[cfg(feature = "bitmap-filters")]
+    /// The bitmap is the reference renderer's pixels, made straight: a flood at half alpha
+    /// keeps its colour, not the colour halved.
+    #[test]
+    fn a_bitmap_filter_keeps_straight_colours() {
+        let svg = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+            <defs><filter id="f" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#ff8000" flood-opacity="0.5" result="f"/>
+              <feComposite in="f" in2="f" operator="arithmetic" k2="1"/></filter></defs>
+            <rect width="10" height="10" filter="url(#f)"/></svg>"##,
+        );
+        let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        let Primitive::Image { image, .. } = &drawn[0] else {
+            panic!("{drawn:?}")
+        };
+        let middle =
+            (image.height() as usize / 2 * image.width() as usize + image.width() as usize / 2) * 4;
+        let p = &image.rgba()[middle..middle + 4];
+        assert!(
+            p[0] >= 254 && (127..=129).contains(&p[1]) && p[2] == 0,
+            "{p:?}"
+        );
+        assert!((127..=128).contains(&p[3]), "{p:?}");
+    }
+
+    /// Without the `bitmap-filters` feature, a filter no layer draws is left off and named.
+    #[cfg(not(feature = "bitmap-filters"))]
+    #[test]
+    fn without_bitmaps_a_pixel_filter_is_named() {
+        let svg = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+            <defs><filter id="f"><feTurbulence baseFrequency="0.1"/></filter></defs>
+            <rect width="5" height="5" filter="url(#f)"/></svg>"##,
+        );
+        assert_eq!(svg.unsupported(), &["filter"]);
+        let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        assert!(matches!(&drawn[..], [Primitive::Path { .. }]), "{drawn:?}");
+    }
+
+    /// Text is laid out by frus, which the reference renderer cannot see: a filter on it that
+    /// no layer draws is left off and named.
+    #[test]
+    fn a_bitmap_filter_over_text_is_named() {
+        let svg = text_svg(
+            r##"<filter id="f"><feTurbulence baseFrequency="0.1"/></filter>
+            <text x="10" y="80" font-size="40" filter="url(#f)">H</text>"##,
+        );
+        assert_eq!(svg.unsupported(), &["filter"]);
     }
 
     /// **A pattern repeats its tile over the shape** (milestone 930): one copy per place the
@@ -1357,11 +1506,12 @@ mod tests {
         assert!(matches!(drawn[0], Primitive::Path { .. }), "{drawn:?}");
     }
 
+    #[cfg(feature = "bitmap-filters")]
     /// **A blend or a transfer that would be drawn in the wrong space, or that is no straight
-    /// line, is not drawn**: frus's layers meet in sRGB, so a multiply asked of linear light,
-    /// and a transfer by a power, leave their filters out.
+    /// line, is no layer**: frus's layers meet in sRGB, so a multiply asked of linear light,
+    /// and a transfer by a power, are drawn as bitmaps.
     #[test]
-    fn blends_in_linear_light_and_curved_transfers_are_named() {
+    fn blends_in_linear_light_and_curved_transfers_are_bitmaps() {
         let filter = |inner: &str| {
             parse(&format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
@@ -1372,16 +1522,20 @@ mod tests {
         let linear_multiply = filter(
             r#"<feFlood flood-color="red" result="r"/><feBlend in="SourceGraphic" in2="r" mode="multiply"/>"#,
         );
-        assert_eq!(linear_multiply.unsupported(), &["filter"]);
+        assert!(linear_multiply.unsupported().is_empty());
+        bitmap(&linear_multiply);
         let gamma = filter(
             r#"<feComponentTransfer><feFuncR type="gamma" exponent="2"/></feComponentTransfer>"#,
         );
-        assert_eq!(gamma.unsupported(), &["filter"]);
-        // An alpha scaled in linear light is the same in sRGB: drawn.
+        assert!(gamma.unsupported().is_empty());
+        bitmap(&gamma);
+        // An alpha scaled in linear light is the same in sRGB: a layer.
         let fade = filter(
             r#"<feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer>"#,
         );
         assert!(fade.unsupported().is_empty(), "{:?}", fade.unsupported());
+        let drawn = painted(&fade, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        assert!(matches!(drawn[0], Primitive::Layer { .. }), "{drawn:?}");
     }
 
     /// The layer's filter, or a panic naming what was found.
@@ -1476,6 +1630,55 @@ mod tests {
         let (_, _, content) = layer(&coverage[0]);
         assert!(matches!(&content[0], Primitive::Path { fill: Some(c), .. }
             if c.r == 1.0 && c.g == 1.0 && c.b == 1.0));
+    }
+
+    /// **A morphology is a dilated or an eroded layer** (milestone 939), its radii following
+    /// the group and the screen.
+    #[test]
+    fn a_morphology_is_a_dilated_or_eroded_layer() {
+        let filter = |inner: &str| {
+            parse(&format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+                <defs><filter id="f" x="0" y="0" width="1" height="1">{inner}</filter></defs>
+                <g transform="scale(2 1)"><rect width="4" height="5" filter="url(#f)"/></g></svg>"##
+            ))
+        };
+        let dilate = filter(r#"<feMorphology operator="dilate" radius="0.5 1"/>"#);
+        assert!(
+            dilate.unsupported().is_empty(),
+            "{:?}",
+            dilate.unsupported()
+        );
+        let drawn = painted(&dilate, Rect::new(0.0, 0.0, 100.0, 100.0), BoxFit::Fill);
+        let (_, _, inside) = layer(&drawn[0]);
+        let (grown, _, content) = layer(&inside[0]);
+        // 0.5 × 2 (the group) × 10 (the screen) across, 1 × 10 down.
+        assert_eq!(
+            grown.image,
+            Some(ImageFilter::Dilate {
+                radius_x: 10.0,
+                radius_y: 10.0
+            })
+        );
+        assert!(matches!(&content[0], Primitive::Path { .. }));
+        let erode = filter(r#"<feMorphology operator="erode" radius="1"/>"#);
+        let drawn = painted(&erode, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        let (_, _, inside) = layer(&drawn[0]);
+        let (shrunk, _, _) = layer(&inside[0]);
+        assert!(matches!(shrunk.image, Some(ImageFilter::Erode { .. })));
+        // A radius of zero is not one: the parser reads the default, 1, as the reference
+        // renderer does.
+        let zero = filter(r#"<feMorphology operator="erode" radius="0"/>"#);
+        let drawn = painted(&zero, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        let (_, _, inside) = layer(&drawn[0]);
+        let (shrunk, _, _) = layer(&inside[0]);
+        assert_eq!(
+            shrunk.image,
+            Some(ImageFilter::Erode {
+                radius_x: 2.0,
+                radius_y: 1.0
+            })
+        );
     }
 
     #[test]
@@ -1580,8 +1783,9 @@ mod tests {
         assert_eq!(out.blend, Some(BlendMode::SrcOut));
     }
 
+    #[cfg(feature = "bitmap-filters")]
     #[test]
-    fn a_colour_matrix_mixing_channels_in_linear_light_is_not_drawn() {
+    fn a_colour_matrix_mixing_channels_in_linear_light_is_a_bitmap() {
         let mixing = |space: &str| {
             parse(&format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
@@ -1590,7 +1794,9 @@ mod tests {
                 <rect width="5" height="5" fill="#f00" filter="url(#f)"/></svg>"##
             ))
         };
-        assert_eq!(mixing("linearRGB").unsupported(), &["filter"]);
+        let linear = mixing("linearRGB");
+        assert!(linear.unsupported().is_empty());
+        bitmap(&linear);
         let svg = mixing("sRGB");
         assert!(svg.unsupported().is_empty());
         let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
@@ -1599,14 +1805,16 @@ mod tests {
         assert!(matches!(grey.color, Some(ColorFilter::Matrix(_))));
     }
 
+    #[cfg(feature = "bitmap-filters")]
     #[test]
-    fn a_blur_unlike_along_its_axes_on_a_turned_group_is_not_drawn() {
+    fn a_blur_unlike_along_its_axes_on_a_turned_group_is_a_bitmap() {
         let svg = parse(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
             <defs><filter id="f"><feGaussianBlur stdDeviation="1 0"/></filter></defs>
             <rect width="5" height="5" transform="rotate(30)" filter="url(#f)"/></svg>"##,
         );
-        assert_eq!(svg.unsupported(), &["filter"]);
+        assert!(svg.unsupported().is_empty());
+        bitmap(&svg);
     }
 
     #[test]
