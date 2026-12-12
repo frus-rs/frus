@@ -502,6 +502,48 @@ answer `InvalidOptions` before anything opens.
 | Web | `navigator.credentials`. | the page's own |
 | Older Android, iOS, macOS, Linux | `PasskeyError::Unsupported` for now; `passkeys::is_supported()` says so. | |
 
+## Key attestation
+
+With the `attestation` feature, `frus::attestation::DeviceKey` lets a server trust that the
+requests it receives come from the application on a real device. The device makes a signing key
+in its secure hardware, where it cannot be copied out, and gives the certificate chain in which
+the hardware vouches for it.
+
+```rust,no_run
+use frus::attestation::{AttestationError, DeviceKey};
+
+# async fn register(challenge_from_server: Vec<u8>) -> Result<(), AttestationError> {
+let key = DeviceKey::new("session");
+let attested = key.attest(&challenge_from_server).await?;
+// Send `attested.certificates` to the server. Later, sign each request:
+let signature = key.sign(b"the request's body").await?;
+# Ok(()) }
+```
+
+The server's side:
+
+1. It makes a fresh random challenge, keeps it, and sends it to the application.
+2. It checks that the chain from `attest` leads up to the platform's attestation root, by
+   comparing the root's public key with the ones the platform publishes. The root's dates are
+   no guide: older Android phones still chain up to Google's first root, which expired in May
+   2026 while the certificates under it run to 2029.
+3. In the first certificate's attestation extension it finds its challenge and reads what the
+   hardware says: the security level, the application's package and signing certificate, and
+   whether the device booted a verified system.
+4. It keeps the first certificate's public key, and from then on checks each request's
+   signature with it: ECDSA P-256 over SHA-256, DER-encoded.
+
+`attest` replaces any key of the same name. `exists` and `delete` look after the key, and
+`strongbox(true)` asks for a separate secure chip, answering `StrongBoxUnavailable` where there
+is none. `Attestation::security_level` is what the device says, for the application's own
+use: a modified device can say anything to its own application, so only the server's check of
+the chain is evidence.
+
+| Platform | What it uses |
+| --- | --- |
+| Android 7 and later | The Android Keystore's key attestation, in the trusted environment or StrongBox (Android 9). |
+| Windows, macOS, Linux, iOS, Web | `AttestationError::Unsupported` for now; `attestation::is_supported()` says so. |
+
 ## Bluetooth Low Energy
 
 With the `ble` feature, `frus::ble` finds the BLE devices around (a heart-rate strap, a

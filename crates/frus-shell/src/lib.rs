@@ -204,6 +204,12 @@ pub mod passkeys;
 mod passkeys_web;
 #[cfg(all(windows, feature = "passkeys"))]
 mod passkeys_windows;
+// Key attestation: a device key and the chain vouching for it (feature `attestation`,
+// milestone 943).
+#[cfg(all(android, feature = "attestation"))]
+mod android_attestation;
+#[cfg(feature = "attestation")]
+pub mod attestation;
 // Native views inside the page (milestone 794): decided here on every host, carried out on
 // Android by android_platform_view.rs.
 #[cfg_attr(not(android), allow(dead_code))]

@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Key attestation** (J943). With the `attestation` feature, `frus::attestation::DeviceKey`
+  makes a signing key in the device's secure hardware with a server's challenge sealed into its
+  certificate, answers the chain for the server to check, and signs requests with it. Android
+  7 and later through the Android Keystore, StrongBox on request; `Unsupported` elsewhere for
+  now.
+
 - **The whole autofill vocabulary** (J942). `AutofillHint` grows from 19 to 66 hints (a date
   of birth, the parts of a name, a telephone number and an address, a payment card's name and
   type, a payment's amount and currency), listed in `AutofillHint::ALL` and now

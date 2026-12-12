@@ -93,7 +93,8 @@ pub struct GuidePurchases;
     feature = "global-shortcuts",
     feature = "secure-store",
     feature = "passkeys",
-    feature = "ble"
+    feature = "ble",
+    feature = "attestation"
 ))]
 #[doc = include_str!("../../../docs/guide/platform.md")]
 pub struct GuidePlatform;
@@ -271,6 +272,19 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Key attestation** (feature `attestation`, milestone 943): `frus::attestation::DeviceKey`
+/// makes a signing key in the device's secure hardware with the server's challenge sealed into
+/// its certificate, answers the chain for the server to check, then signs requests with it.
+///
+/// ```no_run
+/// # async fn f(challenge: Vec<u8>) -> Result<(), frus::attestation::AttestationError> {
+/// let key = frus::attestation::DeviceKey::new("session");
+/// let attested = key.attest(&challenge).await?;
+/// let signature = key.sign(b"request").await?;
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "attestation")]
+pub use frus_shell::attestation;
 /// **Bluetooth Low Energy** (feature `ble`, milestone 940): `frus::ble::scan(filter)` hears
 /// the devices around, `frus::ble::connect(&device)` opens one, whose GATT characteristics are
 /// then read, written and followed.

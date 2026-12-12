@@ -72,6 +72,9 @@ ble = [
 # by default. Windows calls `webauthn.dll` (Windows Hello and security keys), Android the
 # system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`.
 passkeys = ["dep:serde_json", "windows-sys/Win32_Networking_WindowsWebServices"]
+# Key attestation: `attestation::DeviceKey`, a signing key in the device's secure hardware and
+# the certificate chain vouching for it (milestone 943). Android only for now; off by default.
+attestation = []
 # The camera (milestone 798): `CameraController`, `CameraPreview`. Android needs nothing more
 # (Camera2 is reached through `dlsym`); Windows uses Media Foundation (the `windows` crate's
 # bindings, already in the tree) and encodes its pictures with `image` (already in the tree

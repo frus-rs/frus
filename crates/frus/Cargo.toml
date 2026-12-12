@@ -74,6 +74,9 @@ ble = ["frus-shell/ble"]
 # Passkeys: `passkeys::create` and `passkeys::get`, through Windows Hello, Android's credential
 # manager (Android 14 and later) and the browser (milestone 938). Off by default.
 passkeys = ["frus-shell/passkeys"]
+# Key attestation: `attestation::DeviceKey`, a key in the device's secure hardware and the
+# certificate chain a server checks (milestone 943). Android only for now; off by default.
+attestation = ["frus-shell/attestation"]
 # Secrets kept by the system: `secure_store()`. Off by default; Linux builds talk to the
 # desktop's Secret Service over D-Bus (no system library needed).
 secure-store = ["frus-shell/secure-store"]
