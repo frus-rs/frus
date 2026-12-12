@@ -577,6 +577,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.back_dismiss())
     }
 
+    fn pop_scope(&self) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.pop_scope())
+    }
+
     fn overlay_follows_anchor_width(&self) -> bool {
         self.inner
             .as_ref()

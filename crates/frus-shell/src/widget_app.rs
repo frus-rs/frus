@@ -1175,6 +1175,80 @@ mod router_tests {
         driver.run(1.5);
         assert_eq!(disposed.get(), 1, "popped and gone, its cleanup has run");
     }
+
+    /// A page wrapped in a refusing `PopScope`, counting the Backs it refused.
+    fn refusing(refused: Rc<std::cell::Cell<u32>>, can_pop: bool) -> Box<dyn Widget> {
+        Box::new(
+            frus_widgets::PopScope::new(Container::new().width(SIDE).height(SIDE))
+                .can_pop(can_pop)
+                .on_pop_invoked(Callback::new(move || refused.set(refused.get() + 1))),
+        )
+    }
+
+    /// **At the root, a refusing scope keeps the application** (milestone 945): Back sends its
+    /// message instead of leaving, and leaves once the scope lets it.
+    #[test]
+    fn a_refusing_scope_keeps_the_application_open() {
+        let refused = Rc::new(std::cell::Cell::new(0));
+        let may_leave = Rc::new(std::cell::Cell::new(false));
+        let (count, leave) = (refused.clone(), may_leave.clone());
+        let mut driver = Driver::new(
+            FrusApp::from_fn(move |_| refusing(count.clone(), leave.get())),
+            SIDE,
+            SIDE,
+        );
+        driver.frame(1.0 / 60.0);
+        assert!(
+            driver.system_back(),
+            "Back was taken: the application stays"
+        );
+        assert_eq!(refused.get(), 1, "and the page heard of it");
+
+        may_leave.set(true);
+        frus_widgets::request_rebuild();
+        driver.frame(1.0 / 60.0);
+        assert!(!driver.system_back(), "now Back leaves the application");
+        assert_eq!(refused.get(), 1);
+    }
+
+    /// **A pushed page that refuses is not popped**, and a refusing scope on the page under it
+    /// does not stop Back on the page on top.
+    #[test]
+    fn a_refusing_scope_keeps_its_page_and_only_its_page() {
+        let (below, above) = (
+            Rc::new(std::cell::Cell::new(0)),
+            Rc::new(std::cell::Cell::new(0)),
+        );
+        let top_refuses = Rc::new(std::cell::Cell::new(true));
+        let (b, a, refuse) = (below.clone(), above.clone(), top_refuses.clone());
+        let router = GoRouter::new(vec![
+            GoRoute::new("/", move |_, _| refusing(b.clone(), false)),
+            GoRoute::new("/edit", move |_, _| refusing(a.clone(), !refuse.get())),
+        ]);
+        let mut driver = Driver::new(FrusApp::router(router.clone()), SIDE, SIDE);
+        driver.frame(1.0 / 60.0);
+        router.push("/edit");
+        driver.run(1.5);
+
+        assert!(driver.system_back());
+        assert_eq!(router.depth(), 2, "the page that refused stays");
+        assert_eq!((above.get(), below.get()), (1, 0), "and only it heard");
+
+        top_refuses.set(false);
+        frus_widgets::request_rebuild();
+        driver.frame(1.0 / 60.0);
+        assert!(driver.system_back());
+        assert_eq!(
+            (router.location(), router.depth()),
+            ("/".to_string(), 1),
+            "the page under it refusing did not stop the pop"
+        );
+        assert_eq!(below.get(), 0);
+
+        driver.run(1.5);
+        assert!(driver.system_back(), "now the root page refuses");
+        assert_eq!(below.get(), 1);
+    }
 }
 
 #[cfg(test)]

@@ -39,6 +39,8 @@ the title bar's: either way the note leaves the open list.
   window cannot start showing another note.
 - **One state, every window.** The notebook is shared: a change made in a note's window
   rebuilds the main window too. Each window keeps its own focus, scroll and text fields.
+- **Back closes the note, not the application.** Where a note opens in place of the list, a
+  `PopScope` that refuses the pop turns the system's Back into closing the note.
 - **Rules are plain Rust.** `tests/notebook_test.rs` checks the windows the notebook asks
   for, with no window opened.
 

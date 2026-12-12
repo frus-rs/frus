@@ -7437,7 +7437,13 @@ impl<A: Application> App<A> {
             } else {
                 self.win.cursor.x < BACK_EDGE
             };
-        if on_back_edge && self.app.can_go_back() {
+        // A page whose `PopScope` refuses Back cannot be swiped away either (milestone 945).
+        let refused = self
+            .win
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.top_pop_scope().is_some());
+        if on_back_edge && !refused && self.app.can_go_back() {
             self.win.drag = Some(Drag::Back {
                 start_x: self.win.cursor.x,
             });
@@ -11050,10 +11056,10 @@ impl<A: Application> App<A> {
 
     /// The **system** back — Android's `KEYCODE_BACK`, the browser's back key — and
     /// its native chain: ① the topmost overlay closes, be it a sheet, a drawer, a modal
-    /// or a menu; ② failing that a screen is popped, by replaying the **back gesture
-    /// already committed**, through the same hooks as the swipe, so it settles with an
-    /// animation; ③ failing that, at the root, back **quits the application**, as
-    /// Android expects.
+    /// or a menu; ② a page whose `PopScope` refuses hears of it and stays (milestone 945);
+    /// ③ failing that a screen is popped, by replaying the **back gesture already
+    /// committed**, through the same hooks as the swipe, so it settles with an animation;
+    /// ④ failing that, at the root, back **quits the application**, as Android expects.
     fn system_back(&mut self, event_loop: &ActiveEventLoop) {
         if !self.system_back_step() {
             // On Android the platform decides (milestone 755): the activity finishes, or from
@@ -11107,6 +11113,13 @@ impl<A: Application> App<A> {
             controller.invoke(frus_widgets::web_view_wire::GO_BACK, "");
             // Until the page says where it is now.
             controller.set_handles_back(false);
+            self.request_redraw();
+            return true;
+        }
+        // A page that refuses to be left: its `PopScope` hears of it instead of the router,
+        // and at the root the application stays (milestone 945).
+        if let Some(message) = self.win.ui.as_ref().and_then(|ui| ui.top_pop_scope()) {
+            self.dispatch(message);
             self.request_redraw();
             return true;
         }

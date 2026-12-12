@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **`PopScope`** (J945): a screen that decides whether the system's Back may leave it. While
+  `can_pop` is `false`, Back sends `on_pop_invoked`'s message instead of popping the screen
+  or, at the root, leaving the application, and the edge swipe back does not start. Escape is
+  not Back and never asks it. Widgets gain a `pop_scope` hook, which wrappers forward.
+
 - **An example with more windows than one** (J944). `frus-examples/notes` opens each note in
   a window of its own on the desktop, and in place of the list on a phone or in a browser.
   `frus::Window` is now exported by the facade: an application depending on `frus` alone could

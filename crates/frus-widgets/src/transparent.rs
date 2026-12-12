@@ -61,6 +61,7 @@ macro_rules! forward_transparent {
     ($ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -74,6 +75,7 @@ macro_rules! forward_transparent {
     (gestures $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_hover_hooks!();
@@ -85,6 +87,7 @@ macro_rules! forward_transparent {
     (hover $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -96,6 +99,7 @@ macro_rules! forward_transparent {
     (listener $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -108,6 +112,7 @@ macro_rules! forward_transparent {
     (expand $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
@@ -119,6 +124,19 @@ macro_rules! forward_transparent {
     (flex $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_expand_hook!();
+            $crate::transparent::forward_gesture_hooks!();
+            $crate::transparent::forward_hover_hooks!();
+            $crate::transparent::forward_listener_hooks!();
+        });
+    };
+    // A wrapper that **answers the system's Back** — `PopScope` (milestone 945) — states
+    // `pop_scope` itself.
+    (pop $ty:ident { $($extra:item)* }) => {
+        $crate::transparent::forward_transparent!(@body $ty {
+            $($extra)*
+            $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
@@ -1140,11 +1158,22 @@ macro_rules! forward_listener_hooks {
     };
 }
 
+/// Forwards [`Widget::pop_scope`](crate::Widget::pop_scope): every wrapper but a
+/// [`crate::PopScope`] passes the system's Back to the widget it holds.
+macro_rules! forward_pop_hook {
+    () => {
+        fn pop_scope(&self) -> Option<Msg> {
+            self.inner.pop_scope()
+        }
+    };
+}
+
 pub(crate) use forward_expand_hook;
 pub(crate) use forward_flex_hook;
 pub(crate) use forward_gesture_hooks;
 pub(crate) use forward_hover_hooks;
 pub(crate) use forward_listener_hooks;
+pub(crate) use forward_pop_hook;
 pub(crate) use forward_transparent;
 
 /// A widget held by a **shared pointer**, so that a builder which rebuilds its subtree can

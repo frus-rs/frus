@@ -627,6 +627,7 @@ struct BoundaryData<Msg> {
     hits: Vec<Hit<Msg>>,
     long_presses: Vec<Hit<Msg>>,
     dismisses: Vec<Msg>,
+    pop_scopes: Vec<Msg>,
     /// What the widgets in it do to a selection (milestone 856: these were not kept).
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     interactives: Vec<(WidgetId, Rect)>,
@@ -700,6 +701,7 @@ struct Snapshot {
     hits: usize,
     long_presses: usize,
     dismisses: usize,
+    pop_scopes: usize,
     focusables: usize,
     scrollables: usize,
     draggables: usize,
@@ -773,6 +775,7 @@ struct BarrierBase {
     interactives: usize,
     semantics: usize,
     dismisses: usize,
+    pop_scopes: usize,
     page_lists: usize,
 }
 
@@ -1098,6 +1101,9 @@ pub struct Ui<Msg = crate::callback::Callback> {
     long_presses: Vec<Hit<Msg>>,
     /// Overlay dismissal messages, from the bottom to the **top**.
     dismisses: Vec<Msg>,
+    /// What the system's Back sends instead of going back, from the bottom to the **top**:
+    /// the refusing [`crate::PopScope`]s on screen (milestone 945).
+    pop_scopes: Vec<Msg>,
     /// The buttons of a selection bar that carry no message, and the editing action each
     /// performs (milestone 568) — what the shell resolves a press on one to.
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
@@ -1832,6 +1838,13 @@ impl<Msg: Clone> Ui<Msg> {
     /// Dismissal message of the **topmost** overlay (for Escape).
     pub fn top_dismiss(&self) -> Option<Msg> {
         self.dismisses.last().cloned()
+    }
+
+    /// What the system's **Back** sends instead of going back (milestone 945): the message
+    /// of the last refusing [`crate::PopScope`] built, or `None` when Back may go back. The
+    /// shell asks after [`Ui::top_dismiss`] and before the router; Escape never asks.
+    pub fn top_pop_scope(&self) -> Option<Msg> {
+        self.pop_scopes.last().cloned()
     }
 
     /// **Whether a pointer now at `pointer` changes a hover card** (milestone 809): it came onto
@@ -3993,6 +4006,7 @@ struct Builder<'a, Msg> {
     hits: Vec<Hit<Msg>>,
     long_presses: Vec<Hit<Msg>>,
     dismisses: Vec<Msg>,
+    pop_scopes: Vec<Msg>,
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     toolbars: Vec<Rect>,
     overlay_cover: Vec<Rect>,
@@ -4500,6 +4514,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             hits: self.hits.len(),
             long_presses: self.long_presses.len(),
             dismisses: self.dismisses.len(),
+            pop_scopes: self.pop_scopes.len(),
             focusables: self.focusables.len(),
             scrollables: self.scrollables.len(),
             draggables: self.draggables.len(),
@@ -4609,6 +4624,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             hits,
             long_presses,
             dismisses: self.dismisses[snap.dismisses..].to_vec(),
+            pop_scopes: self.pop_scopes[snap.pop_scopes..].to_vec(),
             edit_actions: self.edit_actions[snap.edit_actions..].to_vec(),
             interactives: self.interactives[snap.interactives..].to_vec(),
             scopes: self.scopes[snap.scopes..]
@@ -4673,6 +4689,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.hits.extend(data.hits.iter().map(hit));
         self.long_presses.extend(data.long_presses.iter().map(hit));
         self.dismisses.extend(data.dismisses.iter().cloned());
+        self.pop_scopes.extend(data.pop_scopes.iter().cloned());
         self.edit_actions.extend(data.edit_actions.iter().cloned());
         self.interactives
             .extend(data.interactives.iter().map(|(id, r)| (*id, mv(*r))));
@@ -4791,6 +4808,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
     fn barrier_base(&self) -> BarrierBase {
         BarrierBase {
             dismisses: self.dismisses.len(),
+            pop_scopes: self.pop_scopes.len(),
             scene: self.scene.primitives().len(),
             hits: self.hits.len(),
             long_presses: self.long_presses.len(),
@@ -5080,6 +5098,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // A page held out of the input path — one under another in a navigator — does
             // not answer Back either (milestone 786).
             self.dismisses.truncate(base.dismisses);
+            self.pop_scopes.truncate(base.pop_scopes);
             // The modal focus scope is an index **into** `focusables`. A barrier that cut
             // away the focusable it pointed at would leave it dangling past the end, and
             // every later slice of the pool would then be empty — no focusable at all,
@@ -6240,6 +6259,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // A mode Back leaves first — a list in multi-select (milestone 786).
             if let Some(msg) = widget.back_dismiss() {
                 self.dismisses.push(msg);
+            }
+            // A page that refuses to be left by Back (milestone 945).
+            if let Some(msg) = widget.pop_scope() {
+                self.pop_scopes.push(msg);
             }
             if let Some(msg) = widget.on_long_press() {
                 self.long_presses.push(Hit {
@@ -9691,6 +9714,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         hits: Vec::new(),
         long_presses: Vec::new(),
         dismisses: Vec::new(),
+        pop_scopes: Vec::new(),
         edit_actions: Vec::new(),
         toolbars: Vec::new(),
         overlay_cover: Vec::new(),
@@ -9820,6 +9844,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         hits: builder.hits,
         long_presses: builder.long_presses,
         dismisses: builder.dismisses,
+        pop_scopes: builder.pop_scopes,
         edit_actions: builder.edit_actions,
         toolbars: builder.toolbars,
         overlay_cover: builder.overlay_cover,

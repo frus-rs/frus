@@ -2,8 +2,8 @@
 
 use frus::{
     Align, AppBar, BuildContext, Button, Callback, Column, FloatingActionButton, IconButton, Icons,
-    ListTile, Padding, Row, Scaffold, SingleChildScrollView, StatelessWidget, Text, Variant,
-    Widget,
+    ListTile, Padding, PopScope, Row, Scaffold, SingleChildScrollView, StatelessWidget, Text,
+    Variant, Widget,
 };
 
 use crate::common::notebook::Notebook;
@@ -98,7 +98,8 @@ impl StatelessWidget for NotesPage {
 }
 
 impl NotesPage {
-    /// The open note in place of the list, with a way back.
+    /// The open note in place of the list, with a way back: the arrow, and the system's Back,
+    /// which a `PopScope` turns into closing the note rather than leaving the application.
     fn in_place(&self, cx: &BuildContext, id: u32) -> Box<dyn Widget> {
         let back = {
             let notebook = self.notebook.clone();
@@ -109,14 +110,14 @@ impl NotesPage {
             .note(id)
             .map(|note| note.display_title().to_owned())
             .unwrap_or_default();
-        Scaffold::new()
+        let page = Scaffold::new()
             .background(cx.theme().background)
             .app_bar(
                 AppBar::new()
                     .leading(
                         IconButton::new(Icons::ARROW_BACK)
                             .label("Back")
-                            .on_press(back),
+                            .on_press(back.clone()),
                     )
                     .title(Text::new(title)),
             )
@@ -124,6 +125,7 @@ impl NotesPage {
                 16.0,
                 NoteEditor::new(self.notebook.clone(), id).into_widget(),
             ))
-            .build()
+            .build();
+        Box::new(PopScope::new(page).can_pop(false).on_pop_invoked(back))
     }
 }

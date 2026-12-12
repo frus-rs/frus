@@ -102,6 +102,7 @@ mod focus;
 mod focushighlight;
 /// Form validation, pure and application-side: [`form::Rule`] and [`form::Form`].
 pub mod form;
+mod popscope;
 mod shaderview;
 mod sliver;
 mod sticky;
@@ -518,6 +519,7 @@ pub use frus_macros::Routes;
 /// first use (milestone 876). Obfuscation, not secrecy — the key is in the binary. Pair with
 /// `plain!`, the opt-out, to keep a literal visible.
 pub use frus_macros::{obfuscate_strings, obfuscated};
+pub use popscope::PopScope;
 
 /// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
 ///

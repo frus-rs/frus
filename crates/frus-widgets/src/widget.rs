@@ -1350,6 +1350,15 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// What the system's **Back** sends instead of going back while this widget is on
+    /// screen: a [`PopScope`](crate::PopScope) that refuses the pop (milestone 945). Asked
+    /// after the overlays and a page's modes ([`Widget::back_dismiss`]) and before the
+    /// router, and never for Escape, which does not go back. The last one built wins.
+    /// Default: `None`.
+    fn pop_scope(&self) -> Option<Msg> {
+        None
+    }
+
     /// If `true`, this widget's **anchored** overlay (a menu…) **traps focus**: Tab and the
     /// arrow keys cycle within its focusables while it is open (the keyboard pattern of menus).
     /// Modal (scrimmed) overlays already trap by default; a tooltip or an autocomplete list
@@ -2775,6 +2784,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn back_dismiss(&self) -> Option<Msg> {
         (**self).back_dismiss()
+    }
+    fn pop_scope(&self) -> Option<Msg> {
+        (**self).pop_scope()
     }
     fn overlay_follows_anchor_width(&self) -> bool {
         (**self).overlay_follows_anchor_width()
