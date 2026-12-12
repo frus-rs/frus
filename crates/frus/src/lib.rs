@@ -141,7 +141,7 @@ pub use frus_widgets::*;
 // lifecycle).
 pub use frus_shell::{
     app_data_dir, AppIcon, Application, Command, FrusApp, GlobalShortcut, Lifecycle, RemoteData,
-    Subscription, Taskbar, TaskbarProgress, Tray, DECORATIVE_FRAME_RATE,
+    Subscription, Taskbar, TaskbarProgress, Tray, Window, DECORATIVE_FRAME_RATE,
 };
 
 // Headless entry points and the jobs that run them with no window (milestone 828).

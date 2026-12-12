@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **An example with more windows than one** (J944). `frus-examples/notes` opens each note in
+  a window of its own on the desktop, and in place of the list on a phone or in a browser.
+  `frus::Window` is now exported by the facade: an application depending on `frus` alone could
+  not declare the windows `FrusApp::windows` takes.
+
 - **Key attestation** (J943). With the `attestation` feature, `frus::attestation::DeviceKey`
   makes a signing key in the device's secure hardware with a server's challenge sealed into its
   certificate, answers the chain for the server to check, and signs requests with it. Android
