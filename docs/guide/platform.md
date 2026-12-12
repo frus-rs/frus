@@ -403,6 +403,41 @@ holds `READ_CONTACTS`. One picker opens at a time; a second `pick` meanwhile fai
 | Web | The Contact Picker API, in Chrome on Android only. Call `pick` from a tap. |
 | iOS, desktop | `ContactsError::Unsupported` for now; `contacts::is_supported()` says so. |
 
+## Adding an event to the calendar
+
+`frus::calendar::add_event` opens the event, filled in, for the person to add to their
+calendar. They choose the calendar and save it, or not; nothing is written behind their back,
+and no permission is needed.
+
+```rust,no_run
+use std::time::{Duration, SystemTime};
+use frus::calendar::{self, CalendarDate, Event};
+
+# fn book() -> Result<(), calendar::CalendarError> {
+let start = SystemTime::now() + Duration::from_secs(24 * 3600);
+let visit = Event::new("Dentist", start, start + Duration::from_secs(1800))
+    .location("12 High Street")
+    .notes("Bring the insurance card.")
+    .url("https://example.com/booking/7");
+calendar::add_event(&visit)?;
+
+// Whole days, in whichever time zone the person is in.
+let trip = Event::all_day("Trip", CalendarDate::new(2027, 7, 1), CalendarDate::new(2027, 7, 3));
+calendar::add_event(&trip)?;
+# Ok(()) }
+```
+
+`Event::to_ics()` gives the same event as an iCalendar file, for an application that sends it
+by mail or serves it itself. An event with no title, or ending before it starts, is refused
+with `InvalidEvent` before anything opens.
+
+| Platform | What it uses |
+| --- | --- |
+| Android | The calendar's event editor (`ACTION_INSERT`), on top of the application; backing out returns to it. The address goes in the notes, which is where the editor has room for it. |
+| Windows, macOS, Linux | An `.ics` file, opened with the default calendar application. `NoHandler` when none is set. |
+| Web | An `.ics` file, downloaded; phones offer to add it to their calendar. |
+| iOS | `CalendarError::Unsupported` for now. |
+
 ## Which network
 
 `frus::connectivity()` says which network the device is on: `None`, `Wifi`, `Cellular`,

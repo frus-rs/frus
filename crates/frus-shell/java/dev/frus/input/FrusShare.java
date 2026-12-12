@@ -10,6 +10,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.CalendarContract;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
@@ -19,6 +20,7 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Calendar;
 
 /**
  * Opening an address in the system's handler, and sharing through the system's chooser
@@ -45,6 +47,54 @@ public final class FrusShare {
             Log.w(TAG, "the address could not be opened", e);
             return 3;
         }
+    }
+
+    /**
+     * Opens the calendar's event editor filled in (milestone 936), with {@code ACTION_INSERT} on
+     * the events, which needs no permission: the person saves the event, or not. {@code days},
+     * when not null, makes it an all-day event: first year, month, day, then last year, month,
+     * day, turned here into midnights of the device's time zone, the end the midnight after the
+     * last day; otherwise {@code begin} and {@code end} are milliseconds since the epoch.
+     */
+    public static int insertEvent(Activity activity, String title, String location,
+            String notes, long begin, long end, int[] days) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_INSERT)
+                    .setData(CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.Events.TITLE, title);
+            if (days != null && days.length == 6) {
+                begin = midnight(days[0], days[1], days[2], 0);
+                end = midnight(days[3], days[4], days[5], 1);
+                intent.putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true);
+            }
+            intent.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+                    .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end);
+            if (location != null) {
+                intent.putExtra(CalendarContract.Events.EVENT_LOCATION, location);
+            }
+            if (notes != null) {
+                intent.putExtra(CalendarContract.Events.DESCRIPTION, notes);
+            }
+            // In this application's task, not one of its own: with FLAG_ACTIVITY_NEW_TASK a
+            // calendar whose editor was left open is only brought back, with the old event in
+            // it. Here each call opens a fresh editor, and backing out returns to the app.
+            activity.startActivity(intent);
+            return 0;
+        } catch (ActivityNotFoundException e) {
+            return 1;
+        } catch (Exception e) {
+            Log.w(TAG, "the event could not be opened", e);
+            return 3;
+        }
+    }
+
+    /** Midnight starting {@code year}-{@code month}-{@code day} plus {@code later} days, here. */
+    private static long midnight(int year, int month, int day, int later) {
+        Calendar calendar = Calendar.getInstance();
+        calendar.clear();
+        calendar.set(year, month - 1, day);
+        calendar.add(Calendar.DAY_OF_MONTH, later);
+        return calendar.getTimeInMillis();
     }
 
     /**

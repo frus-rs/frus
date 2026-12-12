@@ -269,6 +269,18 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Adding an event to the calendar** (milestone 936): `frus::calendar::add_event(&event)`
+/// opens the calendar's event editor on Android and an `.ics` file elsewhere;
+/// `Event::to_ics()` gives the iCalendar text.
+///
+/// ```no_run
+/// use std::time::{Duration, SystemTime};
+/// use frus::calendar::{add_event, Event};
+///
+/// let start = SystemTime::now() + Duration::from_secs(3600);
+/// let _ = add_event(&Event::new("Call Ada", start, start + Duration::from_secs(900)));
+/// ```
+pub use frus_shell::calendar;
 /// **Picking a contact** (milestone 935): `frus::contacts::pick(&[Field::Phone])` opens the
 /// system's contact picker and answers what the user picked; no permission is needed.
 ///

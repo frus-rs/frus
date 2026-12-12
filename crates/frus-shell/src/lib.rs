@@ -82,6 +82,8 @@ mod autofill;
 mod bidi_caret_tests;
 mod build_info;
 mod cache_dir;
+// Adding an event to the calendar (milestone 936).
+pub mod calendar;
 #[cfg(feature = "camera")]
 mod camera;
 mod caret;

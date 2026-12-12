@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Adding an event to the calendar** (J936). `frus::calendar::add_event(&event)` opens the
+  event filled in (title, time or whole days, location, notes, address) for the person to save:
+  the calendar's editor on Android, an `.ics` file opened with the calendar application on the
+  desktop and downloaded on the web. `Event::to_ics()` gives the iCalendar text. No permission
+  is needed.
+
 - **Picking a contact** (J935). `frus::contacts::pick(&fields)` opens the system's contact
   picker and answers the contact the person picked (name, phone numbers, email and postal
   addresses, only the fields asked for), or `None`. No permission is needed. Android through
