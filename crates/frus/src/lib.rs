@@ -330,6 +330,16 @@ pub use frus_shell::platform;
 /// (Kotlin or Java, Swift, JavaScript, Rust or C), and its event streams, on every platform:
 /// `PLUGIN.invoke("level", &()).await`, `PLUGIN.events("changed")`.
 pub use frus_shell::plugin;
+/// **Printing** (milestone 937): `frus::printing::print_pdf(name, &pdf)` opens the system's
+/// print dialog for a PDF document and answers whether it was sent or cancelled.
+///
+/// ```no_run
+/// # async fn f(pdf: Vec<u8>) -> Result<(), frus::printing::PrintError> {
+/// let outcome = frus::printing::print_pdf("Invoice 2041", &pdf).await?;
+/// println!("{outcome:?}");
+/// # Ok(()) }
+/// ```
+pub use frus_shell::printing;
 pub use frus_shell::HapticsError;
 #[cfg(feature = "secure-store")]
 pub use frus_shell::{secure_store, SecureStore, SecureStoreError};

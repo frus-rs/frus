@@ -59,6 +59,8 @@ mod android_permission;
 #[cfg(android)]
 mod android_platform_view;
 #[cfg(android)]
+mod android_printing;
+#[cfg(android)]
 mod android_settings;
 #[cfg(android)]
 mod android_share;
@@ -186,6 +188,12 @@ mod permission;
 // Android by android_platform_view.rs.
 #[cfg_attr(not(android), allow(dead_code))]
 mod platform_view;
+// Printing a PDF document through the system's print dialog (milestone 937).
+pub mod printing;
+#[cfg(web)]
+mod printing_web;
+#[cfg(windows)]
+mod printing_windows;
 // Whether the user asked for less motion, on the desktops, iOS and the Web (milestone 778).
 mod reduce_motion;
 mod reload;

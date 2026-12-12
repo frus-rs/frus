@@ -438,6 +438,39 @@ with `InvalidEvent` before anything opens.
 | Web | An `.ics` file, downloaded; phones offer to add it to their calendar. |
 | iOS | `CalendarError::Unsupported` for now. |
 
+## Printing
+
+`frus::printing::print_pdf` opens the system's print dialog for a PDF document. The person
+picks the printer, the pages and the copies there, or saves the document as a PDF; the
+application never sees the list of printers and needs no permission.
+
+```rust,no_run
+use frus::printing::{self, PrintOutcome};
+
+# async fn print_invoice(pdf: Vec<u8>) -> Result<(), printing::PrintError> {
+match printing::print_pdf("Invoice 2041", &pdf).await? {
+    PrintOutcome::Sent => println!("sent to the printer"),
+    PrintOutcome::Cancelled => println!("not printed"),
+    // The browser's or a viewer's print, which does not say.
+    PrintOutcome::Opened => {}
+}
+# Ok(()) }
+```
+
+The application makes the PDF itself, with a PDF crate or on a server; frus prints it as it
+is. A page is printed at its own size, centred on the sheet, and shrunk to fit when it is
+larger than the printable area. The name is the job's in the printer's queue, and the file
+name offered when the person saves it. Bytes that are not a PDF are refused with `NotPdf`
+before anything opens; a second call while a dialog is still open answers `Busy`.
+
+| Platform | What it uses |
+| --- | --- |
+| Android | The print dialog of `PrintManager`, with its preview and "Save as PDF". Answers `Sent` or `Cancelled` once the dialog closes. |
+| Windows | The print dialog, then each page rendered by Windows' own PDF renderer, at up to 300 dots per inch. Answers `Sent` or `Cancelled`. |
+| Web | The browser's print dialog for the document; a browser with no PDF viewer (on a phone, mostly) opens it in a tab instead. Answers `Opened`: call it from a tap. |
+| macOS, Linux | The document, opened in the default PDF viewer, whose print command prints it. Answers `Opened`, or `NoHandler` when no viewer is set. |
+| iOS | `PrintError::Unsupported` for now. |
+
 ## Which network
 
 `frus::connectivity()` says which network the device is on: `None`, `Wifi`, `Cellular`,

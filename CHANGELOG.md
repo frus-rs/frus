@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Printing** (J937). `frus::printing::print_pdf(name, &pdf)` opens the system's print dialog
+  for a PDF document and answers `Sent`, `Cancelled` or, where the platform does not say,
+  `Opened`: `PrintManager` on Android, the print dialog on Windows with each page rendered by
+  Windows' own PDF renderer, the browser's print on the web, the default PDF viewer on macOS
+  and Linux. No permission is needed.
+
 - **Adding an event to the calendar** (J936). `frus::calendar::add_event(&event)` opens the
   event filled in (title, time or whole days, location, notes, address) for the person to save:
   the calendar's editor on Android, an `.ics` file opened with the calendar application on the

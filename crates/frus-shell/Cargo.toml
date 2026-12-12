@@ -275,8 +275,9 @@ image = { workspace = true, optional = true }
 # The taskbar (feature `taskbar`): its button's progress and overlay, a COM interface the raw
 # bindings below do not carry; the system's share window (milestone 775), a WinRT interface;
 # the connectivity (milestone 777): the connection profile Windows uses for the internet, and
-# its network events; and the game controllers (milestone 933).
-windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Foundation", "Gaming_Input", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# its network events; the game controllers (milestone 933); and the pages of a document to
+# print, rendered by Windows' own PDF renderer on a software Direct3D device (milestone 937).
+windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Data_Pdf", "Foundation", "Gaming_Input", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Pdf", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The share window's list of files, and waiting for a file to be found (milestone 775).
 windows-collections = "0.101"
 # The media engine's callback (feature `video`, milestone 797): `#[implement]` names this crate.
@@ -296,7 +297,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     # The secure store (milestone 776): the Credential Manager's generic credentials.
     "Win32_Security_Credentials",
-    # A picture of a native view under a dialog (milestone 802): `PrintWindow`.
+    # A picture of a native view under a dialog (milestone 802): `PrintWindow`; a print job
+    # (milestone 937).
     "Win32_Storage_Xps",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
@@ -305,6 +307,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
+    # The print dialog (milestone 937).
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
