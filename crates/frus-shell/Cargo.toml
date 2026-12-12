@@ -60,6 +60,10 @@ sqlite = ["dep:rusqlite", "dep:async-channel"]
 # `auth_session()` (milestone 795). Off by default. The hashing and the random bytes come
 # from `ring`, already in the tree through the `net` feature's TLS.
 auth = ["json", "dep:ring", "dep:async-channel", "web-sys/Crypto", "web-sys/SubtleCrypto"]
+# Passkeys, WebAuthn's credentials: `passkeys::create` and `passkeys::get` (milestone 938). Off
+# by default. Windows calls `webauthn.dll` (Windows Hello and security keys), Android the
+# system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`.
+passkeys = ["dep:serde_json", "windows-sys/Win32_Networking_WindowsWebServices"]
 # The camera (milestone 798): `CameraController`, `CameraPreview`. Android needs nothing more
 # (Camera2 is reached through `dlsym`); Windows uses Media Foundation (the `windows` crate's
 # bindings, already in the tree) and encodes its pictures with `image` (already in the tree

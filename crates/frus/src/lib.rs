@@ -91,7 +91,8 @@ pub struct GuidePurchases;
     feature = "tray",
     feature = "taskbar",
     feature = "global-shortcuts",
-    feature = "secure-store"
+    feature = "secure-store",
+    feature = "passkeys"
 ))]
 #[doc = include_str!("../../../docs/guide/platform.md")]
 pub struct GuidePlatform;
@@ -322,6 +323,18 @@ pub use frus_shell::haptics;
 /// # Ok(()) }
 /// ```
 pub use frus_shell::nfc;
+/// **Passkeys** (feature `passkeys`, milestone 938): `frus::passkeys::create(options)` and
+/// `frus::passkeys::get(options)` take the WebAuthn options' JSON a server makes and answer
+/// the JSON it checks, through the system's own sheet.
+///
+/// ```no_run
+/// # async fn f(options: String) -> Result<(), frus::passkeys::PasskeyError> {
+/// let response = frus::passkeys::get(&options).await?;
+/// println!("{response}");
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "passkeys")]
+pub use frus_shell::passkeys;
 /// **Calling the platform yourself** (milestone 839): `frus::platform::android::with_env` and
 /// `JavaProxy` on Android, `frus::platform::web::window()` on the web, and
 /// [`platform::channel`] to bring what a system callback learned to the interface's thread.

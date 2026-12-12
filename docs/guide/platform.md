@@ -471,6 +471,36 @@ before anything opens; a second call while a dialog is still open answers `Busy`
 | macOS, Linux | The document, opened in the default PDF viewer, whose print command prints it. Answers `Opened`, or `NoHandler` when no viewer is set. |
 | iOS | `PrintError::Unsupported` for now. |
 
+## Passkeys
+
+With the `passkeys` feature, `frus::passkeys` creates a passkey for an account and signs in
+with one, through the system's own sheet, which asks for the face, the fingerprint, the PIN or
+a security key. Both calls take the JSON options the server's WebAuthn library makes, and
+answer the JSON it checks: pass them through, the application never reads them.
+
+```rust,no_run
+use frus::passkeys::{self, PasskeyError};
+
+# async fn sign_in(options_from_server: String) -> Result<(), PasskeyError> {
+match passkeys::get(&options_from_server).await {
+    Ok(response) => { /* send `response` to the server, which checks it */ }
+    Err(PasskeyError::Cancelled) => { /* the person closed the sheet */ }
+    Err(error) => frus::log::warn!("{error}"),
+}
+# Ok(()) }
+```
+
+`passkeys::create` takes the creation options the same way, at sign-up or from the account's
+settings. A second call while a sheet is open answers `Busy`; options that are not WebAuthn's
+answer `InvalidOptions` before anything opens.
+
+| Platform | What it uses | The origin the server must accept |
+| --- | --- | --- |
+| Windows | `webauthn.dll`: Windows Hello, a security key or a phone. The sheet stays until the person closes it; the options' timeout does not close it. | `https://` and the relying party's id |
+| Android 14 and later | The system's credential manager and the person's password manager. The site must name the application in its `/.well-known/assetlinks.json`. | `android:apk-key-hash:` and the application's signing key |
+| Web | `navigator.credentials`. | the page's own |
+| Older Android, iOS, macOS, Linux | `PasskeyError::Unsupported` for now; `passkeys::is_supported()` says so. | |
+
 ## Which network
 
 `frus::connectivity()` says which network the device is on: `None`, `Wifi`, `Cellular`,

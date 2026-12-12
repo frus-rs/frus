@@ -68,6 +68,9 @@ sqlite = ["frus-shell/sqlite"]
 # Signing in through the system's browser, OAuth 2 / OpenID Connect with PKCE:
 # `auth_session()` (milestone 795). Off by default; implies `net` and `json`.
 auth = ["frus-shell/auth"]
+# Passkeys: `passkeys::create` and `passkeys::get`, through Windows Hello, Android's credential
+# manager (Android 14 and later) and the browser (milestone 938). Off by default.
+passkeys = ["frus-shell/passkeys"]
 # Secrets kept by the system: `secure_store()`. Off by default; Linux builds talk to the
 # desktop's Secret Service over D-Bus (no system library needed).
 secure-store = ["frus-shell/secure-store"]

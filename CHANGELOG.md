@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Passkeys** (J938, feature `passkeys`). `frus::passkeys::create(&options)` and
+  `get(&options)` create a passkey or sign in with one through the system's sheet: Windows
+  Hello and security keys through `webauthn.dll` on Windows, the credential manager on
+  Android 14 and later, `navigator.credentials` on the web. Both take the server's standard
+  WebAuthn JSON options and answer the JSON response it checks. On Windows the sheet stays up
+  until the person closes it.
+
 - **Printing** (J937). `frus::printing::print_pdf(name, &pdf)` opens the system's print dialog
   for a PDF document and answers `Sent`, `Cancelled` or, where the platform does not say,
   `Opened`: `PrintManager` on Android, the print dialog on Windows with each page rendered by

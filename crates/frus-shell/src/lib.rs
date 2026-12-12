@@ -78,6 +78,8 @@ mod back_closes_overlays_tests;
 mod auth;
 #[cfg(any(android, test))]
 mod autofill;
+#[cfg(any(feature = "auth", feature = "passkeys"))]
+mod base64url;
 // The build mode, the flavor, the version and the build-time values (milestone 790).
 /// A field's caret through text that mixes directions, through the shell (milestone 747).
 #[cfg(all(test, desktop))]
@@ -184,6 +186,15 @@ mod scoped_tests;
 #[cfg(target_os = "macos")]
 mod macos_permission;
 mod permission;
+// Passkeys: creating one and signing in with it (feature `passkeys`, milestone 938).
+#[cfg(all(android, feature = "passkeys"))]
+mod android_passkeys;
+#[cfg(feature = "passkeys")]
+pub mod passkeys;
+#[cfg(all(web, feature = "passkeys"))]
+mod passkeys_web;
+#[cfg(all(windows, feature = "passkeys"))]
+mod passkeys_windows;
 // Native views inside the page (milestone 794): decided here on every host, carried out on
 // Android by android_platform_view.rs.
 #[cfg_attr(not(android), allow(dead_code))]
