@@ -68,6 +68,14 @@ is then dropped.
   failing and letting go when the picker cannot open, and letting go when the future is dropped;
   `Unsupported` off Android and the web.
 - **Lint:** clippy on Linux, wasm and Android; rustdoc; the guide's example.
-- **Still to do on a device:** the picker opening, backing out, and a number, an email and a
-  whole contact coming back, on Android and in Chrome on Android. No device was at hand for
-  this milestone.
+- **The phone (EMUI 10, API 29)**, through a temporary pick loop in frus-hello, the log holding
+  counts only:
+  - `is_supported()` is true, and the contacts application's `ContactSelectionActivity` opens;
+  - asking for a name and a number, then backing out, answers `None`;
+  - asking for an email lists email addresses; picking one answers one email and no name (not
+    asked), with no permission;
+  - asking for a name, numbers and emails lists whole contacts; picking one answers its name
+    only, since the application holds no `READ_CONTACTS`;
+  - the activity comes back to frus each time.
+- **Still to do:** a number picked from the number list, a whole contact with `READ_CONTACTS`
+  granted, and the picker in Chrome on Android.
