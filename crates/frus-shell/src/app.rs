@@ -1992,8 +1992,10 @@ impl<A: Application> App<A> {
                 },
                 web: {
                     let mut web = widget.ime().web();
-                    if let Some(hint) = widget.autofill_hints().first() {
-                        web.autocomplete = hint.web();
+                    // The first hint a browser has a token for: a field that is a town and a
+                    // place offers the town.
+                    if let Some(token) = widget.autofill_hints().iter().find_map(|h| h.web()) {
+                        web.autocomplete = token;
                     }
                     web
                 },

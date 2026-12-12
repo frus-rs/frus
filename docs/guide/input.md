@@ -419,6 +419,13 @@ let address: AutofillGroup = AutofillGroup::new(
 `AutofillGroup` tells the system the fields are one form, so it fills them together. On Android
 the autofill service offers them; on the web the hints become the input's `autocomplete`.
 
+`AutofillHint` names what the platforms know how to fill: a sign-in (`Username`, `Password`,
+`NewPassword`, `OneTimeCode`), a person (`Name` and its parts, `Birthday`, `Gender`,
+`JobTitle`...), a telephone number whole or in parts, an address by lines or by levels, a
+payment card and a payment (`TransactionAmount`, `TransactionCurrency`): 66 in all,
+`AutofillHint::ALL`. A field may carry several, best first; on the web it takes the first one
+the browser has a token for.
+
 ## A form in steps
 
 `StepForm` asks a long form one step at a time: a progress at the top, Back and Next, a review

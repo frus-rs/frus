@@ -836,8 +836,8 @@ mod tests {
         assert_eq!(numeric.ime().web().inputmode, "numeric");
         let letters = input("").kind(OtpKind::Alphanumeric);
         assert_eq!(letters.ime().keyboard, KeyboardType::VisiblePassword);
-        assert_eq!(AutofillHint::OneTimeCode.web(), "one-time-code");
-        assert_eq!(AutofillHint::OneTimeCode.ios(), "oneTimeCode");
+        assert_eq!(AutofillHint::OneTimeCode.web(), Some("one-time-code"));
+        assert_eq!(AutofillHint::OneTimeCode.ios(), Some("oneTimeCode"));
         assert_eq!(AutofillHint::OneTimeCode.android(), "smsOTPCode");
     }
 

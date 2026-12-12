@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **The whole autofill vocabulary** (J942). `AutofillHint` grows from 19 to 66 hints (a date
+  of birth, the parts of a name, a telephone number and an address, a payment card's name and
+  type, a payment's amount and currency), listed in `AutofillHint::ALL` and now
+  `#[non_exhaustive]`. **Breaking:** `web()` and `ios()` answer `Option<&str>`, `None` where
+  the platform has no name for the hint; on the web a field takes the first hint the browser
+  knows.
+
 - **Bluetooth Low Energy on Android** (J941). `frus::ble` scans, connects, reads, writes and
   subscribes through the system's Bluetooth stack, asking for "Nearby devices" (or, before
   Android 12, the precise location) on first use. `bluetooth = "why"` in
