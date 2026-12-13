@@ -35,7 +35,11 @@
 //!   those answer [`CameraError::Unsupported`].
 //! - **The web**: `getUserMedia`, the frames drawn from a hidden `<video>` once per frame of
 //!   the page. Needs a secure page (`https` or `localhost`).
-//! - **macOS, Linux, iOS**: not yet; everything answers [`CameraError::Unsupported`].
+//! - **Linux**: Video4Linux2, the kernel's interface to webcams (`/dev/video*`); nothing to
+//!   install. Frames are read on a thread of their own, in NV12, YUYV or MJPEG, whichever the
+//!   webcam gives fastest at the size; a picture is the latest frame, encoded as JPEG. No
+//!   flash, zoom or focus, as on Windows.
+//! - **macOS, iOS**: not yet; everything answers [`CameraError::Unsupported`].
 //!
 //! Nothing runs while no camera is open: no thread, no texture, no timer.
 
@@ -54,7 +58,10 @@ mod platform;
 #[cfg(web)]
 #[path = "camera_web.rs"]
 mod platform;
-#[cfg(not(any(android, windows, web)))]
+#[cfg(target_os = "linux")]
+#[path = "camera_linux.rs"]
+mod platform;
+#[cfg(not(any(android, windows, web, target_os = "linux")))]
 mod platform {
     //! No camera here yet.
 
@@ -371,7 +378,7 @@ impl Sink {
     }
 
     /// Hands `image` to the image stream.
-    #[cfg_attr(not(any(android, windows, web)), allow(dead_code))]
+    #[cfg_attr(not(any(android, windows, web, target_os = "linux")), allow(dead_code))]
     pub(crate) fn deliver(&self, image: &CameraImage<'_>) {
         if !self.wants_frames() {
             return;
@@ -432,8 +439,8 @@ impl fmt::Debug for CameraController {
     }
 }
 
-/// The cameras of the device: Android's back and front cameras, the webcams on Windows and
-/// in a browser. [`CameraError::Unsupported`] where there is no camera support yet.
+/// The cameras of the device: Android's back and front cameras, the webcams on Windows, Linux
+/// and in a browser. [`CameraError::Unsupported`] where there is no camera support yet.
 ///
 /// On the web, browsers name their cameras only once the page may use one, so the list
 /// asks for the permission first.
@@ -735,7 +742,10 @@ impl Inner {
     }
 
     // Without a camera backend the session and preview hold nothing that needs dropping.
-    #[cfg_attr(not(any(android, windows, web)), allow(clippy::drop_non_drop))]
+    #[cfg_attr(
+        not(any(android, windows, web, target_os = "linux")),
+        allow(clippy::drop_non_drop)
+    )]
     fn close_session(&self) {
         // Taken out of the lock first: closing a camera waits for its threads, which may be
         // asking for this lock.
@@ -743,7 +753,10 @@ impl Inner {
         drop(session);
     }
 
-    #[cfg_attr(not(any(android, windows, web)), allow(clippy::drop_non_drop))]
+    #[cfg_attr(
+        not(any(android, windows, web, target_os = "linux")),
+        allow(clippy::drop_non_drop)
+    )]
     fn close(&self) {
         self.close_session();
         let preview = lock(&self.preview).take();
@@ -816,7 +829,7 @@ pub(crate) fn preview_orientation(
 /// The size among `sizes` closest to `preset`, the long side compared with the long side:
 /// the largest that fits in it, else the smallest larger one; of the same shape as `like`
 /// when one is.
-#[cfg_attr(not(any(android, windows)), allow(dead_code))]
+#[cfg_attr(not(any(android, windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn choose_size(
     sizes: &[(u32, u32)],
     preset: ResolutionPreset,
@@ -849,8 +862,8 @@ pub(crate) fn choose_size(
     }
 }
 
-/// An NV12 frame as a JPEG (Windows' pictures): BT.601, limited range.
-#[cfg(windows)]
+/// An NV12 frame as a JPEG (the pictures of Windows and Linux): BT.601, limited range.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn nv12_to_jpeg(y: &[u8], uv: &[u8], width: u32, height: u32, pitch: usize) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut rgb = Vec::with_capacity(w * h * 3);

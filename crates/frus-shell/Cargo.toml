@@ -78,7 +78,8 @@ attestation = []
 # The camera (milestone 798): `CameraController`, `CameraPreview`. Android needs nothing more
 # (Camera2 is reached through `dlsym`); Windows uses Media Foundation (the `windows` crate's
 # bindings, already in the tree) and encodes its pictures with `image` (already in the tree
-# through frus-image); the Web uses `getUserMedia`. Off by default.
+# through frus-image); Linux uses Video4Linux2 through `libc` and `image`; the Web uses
+# `getUserMedia`. Off by default.
 camera = [
     "dep:image",
     "windows/Win32_Media_MediaFoundation",
@@ -254,7 +255,11 @@ global-hotkey = { version = "0.9.0", optional = true }
 # older indicator library a desktop may not have.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))'.dependencies]
 # The game controllers on Linux (milestone 933): the event devices' `ioctl`s. Already in the tree.
+# The camera (feature `camera`, milestone 950): Video4Linux2's `ioctl`s.
 libc = "0.2"
+# The camera's pictures on Linux (feature `camera`), and its MJPEG frames decoded. Already in
+# the tree through frus-image.
+image = { workspace = true, optional = true }
 tray-icon = { version = "0.27.0", optional = true, default-features = false, features = ["ksni"] }
 
 # The secure store (feature `secure-store`) on Linux: the desktop's Secret Service over D-Bus

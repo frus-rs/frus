@@ -10,12 +10,12 @@ frus = { version = "0.6", features = ["camera"] }    # the camera
 frus = { version = "0.6", features = ["scanner"] }   # the camera and the QR code reader
 ```
 
-| | Android | Windows | Web | macOS, Linux, iOS |
-| --- | --- | --- | --- | --- |
-| Preview, pictures, frames | ✓ Camera2 | ✓ webcams (Media Foundation) | ✓ `getUserMedia` | `Unsupported` |
-| Flash, torch, zoom, focus point | ✓ | — | — | — |
-| Front and back camera | ✓ | every webcam | every camera | — |
-| Reading codes | ✓ | ✓ | ✓ | — |
+| | Android | Windows | Linux | Web | macOS, iOS |
+| --- | --- | --- | --- | --- | --- |
+| Preview, pictures, frames | ✓ Camera2 | ✓ webcams (Media Foundation) | ✓ webcams (V4L2) | ✓ `getUserMedia` | `Unsupported` |
+| Flash, torch, zoom, focus point | ✓ | — | — | — | — |
+| Front and back camera | ✓ | every webcam | every webcam | every camera | — |
+| Reading codes | ✓ | ✓ | ✓ | ✓ | — |
 
 Where something is not available, the call answers `CameraError::Unsupported` with the
 reason: nothing panics, and nothing pretends it worked.
@@ -135,7 +135,8 @@ the background, and opens again when it comes back.**
 
 `start_image_stream` hands every frame to a closure **on the camera's thread**, borrowed for
 the time of the call: copy what you keep, and return quickly, or frames are dropped. The
-frame says its layout (`Yuv420` on Android, `Nv12` on Windows, `Rgba8` on the web), its
+frame says its layout (`Yuv420` on Android, `Nv12` on Windows, `Nv12` or `Rgba8` on Linux,
+`Rgba8` on the web), its
 planes with their strides, and how it must turn to stand upright.
 
 ```rust,no_run
@@ -232,5 +233,12 @@ more often than the timeout says.
 - **Windows**: the webcams Media Foundation lists, NV12 at the size closest to the preset. A
   picture is the next frame, encoded as JPEG. Webcams answer `Unsupported` for the flash, the
   zoom and the focus point.
+- **Linux**: Video4Linux2, the kernel's own interface: the `/dev/video*` nodes that capture
+  video, nothing to install. The size closest to the preset is read uncompressed (NV12 or
+  YUYV, the frames handed over as `Nv12`) unless the webcam gives it much faster as MJPEG,
+  as many do for 720p and up; MJPEG frames are decoded and handed over as `Rgba8`. A picture
+  is the next frame, encoded as JPEG. A webcam another application holds answers that it is
+  busy; one the person may not open (outside the `video` group on some distributions)
+  answers `PermissionDenied(Blocked)`. No flash, zoom or focus point, as on Windows.
 - **The web**: `getUserMedia`, which browsers allow on secure pages only (`https`, or
   `localhost` while developing). A picture is the latest frame, encoded by the browser.

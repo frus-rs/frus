@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **The camera on Linux** (J950): with the `camera` feature, `available_cameras` lists the
+  webcams (the `/dev/video*` nodes that capture video) and `CameraController` opens them
+  through Video4Linux2, the kernel's own interface, with nothing to install. The preview, the
+  pictures, the image stream and the `Scanner` work as on Windows; the size closest to the
+  preset is read uncompressed unless the webcam gives it much faster as MJPEG. A busy webcam
+  says so; one the person may not open answers `PermissionDenied(Blocked)`.
 - **The 3D cube runs on the desktop, a phone and a browser** (J949): the shaders example's
   "3D in a list" page, run on Windows, on an Android phone (Vulkan) and in Edge (WebGPU and
   WebGL 2), turns lit and depth-tested and is clipped by its list, with no readback. The
