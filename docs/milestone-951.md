@@ -70,6 +70,22 @@ permission and watched the sensors:
   restart. The phone's log buffer is small and kept only the latest reading, so the steps in
   between are not listed here.
 
+## Checked in the phone's browser
+
+The same probe was built for the web and opened in the phone's Chrome (version 159) at
+`http://localhost`, a secure context, through `adb reverse`. The console was read over remote
+debugging:
+
+- The accelerometer, the user accelerometer and the gyroscope each said they were available.
+  Each gave three readings 67 to 76 ms apart at `UI`. Lying flat, the accelerometer read
+  z ≈ 9.7 m/s², and the user accelerometer and gyroscope read close to 0. The browser rounds
+  `devicemotion` to 0.1 (m/s² or °/s), so the gyroscope's steps of 0.0017 rad/s are its 0.1 °/s
+  turned into radians.
+- The magnetometer said it was not available, and its watch ended with `NotAvailable`. This
+  Chrome has no `Magnetometer` class unless a browser flag turns it on, so this is the right
+  answer.
+- The barometer gave `NotAvailable` and the step counter gave `Unsupported`, as designed.
+
 fmt, the shell's 865 tests and the tool's permission tests pass. So does clippy on Linux,
 Android, wasm and Windows.
 
@@ -78,4 +94,5 @@ Android, wasm and Windows.
 - Windows' `Pedometer` and Linux's sensors (iio-sensor-proxy), each needing hardware to check
   against.
 - Core Motion on iOS and macOS, with the rest of the Apple work.
-- 901's web half still has not run in a phone's browser.
+- The web `Magnetometer` path has not read a value: no browser on hand exposes the class
+  without a flag.
