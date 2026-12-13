@@ -134,6 +134,7 @@ fn kind(sensor: Sensor) -> i32 {
         Sensor::Gyroscope => 2,
         Sensor::Magnetometer => 3,
         Sensor::Barometer => 4,
+        Sensor::StepCounter => 5,
     }
 }
 
@@ -163,6 +164,14 @@ impl Source {
     ) -> Result<Self, SensorError> {
         if HANDLE.get().is_none() {
             return Err(SensorError::Unsupported);
+        }
+        // Without the physical activity permission (Android 10 and later) the step counter
+        // registers and never reports: say so rather than wait for ever.
+        if sensor == Sensor::StepCounter
+            && crate::android_permission::status(crate::Permission::ActivityRecognition)
+                != crate::PermissionStatus::Granted
+        {
+            return Err(SensorError::PermissionDenied);
         }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         WATCHES

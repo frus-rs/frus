@@ -20,7 +20,7 @@ import android.util.LongSparseArray;
  * interface delays no reading and a fast sensor does not load the interface.
  *
  * <p>Kinds: 0 accelerometer, 1 linear acceleration (gravity taken out), 2 gyroscope,
- * 3 magnetic field, 4 pressure.
+ * 3 magnetic field, 4 pressure, 5 step counter (milestone 951).
  */
 public final class FrusSensors {
     private static final String TAG = "frus-sensors";
@@ -47,6 +47,8 @@ public final class FrusSensors {
                 return Sensor.TYPE_MAGNETIC_FIELD;
             case 4:
                 return Sensor.TYPE_PRESSURE;
+            case 5:
+                return Sensor.TYPE_STEP_COUNTER;
             default:
                 return -1;
         }

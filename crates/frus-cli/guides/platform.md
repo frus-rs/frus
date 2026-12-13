@@ -342,6 +342,30 @@ brought to the same units: m/s² for `Accelerometer` (gravity included) and `Use
 or any duration): readings come no faster, and may come slower. `is_available(sensor)` says
 whether the device has one.
 
+`Sensor::StepCounter` is the pedometer: the steps taken since the device last started, read
+with `reading.steps()`, a reading each time the count changes. The steps taken while a page
+watches are the difference between its first reading and the latest. On Android it needs the
+physical activity permission from Android 10: declare `activity = "Counts your steps."` in
+`[package.metadata.frus.permissions]` and ask before watching:
+
+```rust,ignore
+use frus::sensors::{self, Sensor};
+use frus::Permission;
+
+// In an async handler.
+if Permission::ActivityRecognition.request().await.is_granted() {
+    let mut steps = sensors::watch(Sensor::StepCounter);
+    if let Ok(first) = steps.next().await {
+        while let Ok(reading) = steps.next().await {
+            let walked = reading.steps() - first.steps();
+        }
+    }
+}
+```
+
+Without the permission the watch ends at once with `SensorError::PermissionDenied`. Windows and
+the web have no step counter for frus (`Unsupported`).
+
 On **Android** it is the system's sensor manager, with no permission. On **Windows** it is
 the sensors tablets and many laptops carry. On the **web** the accelerometers and the
 gyroscope come from the page's motion events and the magnetometer from the browser's sensor

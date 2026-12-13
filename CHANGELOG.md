@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **The pedometer** (J951, audit T-32): `Sensor::StepCounter` reads the steps taken since the
+  device last started, `reading.steps()`, a reading each time the count changes and none
+  dropped for the pace. On Android it is the system's step counter, behind
+  `Permission::ActivityRecognition` from Android 10; without it the watch ends with
+  `PermissionDenied` instead of waiting for ever. Windows and the web answer `Unsupported`.
+  The motion sensors (J901) and the wider permissions (J904) now sit on the same line as the
+  rest; NFC and Bluetooth keep their permission keys beside the new ones.
 - **The camera on Linux** (J950): with the `camera` feature, `available_cameras` lists the
   webcams (the `/dev/video*` nodes that capture video) and `CameraController` opens them
   through Video4Linux2, the kernel's own interface, with nothing to install. The preview, the

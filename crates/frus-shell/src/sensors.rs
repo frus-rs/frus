@@ -28,6 +28,7 @@
 //! | [`Sensor::Gyroscope`] | the rotation around each axis, counter-clockwise positive | rad/s |
 //! | [`Sensor::Magnetometer`] | the magnetic field | µT |
 //! | [`Sensor::Barometer`] | the air pressure, in `x` ([`Reading::pressure`]) | hPa |
+//! | [`Sensor::StepCounter`] | the steps since the device started, in `x` ([`Reading::steps`]) | steps |
 //!
 //! A watch starts on its first [`SensorWatch::next`] and the sensor is let go of when it is
 //! dropped: a sensor costs battery only while somebody reads it. Readings come no faster than
@@ -37,14 +38,16 @@
 //! What each platform does:
 //!
 //! - **Android**: the `SensorManager`, through the bundled dex, on a thread of its own. No
-//!   permission is needed. An interval under 5 ms is taken as 5 ms (faster asks for a
-//!   permission from Android 12).
+//!   permission is needed for the motion sensors. An interval under 5 ms is taken as 5 ms
+//!   (faster asks for a permission from Android 12). The step counter is the system's
+//!   `TYPE_STEP_COUNTER`, behind the physical activity permission from Android 10.
 //! - **Windows**: `Windows.Devices.Sensors`, which tablets and many laptops have. Windows
 //!   reports in g and degrees per second, and gravity with the opposite sign; frus converts.
+//!   No step counter yet ([`SensorError::Unsupported`]).
 //! - **The web**: the page's `devicemotion` events for the accelerometers and the gyroscope,
-//!   the browser's `Magnetometer` where it has one, no barometer. The browser sets the pace;
-//!   the interval only drops readings. Safari asks the person first, and only from a tap: start
-//!   the watch from a button's handler there.
+//!   the browser's `Magnetometer` where it has one, no barometer and no step counter (browsers
+//!   give none). The browser sets the pace; the interval only drops readings. Safari asks the
+//!   person first, and only from a tap: start the watch from a button's handler there.
 //! - **macOS, iOS, Linux**: [`SensorError::Unsupported`] for now.
 
 use std::collections::VecDeque;
@@ -71,6 +74,12 @@ pub enum Sensor {
     Magnetometer,
     /// The air pressure, in hectopascals, in `x`.
     Barometer,
+    /// The steps the person took since the device last started, in `x`
+    /// ([`Reading::steps`]): the pedometer (milestone 951). A reading comes when the count
+    /// changes, and the newest is never dropped for the interval. Android asks for
+    /// [`Permission::ActivityRecognition`](crate::Permission::ActivityRecognition) from
+    /// Android 10: request it first, or the watch ends with [`SensorError::PermissionDenied`].
+    StepCounter,
 }
 
 /// One report of a sensor.
@@ -93,6 +102,12 @@ impl Reading {
         self.x
     }
 
+    /// The step counter's count, since the device last started: `x`, as a whole number. The
+    /// steps taken while a page watched are the difference between two readings.
+    pub fn steps(&self) -> u64 {
+        self.x.max(0.0).round() as u64
+    }
+
     /// The length of the vector, `√(x² + y² + z²)`: about 9.8 for an accelerometer at rest.
     pub fn magnitude(&self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
@@ -105,7 +120,8 @@ impl Reading {
 pub enum SensorError {
     /// The device has no such sensor.
     NotAvailable,
-    /// The person, or the browser, refused the motion sensors.
+    /// The person, or the browser, refused the motion sensors, or the physical activity the
+    /// step counter needs.
     PermissionDenied,
     /// This platform gives no sensor to frus applications (yet).
     Unsupported,
@@ -115,7 +131,7 @@ impl fmt::Display for SensorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             SensorError::NotAvailable => "the device has no such sensor",
-            SensorError::PermissionDenied => "the motion sensors were refused",
+            SensorError::PermissionDenied => "the permission the sensor needs was refused",
             SensorError::Unsupported => "this platform gives no sensor",
         })
     }
@@ -184,7 +200,13 @@ impl SensorWatch {
     /// The next reading: waits until the sensor reports. Starts the sensor the first time.
     pub async fn next(&mut self) -> Result<Reading, SensorError> {
         if self.source.is_none() {
-            self.queue.set_interval(self.interval);
+            // A count reports when it changes: dropping one for the pace could lose the last.
+            let pace = if self.sensor == Sensor::StepCounter {
+                Duration::ZERO
+            } else {
+                self.interval
+            };
+            self.queue.set_interval(pace);
             self.source = Some(platform::Source::start(
                 self.sensor,
                 self.interval,
@@ -342,6 +364,7 @@ mod platform {
             Sensor::Gyroscope => Gyrometer::GetDefault().is_ok(),
             Sensor::Magnetometer => Magnetometer::GetDefault().is_ok(),
             Sensor::Barometer => Barometer::GetDefault().is_ok(),
+            Sensor::StepCounter => false,
         }
     }
 
@@ -378,6 +401,7 @@ mod platform {
         ) -> Result<Self, SensorError> {
             join_apartment();
             let stop: Box<dyn FnOnce() + Send> = match sensor {
+                Sensor::StepCounter => return Err(SensorError::Unsupported),
                 Sensor::Accelerometer | Sensor::UserAccelerometer => {
                     let kind = if sensor == Sensor::Accelerometer {
                         AccelerometerReadingType::Standard
@@ -563,7 +587,7 @@ mod platform {
                 get(&global, "DeviceMotionEvent").is_some()
             }
             Sensor::Magnetometer => get(&global, "Magnetometer").is_some(),
-            Sensor::Barometer => false,
+            Sensor::Barometer | Sensor::StepCounter => false,
         }
     }
 
@@ -593,7 +617,7 @@ mod platform {
                 ["beta", "gamma", "alpha"],
                 std::f64::consts::PI / 180.0,
             ),
-            Sensor::Magnetometer | Sensor::Barometer => None,
+            Sensor::Magnetometer | Sensor::Barometer | Sensor::StepCounter => None,
         }
     }
 
@@ -626,6 +650,10 @@ mod platform {
             interval: Duration,
             queue: Arc<Queue>,
         ) -> Result<Self, SensorError> {
+            if sensor == Sensor::StepCounter {
+                // Browsers give pages no step counter.
+                return Err(SensorError::Unsupported);
+            }
             if !available(sensor) {
                 return Err(SensorError::NotAvailable);
             }
@@ -821,6 +849,53 @@ mod tests {
         };
         assert_eq!(reading.magnitude(), 13.0);
         assert_eq!(reading.pressure(), 3.0);
+    }
+
+    #[test]
+    fn a_step_count_is_a_whole_number() {
+        let count = |x| Reading {
+            x,
+            y: 0.0,
+            z: 0.0,
+            timestamp: Duration::ZERO,
+        };
+        assert_eq!(count(1234.0).steps(), 1234);
+        assert_eq!(count(1233.6).steps(), 1234, "Android sends a float");
+        assert_eq!(count(-1.0).steps(), 0);
+    }
+
+    #[test]
+    fn a_step_count_is_never_dropped_for_the_pace() {
+        // What `next` sets for the step counter: every change is kept, even the last of a
+        // burst that comes sooner than the interval.
+        let queue = Queue::default();
+        queue.set_interval(Duration::ZERO);
+        for millis in [0, 1, 2] {
+            queue.push(at(millis));
+        }
+        assert_eq!(drain(&queue), vec![0.0, 1.0, 2.0]);
+    }
+
+    #[cfg(not(any(android, windows, web)))]
+    #[test]
+    fn a_platform_without_sensors_says_so() {
+        let mut watch = watch(Sensor::StepCounter);
+        assert_eq!(
+            futures_lite_block_on(watch.next()),
+            Err(SensorError::Unsupported)
+        );
+        assert!(!is_available(Sensor::StepCounter));
+    }
+
+    /// A minimal executor for a future that is ready at once.
+    #[cfg(not(any(android, windows, web)))]
+    fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(Waker::noop());
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("not ready at once"),
+        }
     }
 
     #[test]
