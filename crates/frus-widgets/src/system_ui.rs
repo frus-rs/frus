@@ -19,7 +19,10 @@
 //! beneath it. What no region states comes from the theme: bars in its background colour,
 //! with icons that can be read on it.
 //!
-//! On a desktop and on the web there are no such bars, and nothing is sent anywhere.
+//! On the web, the browser's toolbar takes the status bar's colour (`theme-color`) and the
+//! page under the canvas the navigation bar's. On Windows, a window's title bar is its
+//! status bar: it is drawn dark where the status bar would have light icons, light
+//! otherwise. macOS and Linux windows keep the system's title bar.
 
 use frus_core::{Color, Point, Rect, Scene};
 use frus_layout::Style;

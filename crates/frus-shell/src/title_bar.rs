@@ -48,9 +48,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTSYSMENU, HTTOP, NCCALCSIZE_PARAMS,
     SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYCAPTION,
     SM_CYSIZEFRAME, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND,
-    WM_THEMECHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_THEMECHANGED,
 };
 
 use frus_widgets::Color;
@@ -341,6 +341,60 @@ pub(crate) unsafe fn system_backdrop(hwnd: HWND, dark: bool) -> bool {
     let took = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW) || set(DWMWA_MICA_EFFECT, 1);
     LINE.with(|line| line.borrow_mut().backdrop = Some((dark, took)));
     took
+}
+
+/// The identity of the subclass that keeps a caption light or dark (milestone 947).
+const CAPTION_SUBCLASS: usize = 947;
+
+/// **Draws `hwnd`'s caption dark or light**, as the content under it is, rather than as
+/// the system's own applications are (milestone 947) — and keeps it so.
+///
+/// winit puts the system's choice back on the window each time a setting changes, any
+/// setting, by an attribute of its own. The subclass answers those messages by putting this
+/// one back once winit has acted. Calling again with the other answer updates what it puts
+/// back.
+///
+/// # Safety
+///
+/// As [`enable`].
+pub(crate) unsafe fn caption_dark(hwnd: HWND, dark: bool) {
+    SetWindowSubclass(
+        hwnd,
+        Some(caption_subclass),
+        CAPTION_SUBCLASS,
+        usize::from(dark),
+    );
+    set_caption_dark(hwnd, dark);
+}
+
+unsafe fn set_caption_dark(hwnd: HWND, dark: bool) {
+    let value = i32::from(dark);
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &value as *const i32 as *const core::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+}
+
+/// Puts the caption's light or dark back after the window procedures below it reset it.
+unsafe extern "system" fn caption_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    dark: usize,
+) -> LRESULT {
+    let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+    match msg {
+        WM_SETTINGCHANGE | WM_THEMECHANGED => set_caption_dark(hwnd, dark != 0),
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(caption_subclass), CAPTION_SUBCLASS);
+        }
+        _ => {}
+    }
+    result
 }
 
 /// Gives `hwnd`'s title bar line back to the system.

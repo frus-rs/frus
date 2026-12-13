@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **The Windows title bar follows the application** (J947): it is drawn dark or light as the
+  top of the content is (a region's `SystemUiOverlayStyle`, else the colour painted there, else
+  the theme), the rule the phone's status bar and the browser's toolbar already follow. Before,
+  it followed the desktop's own light or dark mode, so a light application on a dark desktop sat
+  under a black caption. The choice survives the desktop's settings changes.
+
 - **`PopScope`** (J945): a screen that decides whether the system's Back may leave it. While
   `can_pop` is `false`, Back sends `on_pop_invoked`'s message instead of popping the screen
   or, at the root, leaving the application, and the edge swipe back does not start. Escape is

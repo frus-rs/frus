@@ -293,6 +293,9 @@ mod web_keys;
 // The web host of native views (milestone 802).
 #[cfg(any(web, test))]
 mod web_page;
+// What the platform paints next to the frame: the web page and toolbar, a desktop caption.
+#[cfg(any(web, windows, test))]
+mod bar_colors;
 #[cfg(web)]
 mod web_platform_view;
 // The page's own text: find-in-page, printing, search engines (milestone 830).

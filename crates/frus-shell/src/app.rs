@@ -1538,6 +1538,10 @@ struct WindowState<A: Application> {
     /// is told about it (milestone 640).
     #[cfg_attr(not(windows), allow(dead_code))]
     title_bar_on: bool,
+    /// Whether the window's caption was last made dark, as the content at its top asks
+    /// (milestone 947); `None` until it was told, when it is the system's.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    caption_dark: Option<bool>,
     title_bar: Option<frus_widgets::TitleBar>,
     /// The soft keyboard has just grown, so the focused widget is brought back into view
     /// once the frame that lays out the shortened window is built: the keyboard covers
@@ -1654,6 +1658,7 @@ impl<A: Application> WindowState<A> {
             decoration_due: None,
             decoration_period: None,
             title_bar_on: false,
+            caption_dark: None,
             title_bar: None,
             reveal_after_keyboard: false,
             keyboard_settle: None,
@@ -2917,7 +2922,12 @@ impl<A: Application> App<A> {
     /// there stand against the page's own edges, and where no region states a colour they
     /// take the one the frame paints at that edge, not the theme's, which a scaffold may
     /// paint over in a colour of its own.
+    ///
+    /// On Windows a window's caption is its status bar: light or dark as the top of the
+    /// content asks, by the same rule (milestone 947).
     fn sync_system_bars(&mut self, theme: &Theme) {
+        #[cfg(windows)]
+        self.sync_caption(theme);
         #[cfg(any(android, web))]
         {
             let Some(ui) = self.win.ui.as_ref() else {
@@ -6228,6 +6238,55 @@ impl<A: Application> App<A> {
             .with_title_bar(self.win.title_bar)
     }
 
+    /// **Makes the window's caption light or dark as the top of the content is** (milestone
+    /// 947): the region there, else the colour the frame paints there, else the theme — the
+    /// rule the phone's status bar and the browser's toolbar follow. The system is told only
+    /// when the answer changes.
+    ///
+    /// Where the content shares the caption's line, the line is painted in the caption's
+    /// colours, which this decides: the point read is the first row under the line, or the
+    /// line would only ever agree with itself.
+    ///
+    /// A simulated device keeps the system's caption: what is at the top of the window is
+    /// the device's own status bar.
+    #[cfg(windows)]
+    fn sync_caption(&mut self, theme: &Theme) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.win.simulated.is_some() {
+            return;
+        }
+        let (Some(ui), Some(window)) = (self.win.ui.as_ref(), self.win.window.clone()) else {
+            return;
+        };
+        let width = window.inner_size().width as f32 / self.total_scale();
+        let line = match self.win.title_bar {
+            Some(line) if self.win.title_bar_on => line.height,
+            _ => 0.0,
+        };
+        let top = frus_widgets::Point::new(width / 2.0, line + 0.5);
+        let dark = crate::bar_colors::caption_is_dark(
+            ui.system_ui_style(top, top),
+            ui.scene().flat_color_at(top),
+            theme,
+        );
+        if self.win.caption_dark == Some(dark) {
+            return;
+        }
+        let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(win)) => {
+                win.hwnd.get() as windows_sys::Win32::Foundation::HWND
+            }
+            _ => return,
+        };
+        // SAFETY: the window is alive and was made on this thread.
+        unsafe { crate::title_bar::caption_dark(hwnd, dark) };
+        self.win.caption_dark = Some(dark);
+        if self.win.title_bar_on {
+            // The line is painted in the caption's colours: a frame for the new ones.
+            window.request_redraw();
+        }
+    }
+
     /// **Shares the window's title bar line with the content** when the frame asks for it,
     /// gives it back when it no longer does, and tells the content what the system keeps on
     /// it (milestone 640). See `title_bar.rs`.
@@ -6312,10 +6371,13 @@ impl<A: Application> App<A> {
                     .png()
                     .map(|png| &*Box::leak(png.to_vec().into_boxed_slice()));
             }
-            // The caption the system would draw: dark as the window's own, which follows the
-            // system's apps (milestone 642).
+            // The caption the system would draw (milestone 642): dark as the content under
+            // the line asks (milestone 947), or as the system's apps are until it has.
             let active = window.has_focus();
-            let dark = window.theme() == Some(winit::window::Theme::Dark);
+            let dark = self
+                .win
+                .caption_dark
+                .unwrap_or(window.theme() == Some(winit::window::Theme::Dark));
             let (background, foreground) = crate::title_bar::caption_colors(dark, active);
             Some(frus_widgets::TitleBar {
                 // The line ends where the system's buttons do: maximized, the window's

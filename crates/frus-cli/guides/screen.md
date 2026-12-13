@@ -145,7 +145,16 @@ let header: AnnotatedRegion = AnnotatedRegion::new(
 # let _ = header;
 ```
 
-This applies on Android; elsewhere the system draws its own bars.
+Where the bars are not the application's, the same answer goes to what stands in for them:
+
+- **Android:** the status and navigation bars themselves.
+- **Web:** the browser's toolbar takes the status bar's colour, and the page around the canvas
+  takes the navigation bar's.
+- **Windows:** the window's title bar is drawn dark where the status bar would have light icons,
+  and light otherwise. A light application on a dark desktop gets a light title bar. To keep
+  the desktop's own choice, wrap the top of the screen in an `AnnotatedRegion` that asks for light
+  icons when `MediaQuery::platform_brightness` is dark, and dark icons otherwise.
+- **macOS and Linux:** the system draws its own title bar.
 
 ## Orientation
 

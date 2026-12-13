@@ -41,16 +41,10 @@ pub(crate) fn css_color(color: Color) -> String {
     )
 }
 
-/// The background a navigation bar of `color` asks of the page, over `under` — the
-/// application's own background. A page background has nothing behind it, so a translucent
-/// bar is laid over `under` the way the renderer composites, in linear light, and the
-/// result is opaque.
-pub(crate) fn page_background(color: Color, under: Color) -> Color {
-    let alpha = color.a.clamp(0.0, 1.0);
-    let over = Color { a: 1.0, ..color }.to_linear();
-    let under = Color { a: 1.0, ..under }.to_linear();
-    under.lerp(over, alpha).to_srgb()
-}
+// The colours themselves are shared with the desktop's title bar (milestone 946).
+pub(crate) use crate::bar_colors::bar_color;
+#[cfg(test)]
+use crate::bar_colors::page_background;
 
 /// Paints the root element's background `color` (opaque), inline, where it outranks the page's own
 /// stylesheet. Returns whether it reached the page, so that the shell asks again next frame
@@ -80,18 +74,6 @@ pub(crate) fn css_hex(color: Color) -> String {
         byte(color.g),
         byte(color.b)
     )
-}
-
-/// The colour a system bar next to the page is given (milestone 751): the colour a region
-/// at that edge states for it first — an explicit request — then the colour the frame
-/// actually paints at that edge, then the theme's background; laid over the theme's
-/// background when translucent, since nothing in the page is behind it.
-///
-/// The painted colour is what keeps the bar from being one step away from the screen: a
-/// scaffold that paints `#F5F5F7` over a theme whose background is `#F5F6F8` gets a bar of
-/// `#F5F5F7`, not of the theme's colour.
-pub(crate) fn bar_color(stated: Option<Color>, painted: Option<Color>, theme: Color) -> Color {
-    page_background(stated.or(painted).unwrap_or(theme), theme)
 }
 
 /// Sets the page's `<meta name="theme-color">` to `color`, creating it in the `<head>` when
