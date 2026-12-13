@@ -20,6 +20,8 @@ frus = { path = "../frus", features = ["notifications"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+# The browser's clock: `std::time::SystemTime::now` panics in a browser.
+web-time = "1"
 
 # --- Android packaging (cargo-apk) ---
 [package.metadata.android]

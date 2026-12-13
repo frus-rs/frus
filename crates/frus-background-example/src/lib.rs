@@ -14,10 +14,15 @@
 //! - The desktop: the same schedule runs it on a thread while the window is open, and
 //!   `frus-background-example --frus-job sync` runs it once with no window, as the
 //!   system's own scheduler would.
+//! - The web: the same schedule runs it on a timer while the page is open.
 
 #![deny(missing_docs)]
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use frus::{
     button, column, text, Align, BackgroundJob, Container, FrusApp, HeadlessContext, Justify,
@@ -91,7 +96,10 @@ impl JobsState {
     fn schedule(&mut self) {
         let job = BackgroundJob::periodic(SYNC, frus::MIN_JOB_PERIOD).persisted();
         self.status = match frus::schedule_job(job) {
+            #[cfg(not(target_arch = "wasm32"))]
             Ok(()) => "Scheduled every 15 minutes, with the application closed or not.".into(),
+            #[cfg(target_arch = "wasm32")]
+            Ok(()) => "Scheduled every 15 minutes, while the page is open.".into(),
             Err(why) => why.to_string(),
         };
     }

@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Background jobs on the web** (J948): `schedule_job`, `is_job_scheduled` and `cancel_job`
+  work in a browser, where they answered `Unsupported`. A job runs on a timer of the page
+  while it is open, with the desktop's delay, period and retries, and its notification goes
+  through the browser's. A closed page runs nothing. The background example's job no longer
+  panics there (`SystemTime::now` in a browser).
+
 - **The Windows title bar follows the application** (J947): it is drawn dark or light as the
   top of the content is (a region's `SystemUiOverlayStyle`, else the colour painted there, else
   the theme), the rule the phone's status bar and the browser's toolbar already follow. Before,
