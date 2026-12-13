@@ -90,6 +90,7 @@ thread_local! {
     static TIMER: RefCell<Timer> = const { RefCell::new(None) };
 }
 
+#[inline(never)]
 pub(crate) fn drive() {
     let Some(window) = web_sys::window() else {
         crate::gamepad::stopped();
@@ -111,6 +112,7 @@ pub(crate) fn drive() {
 }
 
 /// Clears the interval. The closure is let go of later: it is the one running now.
+#[inline(never)]
 fn stop() {
     let Some((id, closure)) = TIMER.with(|timer| timer.borrow_mut().take()) else {
         return;

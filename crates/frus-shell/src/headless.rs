@@ -551,6 +551,7 @@ mod web {
         static GENERATION: Cell<u64> = const { Cell::new(0) };
     }
 
+    #[inline(never)]
     pub(super) fn schedule(job: BackgroundJob) -> Result<(), JobError> {
         cancel(&job.name);
         let generation = GENERATION.with(|next| {
@@ -575,6 +576,7 @@ mod web {
     }
 
     /// Runs the job after `wait`, unless it is cancelled or scheduled again first.
+    #[inline(never)]
     fn arm(
         job: BackgroundJob,
         generation: u64,
@@ -600,6 +602,7 @@ mod web {
         Ok(())
     }
 
+    #[inline(never)]
     fn fire(job: BackgroundJob, generation: u64, failures: u32) {
         let stop = SCHEDULED.with(|scheduled| {
             scheduled
@@ -626,6 +629,7 @@ mod web {
     }
 
     /// Forgets the job of `name` if it is still the scheduling `generation`.
+    #[inline(never)]
     fn forget(name: &str, generation: u64) {
         SCHEDULED.with(|scheduled| {
             let mut scheduled = scheduled.borrow_mut();
@@ -638,6 +642,7 @@ mod web {
         });
     }
 
+    #[inline(never)]
     pub(super) fn cancel(name: &str) {
         let Some(entry) = SCHEDULED.with(|scheduled| scheduled.borrow_mut().remove(name)) else {
             return;
@@ -648,6 +653,7 @@ mod web {
         }
     }
 
+    #[inline(never)]
     pub(super) fn is_scheduled(name: &str) -> bool {
         SCHEDULED.with(|scheduled| scheduled.borrow().contains_key(name))
     }

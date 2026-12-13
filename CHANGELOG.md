@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **Hot patches see the same web state as the rest of frus** (J955). Twelve functions of the
+  web's Bluetooth, NFC and game controllers, and of the background jobs, touched a
+  thread-local without `#[inline(never)]`, so a hot-patched application could have carried its
+  own copy of that state. They are now kept out of the application's code, as the guard test
+  `thread_locals` asks.
 - **Recording in the browser no longer panics** (J952). `AudioRecorder` kept its time with
   `std`'s clock, which panics in the browser, so `start` stopped a web application as soon as
   the microphone was granted. It now uses a clock that reads `performance.now()` there.

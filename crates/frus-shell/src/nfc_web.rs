@@ -88,6 +88,7 @@ pub(crate) fn open_settings() -> bool {
     false
 }
 
+#[inline(never)]
 pub(crate) fn listen(on: bool) {
     let previous = SCAN.with(|scan| scan.borrow_mut().take());
     if let Some(previous) = previous {
@@ -123,6 +124,7 @@ pub(crate) fn listen(on: bool) {
     }
 }
 
+#[inline(never)]
 pub(crate) fn write(message: &NdefMessage, slot: Arc<WriteSlot>) {
     let records = match records_of(message) {
         Ok(records) => records,
@@ -152,6 +154,7 @@ pub(crate) fn write(message: &NdefMessage, slot: Arc<WriteSlot>) {
     }
 }
 
+#[inline(never)]
 pub(crate) fn cancel_write() {
     if let Some(abort) = WRITE.with(|write| write.borrow_mut().take()) {
         let _ = call(&abort, "abort", &[]);

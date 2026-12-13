@@ -133,6 +133,7 @@ pub(crate) fn request_options(filter: &ScanFilter) -> JsValue {
 /// A chooser open; nothing to stop when dropped: the browser closes it with the page.
 pub(crate) struct Scanning;
 
+#[inline(never)]
 pub(crate) fn scan(
     filter: &ScanFilter,
     feed: Arc<Feed<Advertisement>>,
