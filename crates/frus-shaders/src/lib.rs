@@ -24,8 +24,9 @@ pub use cube::CUBE;
 use frus::wgpu;
 use frus::{
     button, column, text, Align, AnimatedShader, BlendMode, ClipRRect, Color, Container, Flex,
-    FrusApp, GestureDetector, GpuPass, GpuPassContext, MediaQuery, Shader, ShaderMask,
-    SingleChildScrollView, Size, State, StateContext, StatefulWidget, Variant, Widget,
+    FrusApp, GestureDetector, GpuPass, GpuPassContext, Justify, LayoutBuilder, MediaQuery,
+    SafeArea, Shader, ShaderMask, SingleChildScrollView, Size, State, StateContext, StatefulWidget,
+    Variant, Widget, Wrap,
 };
 
 /// The plasma: three waves, mixed between two colours the application sets.
@@ -168,7 +169,8 @@ impl State for GalleryState {
     type Widget = Gallery;
 
     fn build(&self, cx: &StateContext<Self>) -> Box<dyn Widget> {
-        let Size { width, height } = MediaQuery::of().size;
+        let media = MediaQuery::of();
+        let Size { width, height } = media.size;
         let playing = !self.paused;
         if self.full_screen {
             // The measured page: the plasma over the whole window, a tap to stop it.
@@ -177,8 +179,19 @@ impl State for GalleryState {
                     .on_tap(cx.callback(|s: &mut GalleryState| s.paused = !s.paused)),
             );
         }
+        // The other pages keep clear of the system bars and a cutout: their background runs
+        // under them, their content does not.
+        let room = media.padding;
+        let (outer_width, outer_height) = (width, height);
+        let width = (width - room.left - room.right).max(1.0);
+        let height = (height - room.top - room.bottom).max(1.0);
         if self.cube {
-            return cube_page(cx, width, height, playing);
+            return framed(
+                cx.theme().background,
+                outer_width,
+                outer_height,
+                cube_page(cx, width, height, playing),
+            );
         }
         let shimmer = Shader::from_wgsl(SHIMMER).unwrap_or_else(Shader::placeholder);
         let title = ShaderMask::shader(shimmer.paint().color("base", Color::rgb8(150, 160, 190)))
@@ -190,45 +203,68 @@ impl State for GalleryState {
             GpuPass::new(draw_triangle)
                 .playing(playing)
                 .size(220.0, 160.0),
-            // The room left under the rest, rounded.
-            ClipRRect::new(16.0).child(
-                plasma()
-                    .playing(playing)
-                    .size((width - 48.0).max(1.0), (height - 470.0).max(120.0))
-            ),
-            column![
-                button(
-                    if playing { "Stop" } else { "Play" },
-                    cx.callback(|s: &mut GalleryState| s.paused = !s.paused),
+            // The room left under the rest, rounded: measured, so that the buttons below
+            // stay in the window however tall it is. The buttons share a line, and wrap
+            // onto another on a narrow screen.
+            LayoutBuilder::new(move |room: Size| {
+                ClipRRect::new(16.0).child(
+                    plasma()
+                        .playing(playing)
+                        .size(room.width.max(1.0), room.height.max(1.0)),
                 )
-                .variant(Variant::Outlined),
-                button(
-                    "Full screen",
-                    cx.callback(|s: &mut GalleryState| s.full_screen = true),
+            })
+            .width((width - 48.0).max(1.0))
+            .flex(1.0),
+            Wrap::new()
+                .gap(8.0)
+                .run_gap(8.0)
+                .justify(Justify::Center)
+                .width((width - 48.0).max(1.0))
+                .child(
+                    button(
+                        if playing { "Stop" } else { "Play" },
+                        cx.callback(|s: &mut GalleryState| s.paused = !s.paused),
+                    )
+                    .variant(Variant::Outlined)
                 )
-                .variant(Variant::Filled),
-                button(
-                    "3D in a list",
-                    cx.callback(|s: &mut GalleryState| s.cube = true),
+                .child(
+                    button(
+                        "Full screen",
+                        cx.callback(|s: &mut GalleryState| s.full_screen = true),
+                    )
+                    .variant(Variant::Filled),
                 )
-                .variant(Variant::Outlined),
-            ]
-            .gap(8.0)
-            .align(Align::Center),
+                .child(
+                    button(
+                        "3D in a list",
+                        cx.callback(|s: &mut GalleryState| s.cube = true),
+                    )
+                    .variant(Variant::Outlined),
+                ),
         ]
         .gap(16.0)
         .padding(24.0)
         .align(Align::Center)
         .width(width)
         .height(height);
-        Box::new(
-            Container::new()
-                .width(width)
-                .height(height)
-                .color(cx.theme().background)
-                .child(page),
-        )
+        framed(cx.theme().background, outer_width, outer_height, page)
     }
+}
+
+/// A page: `background` over the whole window, `content` inside its safe area.
+fn framed(
+    background: Color,
+    width: f32,
+    height: f32,
+    content: impl Widget + 'static,
+) -> Box<dyn Widget> {
+    Box::new(
+        Container::new()
+            .width(width)
+            .height(height)
+            .color(background)
+            .child(SafeArea::new(content)),
+    )
 }
 
 /// The 3D page: rows of text in a scrolling list, the turning cube one of them, so that it
@@ -238,7 +274,7 @@ fn cube_page(
     width: f32,
     height: f32,
     playing: bool,
-) -> Box<dyn Widget> {
+) -> impl Widget {
     let theme = cx.theme();
     let row = |i: usize| {
         Container::new()
@@ -264,13 +300,7 @@ fn cube_page(
     ]
     .padding(12.0)
     .align(Align::Center);
-    Box::new(
-        Container::new()
-            .width(width)
-            .height(height)
-            .color(theme.background)
-            .child(column![list, bar].width(width).height(height)),
-    )
+    column![list, bar].width(width).height(height)
 }
 
 frus::main!({

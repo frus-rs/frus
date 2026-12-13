@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **The 3D cube runs on the desktop, a phone and a browser** (J949): the shaders example's
+  "3D in a list" page, run on Windows, on an Android phone (Vulkan) and in Edge (WebGPU and
+  WebGL 2), turns lit and depth-tested and is clipped by its list, with no readback. The
+  example's home page no longer pushes its buttons out of an 800 × 600 window, and its pages
+  keep clear of a phone's system bars.
+
 - **Background jobs on the web** (J948): `schedule_job`, `is_job_scheduled` and `cancel_job`
   work in a browser, where they answered `Unsupported`. A job runs on a timer of the page
   while it is open, with the desktop's delay, period and retries, and its notification goes
