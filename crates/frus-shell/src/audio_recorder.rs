@@ -41,7 +41,11 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// `std`'s clock panics in the browser ("time not implemented on this platform"); this one
+// reads `performance.now()` there and is `std`'s everywhere else.
+use web_time::Instant;
 
 use crate::{AudioPlayer, DataSource};
 

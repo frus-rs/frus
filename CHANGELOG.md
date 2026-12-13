@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **Recording in the browser no longer panics** (J952). `AudioRecorder` kept its time with
+  `std`'s clock, which panics in the browser, so `start` stopped a web application as soon as
+  the microphone was granted. It now uses a clock that reads `performance.now()` there.
+  Recording, pausing, playing the recording back and cancelling were checked in a phone's
+  Chrome.
 - **The pedometer** (J951, audit T-32): `Sensor::StepCounter` reads the steps taken since the
   device last started, `reading.steps()`, a reading each time the count changes and none
   dropped for the pace. On Android it is the system's step counter, behind
