@@ -22180,3 +22180,111 @@ mod two_dimensional_scroll_tests {
         assert!(moved.iter().any(|(_, c)| *c >= 3), "across: {moved:?}");
     }
 }
+
+/// A text made selectable on its own, on a phone, driven through the shell as a finger
+/// drives it (milestone 956): the word a hold selects stays selected while an animation
+/// beside it redraws every frame, and its handle, taken and dragged, shows the magnifier.
+#[cfg(all(test, desktop))]
+mod selectable_text_touch_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CircularProgressIndicator, Flex, Point, TargetPlatform, Text, Theme, Widget,
+    };
+
+    const W: f32 = 400.0;
+    const H: f32 = 800.0;
+    const WORDS: &str = "Drag a handle over these words to see the magnifier lens.";
+
+    /// The words, wrapped, below a spinner that redraws every frame — or alone.
+    struct Page {
+        spin: bool,
+    }
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            let mut column = Flex::column();
+            if self.spin {
+                column = column.child(CircularProgressIndicator::new());
+            }
+            Box::new(column.child(Text::new(WORDS).size(24.0).selectable()))
+        }
+    }
+
+    /// The focused text's caret and the other end of its selection.
+    fn selection(d: &Driver<Page>) -> Option<(usize, Option<usize>)> {
+        d.focused().and_then(|id| d.edit_of(id))
+    }
+
+    fn hold_then_drag_the_end_handle(spin: bool) {
+        let phone = Theme::default().with_platform(TargetPlatform::Android);
+        let mut d = Driver::new(Page { spin }, W, H);
+        d.simulate("android-phone");
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == WORDS)
+            .expect("the words are on screen");
+        let at = Point::new(r.x + 70.0, r.y + 14.0);
+        d.press(at);
+        d.run(0.1);
+        assert!(d.hold_deadline(), "the hold fired");
+        d.run(0.05);
+        d.release(at);
+        d.run(0.05);
+        let held = selection(&d);
+        assert!(matches!(held, Some((_, Some(_)))), "a word: {held:?}");
+        // Three seconds of frames, the spinner's included: the word stays selected.
+        for frame in 0..30 {
+            d.run(0.1);
+            assert_eq!(selection(&d), held, "still the word after {frame} frames");
+        }
+        let [_, end] = d.field_handles().expect("the word's handles");
+        let from = Point::new(
+            end.rect.x + end.rect.width / 2.0,
+            end.rect.y + end.rect.height / 2.0,
+        );
+        d.press(from);
+        d.run(0.05);
+        assert!(d.holds_field_handle(), "the press takes the handle");
+        d.move_to(Point::new(from.x + 10.0, from.y));
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_some(), "the magnifier shows");
+        let to = Point::new(from.x + 30.0, from.y);
+        d.move_to(to);
+        d.run(0.05);
+        d.release(to);
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_none(), "and goes once let go");
+        let (cursor, anchor) = selection(&d).expect("still selected");
+        let (held_cursor, held_anchor) = held.expect("the word");
+        assert_eq!(anchor, held_anchor, "the start stays where it was");
+        assert!(
+            cursor > held_cursor,
+            "the end moved along: {cursor} {held_cursor}"
+        );
+    }
+
+    /// **A hold selects a word that stays selected, and its handle shows the magnifier.**
+    #[test]
+    fn a_held_word_keeps_its_selection_and_its_handle_magnifies() {
+        hold_then_drag_the_end_handle(false);
+    }
+
+    /// The same beside an animation, whose every frame rebuilds the page.
+    #[test]
+    fn an_animation_beside_it_does_not_take_the_selection_away() {
+        hold_then_drag_the_end_handle(true);
+    }
+}
