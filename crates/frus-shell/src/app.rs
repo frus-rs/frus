@@ -7117,11 +7117,11 @@ impl<A: Application> App<A> {
     /// the way a hold does on the reference: once the clock set on the press passes, and the
     /// finger is still down on something and not dragging, the tooltip is allowed to show.
     /// A tap lifts before the clock and shows nothing.
-    fn poll_tooltip_dwell(&mut self) {
+    fn poll_tooltip_dwell(&mut self, now: Instant) {
         let Some(deadline) = self.win.tooltip_dwell_deadline else {
             return;
         };
-        if Instant::now() < deadline {
+        if now < deadline {
             return;
         }
         self.win.tooltip_dwell_deadline = None;
@@ -15917,6 +15917,14 @@ pub mod testing {
             fired
         }
 
+        /// A finger's tooltip clock, over: what a finger still resting on a tooltip's child
+        /// has earned is decided, as the window's loop decides it once the long-press delay
+        /// has passed (milestone 887).
+        pub fn tooltip_dwell_deadline(&mut self) {
+            self.shell
+                .poll_tooltip_dwell(Instant::now() + LONG_PRESS_DELAY);
+        }
+
         /// A turn of the loop that began `late` after now — the loop having been busy, drawing
         /// a slow frame — and read `input`, what waited for it, before it ended: the long press
         /// decided at its end, as the loop decides it (milestone 769). Whether a hold fired.
@@ -22407,5 +22415,75 @@ mod tooltip_timing_tests {
         d.run(0.05);
         assert!(!shows(&d), "a finger down elsewhere took it away");
         d.release(away);
+    }
+
+    /// **A finger resting on the child past the long-press delay brings the bubble up** in
+    /// the default mode (milestone 887), and it stays the show duration after the lift.
+    #[test]
+    fn a_hold_shows_a_long_press_tooltip() {
+        let mut d = driver(TooltipTriggerMode::LongPress);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.1);
+        d.tooltip_dwell_deadline();
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d), "the hold brought it up");
+    }
+
+    /// The tooltip in a scrolling list longer than its viewport.
+    struct InList;
+
+    impl Application for InList {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            let mut column = frus_widgets::Flex::column()
+                .child(Tooltip::new("HINT").child(Text::new("info").size(28.0)));
+            for i in 0..6 {
+                column = column.child(Text::new(format!("filler {i}")).size(28.0));
+            }
+            Box::new(
+                frus_widgets::SingleChildScrollView::new()
+                    .height(120.0)
+                    .child(column),
+            )
+        }
+    }
+
+    /// **A hold inside a scrolling list brings the bubble up** (milestone 911): the list
+    /// holds the press before it moves, and that is not a drag. It stays after the lift, as
+    /// anywhere else.
+    #[test]
+    fn a_hold_in_a_scrolling_list_shows_the_tooltip() {
+        let mut d = Driver::new(InList, 300.0, 600.0);
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == "info")
+            .expect("the child");
+        let p = Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5);
+        d.press(p);
+        d.run(0.1);
+        d.tooltip_dwell_deadline();
+        d.run(0.05);
+        assert!(shows_in(&d), "while the finger is still down");
+        d.release(p);
+        d.run(0.1);
+        assert!(shows_in(&d), "the hold brought it up");
+    }
+
+    fn shows_in(d: &Driver<InList>) -> bool {
+        d.texts().iter().any(|(t, _)| t == "HINT")
     }
 }
