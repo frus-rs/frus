@@ -73,3 +73,16 @@ action key; the magnifier within its box.
 
 `frus-shell`, `cupertino_search_field_tests`: through the driver, typing a query shows the
 circle, and pressing it empties the field.
+
+## On a phone
+
+The search field wraps a text field and hands the walk its children, so the walk sees the
+search field and not the text field's tap region (milestone 959): a tap on the magnifier or
+the clear circle took the focus away. It now answers `tap_region` from the field it is built
+on, and `cupertino_search_field_tests::the_magnifier_and_the_clear_circle_keep_the_field_focused`
+holds it (it fails without the forward).
+
+Checked on an Android 10 phone afterwards: "rust" typed reads "Rust" (the keyboard capitalises);
+a tap on the magnifier leaves the field focused, and "y" makes it "Rusty"; the clear circle
+empties it with the caret left in, and "go" then reads "Go" with no stale text; a tap on the
+page above the keyboard takes the focus away and closes the keyboard.

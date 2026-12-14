@@ -336,6 +336,12 @@ impl<Msg: Clone + 'static> CupertinoSearchTextField<Msg> {
 }
 
 impl<Msg: Clone + 'static> Widget<Msg> for CupertinoSearchTextField<Msg> {
+    /// The pill is the field's, as the text field's box is: its magnifier and its clear
+    /// circle leave the field focused (milestone 959).
+    fn tap_region(&self) -> bool {
+        self.built().tap_region()
+    }
+
     fn style(&self) -> Style {
         self.built().style()
     }

@@ -19764,6 +19764,38 @@ mod cupertino_search_field_tests {
         d.frame(0.016);
         assert_eq!(d.app().query, "");
     }
+
+    fn tap(d: &mut Driver<Finder>, x: f32, y: f32) {
+        let at = frus_widgets::Point::new(x, y);
+        d.press(at);
+        d.release(at);
+        d.frame(0.016);
+    }
+
+    /// **The pill is the field's** (milestone 959): a finger on the magnifier or on the clear
+    /// circle leaves the field focused, as on the text field it is built on.
+    #[test]
+    fn the_magnifier_and_the_clear_circle_keep_the_field_focused() {
+        let mut d = Driver::new(Finder::default(), 400.0, 300.0);
+        d.frame(0.016);
+        tap(&mut d, 100.0, 18.0);
+        let field = d.focused().expect("a tap on the pill focused the field");
+        assert!(d.assistive_set_value("Search", "rust"));
+        d.frame(0.016);
+        tap(&mut d, 12.0, 18.0);
+        assert_eq!(d.focused(), Some(field), "the magnifier left the focus");
+        // The clear circle sits at the pill's end; feel for it from the edge in.
+        for x in [392.0, 386.0, 380.0, 374.0, 368.0] {
+            tap(&mut d, x, 18.0);
+            if d.app().query.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(d.app().query, "", "the clear circle emptied the field");
+        assert_eq!(d.focused(), Some(field), "and the field kept the focus");
+        tap(&mut d, 200.0, 250.0);
+        assert_eq!(d.focused(), None, "a tap below the pill still unfocuses");
+    }
 }
 
 /// The focus moving, through the shell (milestone 660): a group told when it arrives and
