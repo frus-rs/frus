@@ -5351,6 +5351,14 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // the offset back — the reports below, a press, the next frame's springs.
                 // Without it the row was drawn right once and pressed wrong (milestone 533).
                 self.win.runtime.keep_scroll_in_range(&paged);
+                // A page or a kept item the application asked for in **this** build: the
+                // registry the frame started with was the last frame's, which did not carry
+                // the request yet. Honoured here, and given the frame its glide needs — with
+                // nothing else moving, a phone draws no other (milestone 960). Before the
+                // page changes are read, so that an application echoing the page it was last
+                // told of is still recognised as an echo and a spin is not pulled back.
+                let glided_late =
+                    self.win.runtime.sync_pages(&paged) | self.win.runtime.sync_visible(&paged);
                 let changes = self.win.runtime.page_changes(&paged);
                 // A wheel ticks as each value passes its middle (milestone 810).
                 if changes
@@ -5543,7 +5551,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // While an animation is running, ask for another frame: at once, unless
                 // decoration alone moves, which waits for its own rate (milestone 783).
                 match crate::pacing::next_frame(
-                    animating || wants_animation,
+                    animating || wants_animation || glided_late,
                     decoration_asks,
                     self.app.decorative_frame_rate(),
                     self.win.last_frame.unwrap_or_else(Instant::now),
@@ -16301,6 +16309,9 @@ pub mod testing {
                     })
                     .collect()
             };
+            // A page the application asked for in this build, as the window's frame honours
+            // it after the walk (milestone 960): before the page changes are read.
+            let glided_late = s.win.runtime.sync_pages(&paged) | s.win.runtime.sync_visible(&paged);
             // The paged views that turned a page, as the window's frame reports them: without
             // it `on_page_changed` never reached an application here (milestone 756).
             let turned: Vec<A::Message> = s
@@ -16328,7 +16339,12 @@ pub mod testing {
             }
             self.ghost = ghost;
             self.costs = (built, laid);
-            self.animating = app_animating || values_moving || scrolling || selecting || switching;
+            self.animating = app_animating
+                || values_moving
+                || scrolling
+                || selecting
+                || switching
+                || glided_late;
         }
 
         /// Whether the application's own animations — a page transition, a controller a
@@ -23089,6 +23105,34 @@ mod cupertino_picker_tests {
         assert_eq!(d.app().chosen, 3, "the tapped row is chosen");
         let now = centre_of(&d, "Orange");
         assert!((now.y - middle).abs() < 2.0, "and in the middle: {now:?}");
+    }
+
+    /// **A tapped row glides to the middle on frames it asks for** (milestone 960). The
+    /// row is chosen in the build after the tap, which the frame's start had not seen; a
+    /// phone draws only the frames it is asked for, so the wheel stood still on its old
+    /// row until something else moved. Stepped here only while the shell asks for frames.
+    #[test]
+    fn a_tapped_row_asks_for_the_frames_of_its_glide() {
+        let mut d = driver(2);
+        let middle = frus_widgets::CUPERTINO_PICKER_HEIGHT / 2.0;
+        let pear = centre_of(&d, "Pear");
+        d.press(pear);
+        d.frame(1.0 / 60.0);
+        d.release(pear);
+        assert_eq!(d.app().chosen, 4, "the tapped row is chosen");
+        // The frame whose build carries the new choice: the last one a phone draws unless
+        // it is asked for another.
+        d.frame(1.0 / 60.0);
+        let mut frames = 0;
+        while d.animating() && frames < 240 {
+            d.frame(1.0 / 60.0);
+            frames += 1;
+        }
+        let now = centre_of(&d, "Pear");
+        assert!(
+            (now.y - middle).abs() < 2.0,
+            "in the middle after {frames} asked-for frames: {now:?}"
+        );
     }
 
     #[test]

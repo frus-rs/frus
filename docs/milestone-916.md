@@ -74,3 +74,22 @@ control; a replaced band, none, and a background.
 
 `frus-shell`, `cupertino_picker_tests`: through the driver, a tapped row is chosen and comes to
 the middle, and a drag still turns the wheel.
+
+## On a phone
+
+Checked on an Android 10 phone with a picker of thirty rows, 32 tall, 300 wide. The band, the
+dimmed and turned rows and the squeeze read as the reference's. A drag turns the wheel and a
+fast flick coasts several rows and settles exactly on one (7 to 10; two flicks, 10 to 17), the
+application echoing each row without pulling the wheel back.
+
+**A tapped row was chosen and did not move** (fixed as milestone 960): the label said 6 while
+the wheel still showed 4, seconds later, until a tap anywhere else gave it a frame and it glided
+across. The tap's message is answered in the next build, so the new `selected` reaches the
+regions only after that frame's walk; the frame had synced the pages before the walk, from the
+last frame's regions, and nothing else moving, asked for no other. The driver steps frames
+whatever is asked, which is why `a_tapped_row_is_chosen_and_comes_to_the_middle` passed. The
+frame (and the driver's, alike) now syncs the pages and kept items again after the walk, before
+the page changes are read so an echo is still an echo, and counts a glide started there as
+movement. `cupertino_picker_tests::a_tapped_row_asks_for_the_frames_of_its_glide` steps only
+while the shell asks for frames. After the fix, rows tapped below and above the middle (2, then
+5, then 3) each glide to it.

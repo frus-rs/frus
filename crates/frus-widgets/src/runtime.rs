@@ -2359,7 +2359,11 @@ impl Runtime {
     /// The **first** sighting of a region is its initial page, and arrives without
     /// an animation: an application opening on page 3 wants to be on page 3, not to
     /// watch it fly there.
-    pub fn sync_pages(&mut self, regions: &[Scrollable]) {
+    ///
+    /// Answers whether a glide started: the shell asks again after the walk, against the
+    /// regions just built, and a request honoured there needs a frame to move in.
+    pub fn sync_pages(&mut self, regions: &[Scrollable]) -> bool {
+        let mut glided = false;
         for area in regions {
             let Some(snap) = area.page else { continue };
             // A view restored on a page is put there, where the walk already drew it.
@@ -2417,9 +2421,11 @@ impl Runtime {
                 Some(_) => {
                     self.scroll_ballistic.remove(&area.id);
                     self.scroll_target.insert(area.id, target);
+                    glided = true;
                 }
             }
         }
+        glided
     }
 
     /// Brings each region's **kept** box into view when it has changed.
@@ -2438,7 +2444,10 @@ impl Runtime {
     /// walk has already drawn that first frame at the same offset, so the jump is
     /// invisible. It is retained here all the same: without it the region would have no
     /// offset of its own, and the frame after would find nothing to keep it there.
-    pub fn sync_visible(&mut self, regions: &[Scrollable]) {
+    ///
+    /// Answers whether a glide started, as [`Runtime::sync_pages`] does.
+    pub fn sync_visible(&mut self, regions: &[Scrollable]) -> bool {
+        let mut glided = false;
         for area in regions {
             let Some(keep) = area.keep_visible else {
                 continue;
@@ -2460,9 +2469,11 @@ impl Runtime {
                 Some(_) => {
                     self.scroll_ballistic.remove(&area.id);
                     self.scroll_target.insert(area.id, offset);
+                    glided = true;
                 }
             }
         }
+        glided
     }
 
     /// The paged views whose page **on screen** has just changed, and the page each

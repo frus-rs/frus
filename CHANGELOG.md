@@ -451,6 +451,12 @@ any release may break.
   wheels therefore spread their middle rows a little and show fewer rows. `WheelGeometry` gains
   `squeeze` and `off_centre_opacity` (and `ListWheel` the builders of the same names), and
   `horizon`; a struct literal of `WheelGeometry` needs `..Default::default()`.
+- **A page or a kept item asked for in a build glides at once** (J960). A wheel, a page view
+  or a tab bar told of a new choice by the build of the frame was only given its glide at the
+  next frame, whose start reads the regions the build made; with nothing else moving, a phone
+  draws no next frame, so a tapped picker row was chosen and the wheel stood still. The frame
+  now honours the request after its walk too and asks for the frames of the glide.
+  `Runtime::sync_pages` and `Runtime::sync_visible` answer whether a glide started.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
