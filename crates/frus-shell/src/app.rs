@@ -6667,7 +6667,26 @@ impl<A: Application> App<A> {
             // A screen delta into offsets: the content moves opposite the number,
             // and a reversed axis counts from the other end. One function, so a
             // reversed area is right at every one of the places this happens.
-            let (ddx, ddy) = area.offset_delta((dx, dy));
+            let (ddx, mut ddy) = area.offset_delta((dx, dy));
+            // A list in a nested scroll view's body shares the notch with the view, as it
+            // shares a finger (milestone 912): on, the headers collapse first; back, the
+            // list comes home first.
+            let nest = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(id));
+            if let Some(outer) = nest {
+                let rt = &mut self.win.runtime;
+                rt.stop_scroll_fling(outer.id);
+                let inner_at = rt.scroll_target.get(&id).map_or(current.1, |t| t.1);
+                let outer_now = rt.scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+                let outer_at = *rt.scroll_target.entry(outer.id).or_insert(outer_now);
+                let (to_outer, to_inner) =
+                    frus_widgets::split_nested_scroll(ddy, inner_at, outer_at.1, outer.max_y);
+                if to_outer != 0.0 {
+                    let at = (outer_at.0, (outer_at.1 + to_outer).clamp(0.0, outer.max_y));
+                    rt.scroll_target.insert(outer.id, at);
+                    rt.scroll_velocity.entry(outer.id).or_insert((0.0, 0.0));
+                }
+                ddy = to_inner;
+            }
             let target = self.win.runtime.scroll_target.entry(id).or_insert(current);
             let (wanted_x, wanted_y) = (target.0 + ddx, target.1 + ddy);
             target.0 = wanted_x.clamp(-over, area.max_x + over);
@@ -7832,6 +7851,11 @@ impl<A: Application> App<A> {
                 // release whatever momentum the platform lets a swipe build on.
                 let physics = area.physics;
                 let carried = self.win.runtime.catch_scroll_fling(area.id, physics);
+                // The headers of a nested scroll view around it stop where they are too: the
+                // finger has caught the page (milestone 912).
+                if let Some(outer) = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(area.id)) {
+                    self.win.runtime.stop_scroll_fling(outer.id);
+                }
                 // The offset belongs to the finger until it lifts.
                 self.win.runtime.hold_scroll(area.id);
                 // And so does the sheet it sits in, if one is still settling: the finger
@@ -9661,6 +9685,25 @@ impl<A: Application> App<A> {
                                 .sheet_drag(sheet.id, &sheet.spec, grown / px, px);
                         }
                         dy = -listed;
+                    }
+                    // A list in a nested scroll view's body shares the finger with the view
+                    // (milestone 912): pushing on collapses the headers first, pulling back
+                    // brings the list home first. What the list is left with goes through its
+                    // physics below as a movement of its own.
+                    let nest = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(*id));
+                    if let Some(outer) = nest {
+                        let scroll = &self.win.runtime.scroll;
+                        let inner_at = scroll.get(id).map_or(0.0, |o| o.1);
+                        let (ox, oy) = scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+                        let (to_outer, to_inner) =
+                            frus_widgets::split_nested_scroll(-dy, inner_at, oy, outer.max_y);
+                        if to_outer != 0.0 {
+                            let at = (ox, (oy + to_outer).clamp(0.0, outer.max_y));
+                            self.win.runtime.scroll.insert(outer.id, at);
+                            self.win.runtime.scroll_target.insert(outer.id, at);
+                            self.win.runtime.scroll_velocity.remove(&outer.id);
+                        }
+                        dy = -to_inner;
                     }
                 }
                 if *moved {
@@ -14186,6 +14229,7 @@ mod tests {
             overscroll: Some(frus_widgets::OverscrollIndicator::Glow),
             fling: frus_widgets::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
@@ -14638,6 +14682,7 @@ mod scroll_request_tests {
             overscroll: Some(frus_widgets::OverscrollIndicator::Glow),
             fling: frus_widgets::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,

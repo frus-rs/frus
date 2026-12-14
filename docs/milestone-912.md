@@ -73,4 +73,24 @@ NestedScrollView::new()
 - **Unsized at a bare layout root**: an unsized custom scroll view at a bare layout root keeps
   its 200-pixel default. Inside a parent (a page body, a column) it fills the room. This is
   existing behaviour of every scroll view, not specific to this one.
-- **No device check yet.**
+
+## On a phone
+
+Checked on an Android 10 phone (1080×2340) with a probe page: a pinned `SliverAppBar` of
+220 expanded over a `ListView::builder` of 60 rows, gestures injected one `input swipe` each.
+
+- A slow 300-pixel drag up collapses the header and leaves the list on its first row; a
+  second one finishes the collapse and the list takes the rest.
+- A slow drag back brings the list to its first row with the header still collapsed; the next
+  one brings the header out.
+- A fast throw up collapses the header and carries the list on (to row 35); a throw back stops
+  short of the start with the header still collapsed, and a further throw reaches the start
+  and hands the rest to the view, which brings the header fully out.
+- A short throw collapses the header part of the way and leaves the list at its start.
+
+One drag back, early on, moved the list forward instead; the same sequence replayed from a cold
+start, and every other try, went the expected way, so it is noted and not explained.
+
+The first device run found the header never collapsing under a finger: integrating this
+milestone onto a branch had dropped the shell's half of it (the finger, wheel and catch hooks)
+while keeping its tests. The tests catch that drop.

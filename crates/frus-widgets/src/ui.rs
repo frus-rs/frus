@@ -6829,6 +6829,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 reverse_x: false,
                 reverse_y: false,
                 host: self.scroll_host,
+                nested: self.nest_host,
                 keep_visible: None,
             });
             self.semantics.note_scroll(
