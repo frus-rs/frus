@@ -419,6 +419,48 @@ impl<Msg> ListView<Msg> {
         list
     }
 
+    /// A virtualised list of `count` items with a **separator between each pair** — a divider
+    /// between rows, a gap, a date header. `item(i)` builds the item at `i`; `separator(i)`
+    /// builds the separator that follows item `i` (so `i` runs `0..count-1`). Both are built on
+    /// demand, like [`ListView::builder`], and both may vary in extent.
+    ///
+    /// There is no trailing separator after the last item, and none before the first — a list of
+    /// `count` items has `count - 1` separators, exactly as the reference's `ListView.separated`.
+    /// An empty list builds nothing.
+    ///
+    /// ```
+    /// use frus_widgets::{Divider, ListView, Text};
+    ///
+    /// let items = vec!["Alpha".to_string(), "Beta".to_string(), "Gamma".to_string()];
+    /// let list: ListView = ListView::separated(
+    ///     items.len(),
+    ///     move |i| Text::new(items[i].clone()),
+    ///     |_| Divider::new(),
+    /// );
+    /// ```
+    pub fn separated<I, S>(
+        count: usize,
+        item: impl Fn(usize) -> I + 'static,
+        separator: impl Fn(usize) -> S + 'static,
+    ) -> Self
+    where
+        Msg: 'static,
+        I: Widget<Msg> + 'static,
+        S: Widget<Msg> + 'static,
+    {
+        // `count` items interleaved with `count - 1` separators: index `2k` is item `k`, index
+        // `2k+1` is the separator after item `k`. Built through `builder`, so only what is in
+        // view is built and each entry's extent is measured as it appears.
+        let total = if count == 0 { 0 } else { count * 2 - 1 };
+        Self::builder(total, move |index| -> Box<dyn Widget<Msg>> {
+            if index % 2 == 0 {
+                Box::new(item(index / 2))
+            } else {
+                Box::new(separator(index / 2))
+            }
+        })
+    }
+
     /// The extent to count an item at before any has been measured, for a list made by
     /// [`ListView::builder`]. 56 unless told; a guess close to the real rows keeps the
     /// scrollbar from changing its mind as they are measured.
@@ -1907,5 +1949,61 @@ mod hold_tests {
         frame(&runtime, &chat(&after, true));
         runtime.apply_scroll_corrections();
         assert_eq!(runtime.scroll[&WidgetId::ROOT].1, at - 80.0);
+    }
+}
+
+#[cfg(test)]
+mod separated_tests {
+    use super::*;
+    use crate::{build_ui, Runtime, Size, Text};
+
+    /// The drawn texts of `list`, in top-to-bottom order (a tall viewport, so all are built).
+    fn drawn(list: &ListView<()>) -> Vec<String> {
+        let runtime = Runtime::default();
+        let ui = build_ui(list, Size::new(300.0, 2000.0), &runtime, &Theme::default());
+        let mut rows: Vec<(f32, String)> = ui
+            .scene()
+            .primitives()
+            .iter()
+            .filter_map(|p| match p {
+                frus_core::Primitive::Text { text, position, .. } => {
+                    Some((position.y, text.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, t)| t).collect()
+    }
+
+    #[test]
+    fn separated_interleaves_items_and_separators_with_none_at_the_ends() {
+        // Separators are Texts too, so they show up in the scene and their order can be read.
+        let list: ListView<()> = ListView::separated(
+            3,
+            |i| Text::new(format!("item {i}")),
+            |i| Text::new(format!("sep {i}")),
+        )
+        .height(2000.0);
+        assert_eq!(
+            drawn(&list),
+            vec!["item 0", "sep 0", "item 1", "sep 1", "item 2"],
+            "three items with a separator between each pair, none before the first or after the last"
+        );
+    }
+
+    #[test]
+    fn separated_of_one_item_has_no_separator() {
+        let list: ListView<()> =
+            ListView::separated(1, |i| Text::new(format!("only {i}")), |_| Text::new("sep"))
+                .height(2000.0);
+        assert_eq!(drawn(&list), vec!["only 0"]);
+    }
+
+    #[test]
+    fn separated_of_nothing_builds_nothing() {
+        let list: ListView<()> =
+            ListView::separated(0, |_| Text::new("x"), |_| Text::new("sep")).height(2000.0);
+        assert!(drawn(&list).is_empty());
     }
 }
