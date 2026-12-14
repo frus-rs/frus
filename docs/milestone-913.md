@@ -67,3 +67,14 @@ and divisions, the eased move, the arrows, and a slider without a handler.
 `frus-shell`, `cupertino_slider_drag_tests`, through the driver: a drag starting 10 pixels off
 the thumb's centre moves the value by its length, bracketed by start and end; a press off the
 thumb, on the track or past it, sends nothing.
+
+## On a phone
+
+Checked on an Android 10 phone with two 300-wide sliders, one continuous and one of four
+divisions, each gesture injected as one `input swipe`:
+
+- a tap on the track moves nothing;
+- dragging the thumb by half the travel reads 0.500; grabbing it 40 pixels off its centre and
+  dragging 150 more reads 0.729, the drag's own length, with no jump;
+- a drag starting on the track beside the thumb moves nothing;
+- the divided slider dragged to 0.59 settles on 0.5, and dragged past its end stops at 1.
