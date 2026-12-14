@@ -1090,6 +1090,9 @@ pub struct Focusable {
     /// What a tap outside it does to the focus while it holds it
     /// ([`Widget::tap_outside`], under the theme in force there; milestone 750).
     pub tap_outside: crate::TapOutside,
+    /// The visible box of the nearest enclosing [tap region](Widget::tap_region), when there
+    /// is one (milestone 959): a tap inside it is not a tap outside this stop.
+    pub tap_region: Option<Rect>,
 }
 
 /// The **interface** of one frame: what the walk over a widget tree produced.
@@ -2041,6 +2044,17 @@ impl<Msg: Clone> Ui<Msg> {
             .iter()
             .find(|f| f.id == id)
             .map_or(crate::TapOutside::Unfocus, |f| f.tap_outside)
+    }
+
+    /// Whether `point` lies in the [tap region](Widget::tap_region) around the focus stop
+    /// `id` (milestone 959): a tap there, on the field's own clear button or prefix, is not a
+    /// tap outside it.
+    pub fn in_tap_region_of(&self, id: WidgetId, point: Point) -> bool {
+        self.focusables
+            .iter()
+            .find(|f| f.id == id)
+            .and_then(|f| f.tap_region)
+            .is_some_and(|region| region.contains(point))
     }
 
     /// Topmost focusable widget containing `point`: (id, its bounds).
@@ -4083,6 +4097,8 @@ struct Builder<'a, Msg> {
     focus_group: Option<WidgetId>,
     /// The nearest enclosing [`crate::AutofillGroup`]: the form a field is part of.
     autofill_group: Option<WidgetId>,
+    /// The visible box of the nearest enclosing tap region ([`Widget::tap_region`]).
+    tap_region: Option<Rect>,
     /// Shortcut and action scopes closed so far this frame.
     scopes: Vec<Scope<Msg>>,
     /// Keystroke listeners, with the focus stops they cover.
@@ -4776,6 +4792,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .extend(data.focusables.iter().map(|f| Focusable {
                 rect: mv(f.rect),
                 bounds: mv(f.bounds),
+                tap_region: f.tap_region.map(mv),
                 ..*f
             }));
         // A moved boundary holds none (see `capture_since`): a scroll area's viewport is
@@ -5334,6 +5351,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         if widget.autofill_group() {
             self.autofill_group = Some(id);
         }
+        // The tap region a field sits in, scoped the same way (milestone 959): its visible box.
+        let outer_tap_region = self.tap_region;
+        if widget.tap_region() {
+            let rect = rects[*index].translate(translation.0, translation.1);
+            self.tap_region = Some(rect.intersect(clip));
+        }
         // The focus stops this subtree contains start here; the walk is depth-first, so
         // they are contiguous and the range closes below.
         let stops_before = self.focusables.len();
@@ -5346,6 +5369,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         ) = outer;
         self.backdrop_group = outer_group;
         self.autofill_group = outer_form;
+        self.tap_region = outer_tap_region;
         self.page_heading = outer_heading;
         self.close_scope(widget, stops_before);
     }
@@ -6272,6 +6296,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 group: self.focus_group,
                 autofocus: widget.autofocus(),
                 tap_outside: widget.tap_outside(&self.theme),
+                tap_region: self.tap_region,
             });
         }
         if visible.width > 0.0 && visible.height > 0.0 {
@@ -9885,6 +9910,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         focus_order: None,
         focus_group: None,
         autofill_group: None,
+        tap_region: None,
         scopes: Vec::new(),
         listeners: Vec::new(),
         row_keys: Vec::new(),

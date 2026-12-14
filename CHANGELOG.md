@@ -422,6 +422,12 @@ any release may break.
   button sends the empty text. `borderless`, the fill, border, corners, padding and type can be
   set, and `field(|f| ...)` reaches everything else a `TextField` does. `TextFieldStyle` gains
   `padding_y`.
+- **Tap regions, and a keyboard told of outside changes** (J959). A widget can be a tap
+  region (`Widget::tap_region`): while a field inside it holds the focus, a tap anywhere in its
+  box is not a tap outside the field. `CupertinoTextField` is one, so its clear button empties
+  the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
+  application changes starts the keyboard again on the new text, so a predicting keyboard no
+  longer types its stale copy of the field back in.
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps

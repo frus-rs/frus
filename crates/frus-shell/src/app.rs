@@ -1256,6 +1256,11 @@ pub struct App<A: Application> {
     /// Is the software keyboard being asked for? It follows the text fields' focus.
     #[cfg(android)]
     soft_input_shown: bool,
+    /// The field and the text the keyboard was last told of (milestone 959) — the
+    /// reference's last known remote value. A focused field whose text has moved away from
+    /// it was changed by the application, not typed, and the keyboard is started again.
+    #[cfg(android)]
+    ime_known: std::cell::RefCell<Option<(WidgetId, String)>>,
     /// The screen reader's view of the window (milestone 782): the virtual view ids, the
     /// tree last published, and the announcement last read out.
     #[cfg(android)]
@@ -1813,6 +1818,8 @@ impl<A: Application> App<A> {
             android_app: None,
             #[cfg(android)]
             soft_input_shown: false,
+            #[cfg(android)]
+            ime_known: Default::default(),
             #[cfg(android)]
             a11y_ids: Default::default(),
             #[cfg(android)]
@@ -3067,7 +3074,32 @@ impl<A: Application> App<A> {
                         app.hide_soft_input(false);
                     }
                 }
+            } else if editing && crate::android_ime::installed() {
+                self.restart_ime_after_outside_change();
             }
+        }
+    }
+
+    /// **A focused field changed by the application** — a clear button, a formatter, a
+    /// value set from elsewhere (milestone 959) — starts the keyboard again on its new
+    /// text. A keyboard that predicts keeps its own copy of the field and its composing
+    /// word; not told, it types its stale copy back in, as an Android editor's `setText`
+    /// restarts it and the reference does on an outside change.
+    #[cfg(android)]
+    fn restart_ime_after_outside_change(&mut self) {
+        let Some(id) = self.win.runtime.input.focused else {
+            return;
+        };
+        let text = frame_widget(&self.win.tree, &self.win.ui, id)
+            .and_then(|widget| widget.text_value().map(str::to_owned));
+        let changed = matches!(
+            (self.ime_known.borrow().as_ref(), text.as_deref()),
+            (Some((known, was)), Some(now)) if *known == id && was != now
+        );
+        if changed {
+            self.end_composition();
+            self.push_ime_context(id);
+            crate::android_ime::start_input(self.focused_ime());
         }
     }
 
@@ -3359,6 +3391,7 @@ impl<A: Application> App<A> {
         let value = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value().map(|s| s.to_string()));
         if let Some(text) = value {
+            *self.ime_known.borrow_mut() = Some((id, text.clone()));
             let edit = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
             crate::android_ime::set_editor_state(&text, edit.cursor, edit.selection_range());
             // And the keyboard is **told**, as an Android editor tells it on every change:
@@ -7786,9 +7819,10 @@ impl<A: Application> App<A> {
             .as_ref()
             .and_then(|ui| ui.focus_hit(self.win.cursor));
         // A press outside the focused widget tells it so, before the focus moves
-        // (milestone 660).
+        // (milestone 660). One in the tap region around it — a field's own clear button —
+        // is not outside it (milestone 959).
         if let Some(held) = previously_focused {
-            let inside = focus.is_some_and(|(id, _)| id == held);
+            let inside = focus.is_some_and(|(id, _)| id == held) || self.in_tap_region_of(held);
             let outside = (!inside)
                 .then(|| {
                     frame_widget(&self.win.tree, &self.win.ui, held)
@@ -7996,6 +8030,14 @@ impl<A: Application> App<A> {
         self.request_redraw();
     }
 
+    /// Whether the pointer is in the tap region around the focus stop `held` (milestone 959).
+    fn in_tap_region_of(&self, held: WidgetId) -> bool {
+        self.win
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.in_tap_region_of(held, self.win.cursor))
+    }
+
     /// Where a press sends the focus, and the caret it places in a field: the part of a
     /// press that a finger on a field puts off until it is a tap (milestone 752).
     fn settle_press_focus(
@@ -8011,6 +8053,15 @@ impl<A: Application> App<A> {
         // its keyboard. A mouse press is already the click.
         let target = focus.map(|(id, _)| id);
         let decided = match previously_focused {
+            // A press in the tap region around the focused field, off any other field — its
+            // clear button, its prefix — leaves the focus there (milestone 959).
+            Some(held)
+                if target != Some(held)
+                    && !self.takes_caret(focus)
+                    && self.in_tap_region_of(held) =>
+            {
+                Some(held)
+            }
             Some(held) if target != Some(held) && !self.takes_caret(focus) => {
                 let policy = self
                     .win
@@ -19496,6 +19547,7 @@ mod cupertino_text_field_tests {
             Box::new(
                 CupertinoTextField::new(self.name.clone())
                     .placeholder("Name")
+                    .width(300.0)
                     .clear_button_mode(OverlayVisibilityMode::Editing)
                     .on_input(|text: String| text),
             )
@@ -19519,6 +19571,36 @@ mod cupertino_text_field_tests {
         );
         d.frame(0.016);
         assert_eq!(d.app().name, "");
+    }
+
+    /// A touch on two points: down and up, a frame after.
+    fn tap(d: &mut Driver<Form>, x: f32, y: f32) {
+        let at = frus_widgets::Point::new(x, y);
+        d.press(at);
+        d.release(at);
+        d.frame(0.016);
+    }
+
+    /// **The clear button is part of the field** (milestone 959): a finger on it empties the
+    /// field and leaves it focused, its keyboard up, as the reference's tap region does; a
+    /// finger outside the box still takes the focus away.
+    #[test]
+    fn a_tap_on_the_clear_button_keeps_the_field_focused() {
+        let mut d = Driver::new(Form::default(), 300.0, 300.0);
+        d.frame(0.016);
+        // The box is 300 wide at the top: a tap on its text side focuses the field.
+        tap(&mut d, 40.0, 17.0);
+        let field = d.focused().expect("the tap focused the field");
+        assert!(d.assistive_set_value("Name", "Ada"));
+        d.frame(0.016);
+        assert_eq!(d.app().name, "Ada");
+        // The clear button sits at the box's end.
+        tap(&mut d, 290.0, 17.0);
+        assert_eq!(d.app().name, "", "the clear button emptied the field");
+        assert_eq!(d.focused(), Some(field), "and the field kept the focus");
+        // Below the box is outside it.
+        tap(&mut d, 150.0, 200.0);
+        assert_eq!(d.focused(), None, "a tap outside the box still unfocuses");
     }
 }
 

@@ -76,3 +76,28 @@ its text through `field`; the glyph's even-odd cut.
 `frus-shell`, `cupertino_text_field_tests`: through the driver, a value set by an assistive
 technology reaches the application, the clear button appears with the text, and pressing it
 empties the field.
+
+## On a phone
+
+Checked on an Android 10 phone with a field of placeholder "Name" and a clear button shown
+with text. A tap opens the keyboard, typed text reaches the application and the clear button
+appears with it. Two things were wrong, and are fixed as milestone 959:
+
+- **The clear button took the focus away.** It is a button beside the inner field, so a tap
+  on it was a tap outside the field and the field lost the focus. The reference wraps the
+  whole box in a tap region. frus now has one: `Widget::tap_region`, recorded by the walk
+  around every focus stop inside it, and the shell treats a press in the focused stop's region,
+  off any other field, as no press outside it (neither `tap_outside` nor `on_tap_outside`).
+- **The keyboard typed the cleared text back.** With the focus kept, the next letter brought
+  the old word back ("Hello", cleared, then "abc" read "Helloabc"): the keyboard keeps its own
+  copy of the field and was never told of the change. The shell now remembers the text it last
+  told the keyboard; a focused field whose text moves away from it was changed by the
+  application, and the keyboard is started again on the new text, as an Android editor's
+  `setText` does and as the reference does.
+
+After both: "Hello", cleared (caret left in the empty field), then typing reads "Abc", the
+keyboard capitalising the start of an empty field again; two deletes and two letters read
+"Apq".
+
+`frus-shell`, `cupertino_text_field_tests::a_tap_on_the_clear_button_keeps_the_field_focused`
+holds the first through the driver. The second is Android's keyboard and is checked there.

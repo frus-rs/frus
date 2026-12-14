@@ -409,6 +409,13 @@ impl<Msg: Clone + 'static> CupertinoTextField<Msg> {
 }
 
 impl<Msg: Clone + 'static> Widget<Msg> for CupertinoTextField<Msg> {
+    /// The whole box is the field's, as the reference's tap region makes it: a tap on the
+    /// clear button, a prefix or the padding leaves the field focused and its keyboard up
+    /// (milestone 959).
+    fn tap_region(&self) -> bool {
+        true
+    }
+
     fn style(&self) -> Style {
         Style {
             width: self.width.map_or(Dimension::Auto, Dimension::Length),

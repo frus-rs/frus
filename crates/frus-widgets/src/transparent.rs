@@ -991,6 +991,10 @@ macro_rules! forward_transparent {
                 self.inner.refresh()
             }
 
+            fn tap_region(&self) -> bool {
+                self.inner.tap_region()
+            }
+
             fn on_refresh(&self) -> Option<Msg> {
                 self.inner.on_refresh()
             }

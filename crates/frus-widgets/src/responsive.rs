@@ -750,6 +750,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.refresh())
     }
 
+    fn tap_region(&self) -> bool {
+        self.inner.as_ref().is_some_and(|w| w.tap_region())
+    }
+
     fn on_refresh(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_refresh())
     }

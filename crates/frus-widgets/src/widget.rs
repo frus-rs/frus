@@ -2093,6 +2093,15 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// Whether this widget is a **tap region** for the fields inside it (milestone 959) —
+    /// the reference's `TextFieldTapRegion`: while one of them holds the focus, a tap
+    /// anywhere in this widget's box is not a tap outside it, so the focus stays. A field's
+    /// decorated box is one, so that its clear button or its prefix leaves the field
+    /// focused and its keyboard up.
+    fn tap_region(&self) -> bool {
+        false
+    }
+
     /// The message a refresh area dispatches when an armed pull is released. `None` =
     /// the pull is shown but asks for nothing, which is what an area still waiting for
     /// its `on_refresh` looks like.
@@ -2976,6 +2985,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn refresh(&self) -> Option<crate::refresh::RefreshSpec> {
         (**self).refresh()
+    }
+    fn tap_region(&self) -> bool {
+        (**self).tap_region()
     }
     fn on_refresh(&self) -> Option<Msg> {
         (**self).on_refresh()
