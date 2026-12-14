@@ -24,6 +24,11 @@ any release may break.
   reports its true height and the viewport grows to hold all of it. Found on an Android device (a
   cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
   off); the underlying layout was wrong on every platform, and a desktop test now guards it.
+- **`ListView::separated`** (J890). A virtualised list with a separator between each pair of
+  items — a divider, a gap, a date header — and none before the first or after the last, as the
+  reference's `ListView.separated`. `ListView::separated(count, item, separator)` builds item `i`
+  and the separator that follows it on demand, both of any extent, through the same virtualisation
+  as `ListView::builder` (only what is in view is built).
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
