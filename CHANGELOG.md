@@ -22,6 +22,11 @@ any release may break.
   registry and have it sent to an unrelated `bank.co.uk`. The guarded set is a curated subset of
   the Public Suffix List (bundling the whole list, which is large and changes, would weigh on every
   app); a suffix outside it keeps the previous bare-label guard.
+- **`ListView::separated`** (J890). A virtualised list with a separator between each pair of
+  items — a divider, a gap, a date header — and none before the first or after the last, as the
+  reference's `ListView.separated`. `ListView::separated(count, item, separator)` builds item `i`
+  and the separator that follows it on demand, both of any extent, through the same virtualisation
+  as `ListView::builder` (only what is in view is built).
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
@@ -89,7 +94,6 @@ any release may break.
   trust store (bundled roots on Android, and where it cannot be read); on the web over `XMLHttpRequest`, whose limits (no
   connection step, redirects hidden, no certificate hook) are documented. Paths are
   percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
-
 - **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names
@@ -203,7 +207,6 @@ any release may break.
   secrecy — the key is in the binary, so a debugger or a proxy still recovers the value; keep real
   secrets on a server and pin its certificate. The generated template's release profile already
   strips the symbol names. See the new "Hardening a build" guide.
-
 - **A centred panel fits the window it is shown in** (J866). On a phone 423 wide the
   `CommandPalette` was 560 wide and lost 68 off each side: a width of the content's own
   outranked the overlay's "nothing wider than the window" clamp, which only offered the room.
@@ -225,7 +228,6 @@ any release may break.
   selfie view, the upright picture mirrored, is a mirror then the opposite turn. The preview
   and the image stream now turn the front camera's frames by `-(sensor + display)`; the
   JPEG's orientation is computed on its own, unmirrored, and is unchanged.
-
 - **A date picker's calendar shrinks to a narrow window** (J868). Below a window of 392 the
   `DatePickerDialog` was clamped (J866) but its calendar kept 360: the last column, the
   forward arrow and OK ran past the panel. The panel is now as wide as its dialog, the seven
@@ -348,7 +350,6 @@ any release may break.
   loaded laptop; the surveys of the counter-above-a-thousand-rows measurement from 7.5 ms to
   0.6 ms. `LayoutCache::last_frame_prints`, `PaintCache::last_survey_time` and
   `Runtime::forget_layouts` (hidden) are new diagnostics.
-
 - **Every virtualised list answers the keyboard; the file tree drags, double-clicks and pages**
   (J858, L-048). A row of a lazy list — a button, a check box, a tile — answered no Enter,
   Space, Left, Right, Home or End, no double or secondary click: the shell looked the focused
@@ -413,7 +414,6 @@ any release may break.
   `launch_app` builds; `notifications/cancelled` stops the request it names, which is not
   answered, and a cancelled launch ends the runs it started. A run still building is stopped
   at once instead of after twenty seconds.
-
 - **A change lays out the path to it, not the whole tree** (J853, L-042, part of #224). A
   layout keeps, node by node, what each box measured, and the next layout of the same root
   starts from it: a box that is the same as one of the last frame (same style, same content,
@@ -491,7 +491,6 @@ any release may break.
   longer stops between a CR and its LF, a line limit cuts in the right place after one, and a
   lone CR no longer panics the layout. A single-line field leaves the line breaks of a paste
   out.
-
 - **The accessibility tree has a shape** (J848, L-040). A list holds its items and each item
   says its place among all of them, built or not ("3 of 12"); a card is a group a reader steps
   into or over; a dialog holds its content; an app bar is a toolbar holding its title and
@@ -548,7 +547,6 @@ any release may break.
   reader's increment moves the slider it is on. The stepper and the rating answer the arrows,
   so a screen reader's increment reaches them on the web and on Android. A frame that changes
   nothing writes nothing to the page.
-
 - **3D in a `GpuPass`: a depth buffer and multisampling** (J844, part of #220). `.depth(format)`
   gives a pass a depth buffer the size of its picture, `.samples(4)` a multisampled target
   resolved into it; frus makes them again when the box changes size and clears them every frame
@@ -598,7 +596,6 @@ any release may break.
   justification, line height, tracking, baseline shift, fill, stroke and paragraph box, and a
   keyframed document changing on its frame; text animators are named `"text animator"`.
   `frus_text::outline_text` and `outline_paragraph` (new) give any text as outlines.
-
 - **Memory is given back when the system is short of it** (J840, part of #221).
   `trim_caches(TrimLevel)` (new) gives back the decoded pictures nobody shows and, from
   `Critical` up, GPU memory: the glyph atlas back to its first size, the rasterised glyphs and
@@ -613,7 +610,6 @@ any release may break.
   4000x3000 decodes nothing on the interface's thread, holds at most the 100 MiB image cache
   budget of decoded pictures, and peaks at 317 MB PSS; `Critical` brings it to 226 MB (decoded
   images from 100 to 16 MB) and hiding the application to 131 MB.
-
 - **Calling the platform yourself: `frus::platform`** (J839, part of #216). For an API frus
   does not wrap, `frus::platform::android::with_env(|env, activity| ..)` gives a `JNIEnv` and
   the activity on any thread (attached for the call when it is not already, local references
@@ -628,7 +624,6 @@ any release may break.
   uses. Nothing is loaded or started until an application calls it. A new example,
   `crates/frus-platform-example`, shows the battery's charge and charging state on Android and
   the web with `frus::platform` alone.
-
 - **The GPU no longer shades any rect where a later opaque rect hides it, and draws the
   inside of large opaque rects without blending** (J838). Milestone 837's cut now applies to
   every rect, not only shadows, and looks past any number of rects to the opaque one that hides
@@ -637,7 +632,6 @@ any release may break.
   does not blend, which lets a tiled GPU drop the hidden pixels of earlier draws by itself; its
   anti-aliased ring is still blended. Rects that paint nothing are dropped. The picture does not
   change (a GPU test compares every pixel, and the goldens pass unchanged).
-
 - **The GPU no longer shades shadows hidden under the surface that casts them, nor anything
   outside a rect's clip** (J837). A rect's quad is now held to its clip in the vertex stage,
   where the clip used to be tested only per pixel; and a shadow followed in its batch by an
@@ -646,7 +640,6 @@ any release may break.
   with and without the cut, and the goldens pass unchanged). On the demo's home page, whose
   task list is one card taller than the screen with three shadows, about 5.5 million shaded
   shadow pixels a frame go.
-
 - **Scrolling a page with a `LayoutBuilder` on it no longer lays the page out every frame**
   (J836). A `LayoutBuilder` marked every layout root above it as never reusable, so the demo's
   home page was laid out from scratch on each frame of a scroll: 16 to 17 ms a frame on a
@@ -656,7 +649,6 @@ any release may break.
   relayout cache also keeps two entries per root, so a root laid out under two constraints in
   one frame stops evicting its own answers. The same frame now costs 2.3 to 2.7 ms on the
   desktop.
-
 - **Shadows and flat fills cost the GPU less** (J835). Where a shadow's column lies wholly
   between the box's corners, the rect shader now takes one row of the blurred box instead of
   four, which gives the same sum and is checked by a test of the constant. A flat fill is
@@ -670,7 +662,6 @@ any release may break.
   one frame, and the first frame after the screen was at rest moves one frame instead of the time
   spent at rest. `spring_step` takes a long step in pieces of at most `SPRING_SUBSTEP` (20 ms),
   so a stiff spring stays stable at any frame rate.
-
 - **Every route has its own page for search engines; the real find bar, Firefox and WebKit**
   (J833). `frus build web` now writes, for an application whose addresses are paths
   (`LocationStrategy::Path`), a page of its own for every route without a parameter and every
