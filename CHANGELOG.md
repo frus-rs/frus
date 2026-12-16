@@ -509,6 +509,10 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **The missing-glyph test holds where Unifont is installed** (J962). `frus-text`'s test that a
+  character no font has is named once used U+0378, unassigned but drawn as a placeholder by
+  Unifont's sample fonts, so it failed on a Linux machine with them. It uses the noncharacter
+  U+1FFFE, which no font has.
 - **The text fork's guard reads its README and counts its marks** (J929). A test lists each
   change `frus-cosmic-text` makes to cosmic-text, where it is made and the tests that catch its
   loss, and checks the README describes exactly those and the lines marked `frus` per file add

@@ -2414,11 +2414,16 @@ mod tests {
     /// A character no font has is named in the log, once (milestone 823).
     #[test]
     fn a_character_no_font_has_is_named_once() {
-        // U+0378 is unassigned: no font has a glyph for it, on any system.
-        let _ = super::measure("a\u{0378}b", 16.0);
-        let _ = super::measure("\u{0378}\u{0378}", 17.0);
+        // U+1FFFE is a noncharacter: Unicode never assigns it, so no font has a glyph for it.
+        // An unassigned code point is not enough: Unifont's sample fonts draw a placeholder
+        // for every one of those (U+0378 among them).
+        let _ = super::measure("a\u{1FFFE}b", 16.0);
+        let _ = super::measure("\u{1FFFE}\u{1FFFE}", 17.0);
         let warned = super::WARNED.lock().unwrap();
-        let named: Vec<_> = warned.iter().filter(|m| m.starts_with("U+0378 ")).collect();
+        let named: Vec<_> = warned
+            .iter()
+            .filter(|m| m.starts_with("U+1FFFE "))
+            .collect();
         assert_eq!(named.len(), 1, "{warned:?}");
         assert!(named[0].contains("frus help fonts"));
     }
