@@ -454,9 +454,9 @@ fn missing(field: &Field, prefix: &str) -> LitStr {
     let key = &field.key;
     let text = if prefix == PREFIX {
         format!(
-            "frus::env: `{key}` is not given. Give it with `frus run --define {key}=…` (or \
-             `frus build`), in a flavor's `defines`, or in the file of `--define-from-file`; \
-             or write `#[default(\"…\")]` on the field"
+            "frus::env: `{key}` is not given. Give it with a line `{key}=…` in the project's \
+             `.env` (or `.env.<flavor>`), with `frus run --define {key}=…` (or `frus build`), \
+             or in a flavor's `defines`; or write `#[default(\"…\")]` on the field"
         )
     } else {
         format!("frus::env: `{prefix}{key}` is not set when the crate is compiled")

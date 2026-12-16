@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: frus::env: `FRUS_TEST_ENV_REQUIRED` is not given. Give it with `frus run --define FRUS_TEST_ENV_REQUIRED=…` (or `frus build`), in a flavor's `defines`, or in the file of `--define-from-file`; or write `#[default("…")]` on the field
+error[E0080]: evaluation panicked: frus::env: `FRUS_TEST_ENV_REQUIRED` is not given. Give it with a line `FRUS_TEST_ENV_REQUIRED=…` in the project's `.env` (or `.env.<flavor>`), with `frus run --define FRUS_TEST_ENV_REQUIRED=…` (or `frus build`), or in a flavor's `defines`; or write `#[default("…")]` on the field
  --> tests/env_ui/missing_key.rs:7:5
   |
 7 |     frus_test_env_required: &'static str,

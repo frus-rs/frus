@@ -95,6 +95,7 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
     project.check_platform(target.platform())?;
     variant.apply(mode, &mut project, &here)?;
     crate::variant::export(&project);
+    crate::variant::say_env_files(&project);
     say_variant(&project, mode);
     // The fonts, cut to what the application can show, for every target (milestone 823).
     crate::fonts::for_build(&project, mode, font_subset);

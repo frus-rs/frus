@@ -63,11 +63,25 @@ const API_URL: &str = frus::define!("API_URL", "https://example.com");
 ```
 
 A file is a JSON object (`{"API_URL": "https://…", "RETRIES": 3}`) or a `.env` file
-(`API_URL=https://…`, `#` comments). A key is letters, digits and `_`. When a key is given
-twice, a value typed on the command line wins over a file's, and a file's over a flavor's.
+(`API_URL=https://…`, `#` comments). A key is letters, digits and `_`.
 
 A define is compiled into the program: never put a secret there that the person running the
 program must not read.
+
+### The project's `.env` files
+
+Beside `Cargo.toml`, a `.env` file gives every build its values, and `.env.<flavor>` those of
+one flavor, with no flag: `frus run --flavor dev` reads `.env`, then `.env.dev`. The two flavors
+almost every application has take either name: `.env.dev` or `.env.development`, `.env.prod` or
+`.env.production`; keep one of the two. The build says which files it read:
+
+```text
+Defines read from .env, .env.dev.
+```
+
+When a key is given twice, the later of these wins: a flavor's `defines` in `Cargo.toml`,
+`.env`, `.env.<flavor>`, a file given with `--define-from-file`, a value typed with `--define`.
+Keep the files out of version control and commit a `.env.example` with the keys alone.
 
 ### Every value, typed
 
@@ -95,9 +109,9 @@ has no `#[default("…")]`, or a value that is not of the field's type, stops it
 that names the key:
 
 ```text
-error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it with
-`frus run --define RETRIES=…` (or `frus build`), in a flavor's `defines`, or in the file of
-`--define-from-file`; or write `#[default("…")]` on the field
+error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it with a line
+`RETRIES=…` in the project's `.env` (or `.env.<flavor>`), with `frus run --define RETRIES=…`
+(or `frus build`), or in a flavor's `defines`; or write `#[default("…")]` on the field
 ```
 
 `Env::get()` is the whole struct, made once. Every field but a `String` or a float is also a

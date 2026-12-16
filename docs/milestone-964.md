@@ -20,7 +20,8 @@ value that is not of the field's type, is a compile error that names the key. Ac
 - **Checked in a `const` item.** For each field, `const _: () = …` panics when the key is
   missing or does not parse. A `const` item is evaluated whether or not anything uses it, and
   its panic is a compile error pointing at the field with the message the macro wrote for it
-  (`frus::env: \`RETRIES\` is not given. Give it with \`frus run --define RETRIES=…\` …`).
+  (`frus::env: \`RETRIES\` is not given. Give it with a line \`RETRIES=…\` in the
+  project's \`.env\` …`).
 - **One parser for the check and the value.** `boolean`, `integer` and `float` are `const fn`s
   in a hidden module beside the struct, used by the checks and the constants alike, so a value
   that compiles is one that reads. A float is checked for a form Rust's own parsing takes

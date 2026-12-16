@@ -509,6 +509,11 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **The project's `.env` files** (J965, audit T-101). `frus run` and `frus build` read a `.env`
+  beside `Cargo.toml` for every build, then `.env.<flavor>` for `--flavor <flavor>` (`.env.dev`
+  or `.env.development`, `.env.prod` or `.env.production`), with no flag, and say which files
+  they read. A key given twice: a flavor's `defines`, then `.env`, then `.env.<flavor>`, then
+  `--define-from-file`, then `--define`, the later winning.
 - **`#[frus::env]`: the build's defines, typed** (J964, audit T-100). A struct whose fields are
   read from `frus run --define KEY=VALUE` (a flavor's `defines`, `--define-from-file`), each from
   the key of its name in capitals (`#[key("…")]` otherwise): a `&'static str`, a `String`, a
