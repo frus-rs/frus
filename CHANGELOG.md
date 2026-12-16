@@ -509,6 +509,12 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **`frus env init` and `frus env check`** (J966, audit T-103 and T-104). `init` reads the
+  `#[frus::env]` structs in `src/` and writes `.env.example`, every key with no value (those
+  with a default or an `Option` commented out), and adds `.env`, `.env.*` and `!.env.example`
+  to `.gitignore`, as `frus create` now does. `check` gives every flavor (or `--flavor`'s, with
+  `--define` and `--define-from-file` for what CI holds) the values its build would get, names
+  each required key none gives and each value the build would refuse, and fails if there is one.
 - **The project's `.env` files** (J965, audit T-101). `frus run` and `frus build` read a `.env`
   beside `Cargo.toml` for every build, then `.env.<flavor>` for `--flavor <flavor>` (`.env.dev`
   or `.env.development`, `.env.prod` or `.env.production`), with no flag, and say which files

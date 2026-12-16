@@ -118,6 +118,33 @@ error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it wi
 constant named by its key (`Env::API_URL`), usable where a constant is. Read anything else, a
 list or an address, as a `String` and parse it.
 
+### The keys, listed and checked
+
+```sh
+frus env init
+frus env check
+frus env check --flavor prod --define-from-file "$RUNNER_TEMP/prod.env"
+```
+
+`frus env init` reads the `#[frus::env]` structs in `src/` and writes `.env.example`: every key
+with no value, its type in a comment, the keys with a default or an `Option` commented out. It
+adds `.env`, `.env.*` and `!.env.example` to `.gitignore`. Run it again when the keys change;
+`frus create` writes the same `.gitignore`.
+
+`frus env check` gives each flavor the values its build would get, from the same sources in the
+same order, and names every required key none of them gives and every value the build would
+refuse:
+
+```text
+ok    flavor dev (from .env, .env.dev)
+FAIL  flavor prod (from .env)
+  RETRIES is not given (u16, no default)
+```
+
+It fails when there is one, so a step in CI finds a production key the release machine lacks
+before a build starts. Without `--flavor` it checks every flavor of `Cargo.toml`, or the build
+without a flavor when there is none.
+
 ## Flavors
 
 A flavor is declared once, in the application's `Cargo.toml`:

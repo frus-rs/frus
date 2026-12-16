@@ -31,6 +31,7 @@ mod devlink;
 mod devtools;
 mod doctor;
 mod emulators;
+mod env;
 mod fonts;
 mod guides;
 mod hot;
@@ -84,6 +85,7 @@ Usage:
   frus fonts [--locale <tag>]         what a release build keeps of the fonts, and what they weigh
   frus plugins [<platform>]           the plugins in the application's graph, and what they add
   frus plugins stubs [--check]        a plugin's Java, Swift and TypeScript base, from its declaration
+  frus env init|check                 the keys of #[frus::env]: write .env.example, check every flavor
   frus daemon                         JSON lines for an editor: devices, as they come and go
   frus mcp                            an MCP server: AI agents run, inspect and drive the application
   frus help [<command>]               print this, or a command's options
@@ -326,6 +328,27 @@ Options:
   -h, --help               print this
 ";
 
+const ENV_USAGE: &str = "frus env — the keys the application's #[frus::env] structs read
+
+Usage:
+  frus env init
+  frus env check [--flavor <name>] [--define <KEY=VALUE>] [--define-from-file <file>]
+
+The structs are found in src/: each field's key (its name in capitals, or #[key(\"…\")]),
+its type, and whether the build needs it (no #[default(\"…\")], not an Option).
+
+`frus env init` writes .env.example, every key with no value, and adds to .gitignore what
+keeps .env and .env.<flavor> out of the repository. Run it again when the keys change.
+
+`frus env check` gives every flavor the values its build would get (the flavor's defines,
+.env, .env.<flavor>, then what the line adds) and names each required key none gives and
+each value the build would refuse; it fails when there is one. Without --flavor it checks
+every flavor declared in Cargo.toml, or the build without a flavor when there is none. In
+CI, give what the repository leaves out:
+
+  frus env check --flavor prod --define-from-file \"$RUNNER_TEMP/prod.env\"
+";
+
 const DEVICES_USAGE: &str = "\
 frus devices — list what the application can run on
 
@@ -421,6 +444,9 @@ enum Command {
         check: bool,
     },
     PluginsHelp,
+    /// `frus env init|check` (milestone 966).
+    Env(env::Action),
+    EnvHelp,
 }
 
 fn main() -> ExitCode {
@@ -501,6 +527,11 @@ fn main() -> ExitCode {
             print!("{PLUGINS_USAGE}");
             ExitCode::SUCCESS
         }
+        Ok(Command::Env(action)) => outcome(env::command(action)),
+        Ok(Command::EnvHelp) => {
+            print!("{ENV_USAGE}");
+            ExitCode::SUCCESS
+        }
         Ok(Command::SizeHelp) => {
             print!("{SIZE_USAGE}");
             ExitCode::SUCCESS
@@ -571,6 +602,7 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
             Some("size") => Ok(Command::SizeHelp),
             Some("fonts") => Ok(Command::FontsHelp),
             Some("plugins") => Ok(Command::PluginsHelp),
+            Some("env") => Ok(Command::EnvHelp),
             Some(other) => Err(format!("no command `{other}`")),
         },
         Some("-V" | "--version" | "version") => Ok(Command::Version),
@@ -618,6 +650,7 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
             Some(other) => Err(format!("frus clean takes no `{other}`")),
         },
         Some("build") => parse_build(args),
+        Some("env") => parse_env(args),
         Some("size") => parse_size(args),
         Some("fonts") => parse_fonts(args),
         Some("plugins") => match args.next().as_ref().and_then(|a| a.to_str()) {
@@ -1016,6 +1049,63 @@ fn outcome(result: Result<ExitCode, String>) -> ExitCode {
         eprintln!("error: {error}");
         ExitCode::FAILURE
     })
+}
+
+/// `frus env init`, `frus env check [flags]` (milestone 966).
+fn parse_env(args: std::vec::IntoIter<OsString>) -> Result<Command, String> {
+    let mut args = args;
+    match args.next().as_ref().and_then(|a| a.to_str()) {
+        None | Some("-h" | "--help") => Ok(Command::EnvHelp),
+        Some("init") => match args.next() {
+            None => Ok(Command::Env(env::Action::Init)),
+            Some(other) => Err(format!(
+                "frus env init takes no `{}`",
+                other.to_string_lossy()
+            )),
+        },
+        Some("check") => {
+            let mut variant = variant::Variant::default();
+            let mut mode = None;
+            while let Some(arg) = args.next() {
+                let text = arg.to_string_lossy().into_owned();
+                if text == "-h" || text == "--help" {
+                    return Ok(Command::EnvHelp);
+                }
+                let (flag, inline) = match text.split_once('=') {
+                    Some((flag, value)) if flag.starts_with("--") => {
+                        (flag.to_string(), Some(value.to_string()))
+                    }
+                    _ => (text.clone(), None),
+                };
+                let mut value = |flag: &str| match &inline {
+                    Some(value) => Ok(value.clone()),
+                    None => args
+                        .next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or_else(|| format!("{flag} needs a value")),
+                };
+                let known = variant::parse_flag(
+                    &flag,
+                    inline.is_some(),
+                    &mut value,
+                    &mut variant,
+                    &mut mode,
+                )?;
+                if !known
+                    || mode.is_some()
+                    || variant.build_name.is_some()
+                    || variant.build_number.is_some()
+                {
+                    return Err(format!(
+                        "frus env check takes --flavor, --define and --define-from-file, not \
+                         `{flag}`"
+                    ));
+                }
+            }
+            Ok(Command::Env(env::Action::Check(variant)))
+        }
+        Some(other) => Err(format!("frus env takes `init` or `check`, not `{other}`")),
+    }
 }
 
 fn plural(count: usize, word: &str) -> String {
@@ -1465,6 +1555,32 @@ mod tests {
             Ok(Command::Plugins(plugins::Platform::Ios))
         );
         assert_eq!(parse(args("help plugins")), Ok(Command::PluginsHelp));
+        assert_eq!(parse(args("help env")), Ok(Command::EnvHelp));
+        assert_eq!(parse(args("env")), Ok(Command::EnvHelp));
+        assert_eq!(parse(args("env init")), Ok(Command::Env(env::Action::Init)));
+        assert_eq!(
+            parse(args(
+                "env check --flavor prod --define-from-file=ci.env --define A=1"
+            )),
+            Ok(Command::Env(env::Action::Check(variant::Variant {
+                flavor: Some("prod".into()),
+                defines: vec![
+                    variant::Define::File("ci.env".into()),
+                    variant::Define::Value("A".into(), "1".into()),
+                ],
+                ..variant::Variant::default()
+            })))
+        );
+        assert!(parse(args("env check --release"))
+            .unwrap_err()
+            .contains("not `--release`"));
+        assert!(parse(args("env check --build-number 3"))
+            .unwrap_err()
+            .contains("not `--build-number`"));
+        assert!(parse(args("env init x")).unwrap_err().contains("no `x`"));
+        assert!(parse(args("env print"))
+            .unwrap_err()
+            .contains("`init` or `check`"));
         assert_eq!(
             parse(args("plugins stubs")),
             Ok(Command::PluginStubs { check: false })

@@ -427,7 +427,7 @@ fn defines_from_json(text: &str) -> Result<Vec<(String, String)>, String> {
     }
 }
 
-fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut pairs = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line = line.trim().trim_start_matches('\u{feff}');

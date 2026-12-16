@@ -1326,6 +1326,12 @@ mod tests {
         assert!(dir.join("res/mipmap-xxxhdpi/ic_launcher.png").is_file());
         assert!(dir.join(".github/workflows/ci.yml").is_file());
         assert!(!dir.join(TEMPLATE_CONFIG).exists());
+        // The values of the build stay out of the repository, the example in (milestone 966).
+        let gitignore = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(
+            crate::env::ignore_lines(&gitignore).is_empty(),
+            "{gitignore}"
+        );
     }
 
     #[test]
