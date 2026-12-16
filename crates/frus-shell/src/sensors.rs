@@ -29,6 +29,7 @@
 //! | [`Sensor::Magnetometer`] | the magnetic field | µT |
 //! | [`Sensor::Barometer`] | the air pressure, in `x` ([`Reading::pressure`]) | hPa |
 //! | [`Sensor::StepCounter`] | the steps since the device started, in `x` ([`Reading::steps`]) | steps |
+//! | [`Sensor::HeartRate`] | the heart rate, in `x` ([`Reading::beats_per_minute`]) | beats/min |
 //!
 //! A watch starts on its first [`SensorWatch::next`] and the sensor is let go of when it is
 //! dropped: a sensor costs battery only while somebody reads it. Readings come no faster than
@@ -40,13 +41,15 @@
 //! - **Android**: the `SensorManager`, through the bundled dex, on a thread of its own. No
 //!   permission is needed for the motion sensors. An interval under 5 ms is taken as 5 ms
 //!   (faster asks for a permission from Android 12). The step counter is the system's
-//!   `TYPE_STEP_COUNTER`, behind the physical activity permission from Android 10.
+//!   `TYPE_STEP_COUNTER`, behind the physical activity permission from Android 10. The heart
+//!   rate is `TYPE_HEART_RATE`, a watch's or a phone's monitor, behind the body sensors
+//!   permission; a reading the monitor makes with no contact with the skin is left out.
 //! - **Windows**: `Windows.Devices.Sensors`, which tablets and many laptops have. Windows
 //!   reports in g and degrees per second, and gravity with the opposite sign; frus converts.
-//!   No step counter yet ([`SensorError::Unsupported`]).
+//!   No step counter or heart rate yet ([`SensorError::Unsupported`]).
 //! - **The web**: the page's `devicemotion` events for the accelerometers and the gyroscope,
-//!   the browser's `Magnetometer` where it has one, no barometer and no step counter (browsers
-//!   give none). The browser sets the pace; the interval only drops readings. Safari asks the
+//!   the browser's `Magnetometer` where it has one, no barometer, step counter or heart rate
+//!   (browsers give none). The browser sets the pace; the interval only drops readings. Safari asks the
 //!   person first, and only from a tap: start the watch from a button's handler there.
 //! - **macOS, iOS, Linux**: [`SensorError::Unsupported`] for now.
 
@@ -80,6 +83,13 @@ pub enum Sensor {
     /// [`Permission::ActivityRecognition`](crate::Permission::ActivityRecognition) from
     /// Android 10: request it first, or the watch ends with [`SensorError::PermissionDenied`].
     StepCounter,
+    /// The person's heart rate, in beats per minute, in `x` ([`Reading::beats_per_minute`]):
+    /// a heart rate monitor on the device, as a watch has (milestone 963). A reading comes
+    /// when the rate changes, and the newest is never dropped for the interval. Android asks
+    /// for [`Permission::BodySensors`](crate::Permission::BodySensors): request it first, or
+    /// the watch ends with [`SensorError::PermissionDenied`]. Most phones have no monitor:
+    /// [`is_available`] says.
+    HeartRate,
 }
 
 /// One report of a sensor.
@@ -108,6 +118,11 @@ impl Reading {
         self.x.max(0.0).round() as u64
     }
 
+    /// The heart rate monitor's rate, in beats per minute: `x`.
+    pub fn beats_per_minute(&self) -> f64 {
+        self.x
+    }
+
     /// The length of the vector, `√(x² + y² + z²)`: about 9.8 for an accelerometer at rest.
     pub fn magnitude(&self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
@@ -120,8 +135,8 @@ impl Reading {
 pub enum SensorError {
     /// The device has no such sensor.
     NotAvailable,
-    /// The person, or the browser, refused the motion sensors, or the physical activity the
-    /// step counter needs.
+    /// The person, or the browser, refused the motion sensors, the physical activity the step
+    /// counter needs, or the body sensors the heart rate needs.
     PermissionDenied,
     /// This platform gives no sensor to frus applications (yet).
     Unsupported,
@@ -200,8 +215,9 @@ impl SensorWatch {
     /// The next reading: waits until the sensor reports. Starts the sensor the first time.
     pub async fn next(&mut self) -> Result<Reading, SensorError> {
         if self.source.is_none() {
-            // A count reports when it changes: dropping one for the pace could lose the last.
-            let pace = if self.sensor == Sensor::StepCounter {
+            // A count or a rate reports when it changes: dropping one for the pace could lose
+            // the last.
+            let pace = if matches!(self.sensor, Sensor::StepCounter | Sensor::HeartRate) {
                 Duration::ZERO
             } else {
                 self.interval
@@ -364,7 +380,7 @@ mod platform {
             Sensor::Gyroscope => Gyrometer::GetDefault().is_ok(),
             Sensor::Magnetometer => Magnetometer::GetDefault().is_ok(),
             Sensor::Barometer => Barometer::GetDefault().is_ok(),
-            Sensor::StepCounter => false,
+            Sensor::StepCounter | Sensor::HeartRate => false,
         }
     }
 
@@ -401,7 +417,7 @@ mod platform {
         ) -> Result<Self, SensorError> {
             join_apartment();
             let stop: Box<dyn FnOnce() + Send> = match sensor {
-                Sensor::StepCounter => return Err(SensorError::Unsupported),
+                Sensor::StepCounter | Sensor::HeartRate => return Err(SensorError::Unsupported),
                 Sensor::Accelerometer | Sensor::UserAccelerometer => {
                     let kind = if sensor == Sensor::Accelerometer {
                         AccelerometerReadingType::Standard
@@ -587,7 +603,7 @@ mod platform {
                 get(&global, "DeviceMotionEvent").is_some()
             }
             Sensor::Magnetometer => get(&global, "Magnetometer").is_some(),
-            Sensor::Barometer | Sensor::StepCounter => false,
+            Sensor::Barometer | Sensor::StepCounter | Sensor::HeartRate => false,
         }
     }
 
@@ -617,7 +633,9 @@ mod platform {
                 ["beta", "gamma", "alpha"],
                 std::f64::consts::PI / 180.0,
             ),
-            Sensor::Magnetometer | Sensor::Barometer | Sensor::StepCounter => None,
+            Sensor::Magnetometer | Sensor::Barometer | Sensor::StepCounter | Sensor::HeartRate => {
+                None
+            }
         }
     }
 
@@ -650,8 +668,8 @@ mod platform {
             interval: Duration,
             queue: Arc<Queue>,
         ) -> Result<Self, SensorError> {
-            if sensor == Sensor::StepCounter {
-                // Browsers give pages no step counter.
+            if matches!(sensor, Sensor::StepCounter | Sensor::HeartRate) {
+                // Browsers give pages no step counter and no heart rate.
                 return Err(SensorError::Unsupported);
             }
             if !available(sensor) {
@@ -865,6 +883,17 @@ mod tests {
     }
 
     #[test]
+    fn a_heart_rate_reads_in_beats_per_minute() {
+        let reading = Reading {
+            x: 72.0,
+            y: 0.0,
+            z: 0.0,
+            timestamp: Duration::ZERO,
+        };
+        assert_eq!(reading.beats_per_minute(), 72.0);
+    }
+
+    #[test]
     fn a_step_count_is_never_dropped_for_the_pace() {
         // What `next` sets for the step counter: every change is kept, even the last of a
         // burst that comes sooner than the interval.
@@ -885,6 +914,11 @@ mod tests {
             Err(SensorError::Unsupported)
         );
         assert!(!is_available(Sensor::StepCounter));
+        let mut heart = super::watch(Sensor::HeartRate);
+        assert_eq!(
+            futures_lite_block_on(heart.next()),
+            Err(SensorError::Unsupported)
+        );
     }
 
     /// A minimal executor for a future that is ready at once.

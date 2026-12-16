@@ -267,9 +267,9 @@ says where each one goes.
 ## Permissions
 
 The camera, the microphone, the location, notifications, Bluetooth, the contacts, the calendar,
-the photos, the physical activity and the location in the background are the person's to give
-(`Permission::ALL` lists them). `Permission` says where
-one stands and asks for it; both calls are `async`, because the web answers no other way, so
+the photos, the physical activity, the location in the background and the body sensors are the
+person's to give (`Permission::ALL` lists them). `Permission` says where one stands and asks for
+it; both calls are `async`, because the web answers no other way, so
 they run in an `async` handler:
 
 ```rust
@@ -323,19 +323,20 @@ calendar = "Adds the booking to your calendar."
 photos = "Sets your profile picture."
 activity = "Counts your steps."
 location_always = "Tracks the run while the screen is off."
+body_sensors = "Shows your heart rate during the workout."
 biometrics = "Unlocks your saved cards."
 ```
 
 Every permission but notifications must have a reason: macOS and iOS end an application that
 asks without one. Notifications show none, so `true` declares them; `false` declares nothing.
 `location_always` needs `location` declared too. `frus build` and `frus run` stop with an error
-before building when a reason is missing or a key is not one of these twelve, and write each
+before building when a reason is missing or a key is not one of these thirteen, and write each
 platform's declaration from the table:
 
 | Platform | What is written |
 | --- | --- |
-| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription` and `NSFaceIDUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
-| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`, `USE_BIOMETRIC`. What is already there stays. |
+| macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription`, `NSHealthShareUsageDescription` and `NSFaceIDUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
+| Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`, `BODY_SENSORS`, `USE_BIOMETRIC`. What is already there stays. |
 | Web, Windows, Linux | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
@@ -362,9 +363,9 @@ The wider permissions follow each platform's version. On **Android** a version t
 to ask for one reads `Granted` (Bluetooth before Android 12, the activity before Android 10), and
 the location in the background is asked after the location, as the system wants. The **web**
 grants Bluetooth where the browser offers it (it asks when a device is chosen) and the photos (a
-page reads only what the person picks); the contacts, the calendar, the activity and the
-location in the background are `Unavailable`. **Windows** and **Linux** have no contacts,
-calendar or activity to give: `Unavailable`. On **macOS** the wider permissions are
+page reads only what the person picks); the contacts, the calendar, the activity, the body
+sensors and the location in the background are `Unavailable`. **Windows** and **Linux** have no
+contacts, calendar, activity or body sensors to give: `Unavailable`. On **macOS** the wider permissions are
 `Unavailable` for now.
 
 ## Motion sensors
@@ -414,6 +415,14 @@ if Permission::ActivityRecognition.request().await.is_granted() {
 
 Without the permission the watch ends at once with `SensorError::PermissionDenied`. Windows and
 the web have no step counter for frus (`Unsupported`).
+
+`Sensor::HeartRate` is a heart rate monitor on the device, as a watch has: the rate in beats per
+minute, read with `reading.beats_per_minute()`, a reading each time it changes. Most phones have
+none, so check `is_available(Sensor::HeartRate)` first. On Android it needs the body sensors
+permission: declare `body_sensors = "Shows your heart rate."` and request
+`Permission::BodySensors` before watching, or the watch ends with `PermissionDenied`. A reading
+the monitor makes without touching the skin is left out. Windows and the web have none for frus
+(`Unsupported`).
 
 On **Android** it is the system's sensor manager, with no permission. On **Windows** it is
 the sensors tablets and many laptops carry. On the **web** the accelerometers and the

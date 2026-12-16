@@ -17,6 +17,7 @@
 //! photos = "Picks a picture for your profile."
 //! activity = "Counts your steps."
 //! location_always = "Tracks your run with the screen off."
+//! body_sensors = "Shows your heart rate during the workout."
 //! biometrics = "Unlocks your saved cards."
 //! ```
 //!
@@ -61,12 +62,15 @@ pub(crate) enum Kind {
     Photos,
     Activity,
     LocationAlways,
+    /// The sensors on the person's body, a heart rate monitor (`Sensor::HeartRate`,
+    /// milestone 963): `BODY_SENSORS` on Android, Health's reason on iOS.
+    BodySensors,
     /// The system's check of the device's owner (`frus::local_auth`, milestone 900).
     Biometrics,
 }
 
 impl Kind {
-    const ALL: [Kind; 12] = [
+    const ALL: [Kind; 13] = [
         Kind::Camera,
         Kind::Microphone,
         Kind::Location,
@@ -78,6 +82,7 @@ impl Kind {
         Kind::Photos,
         Kind::Activity,
         Kind::LocationAlways,
+        Kind::BodySensors,
         Kind::Biometrics,
     ];
 
@@ -94,6 +99,7 @@ impl Kind {
             Kind::Photos => "photos",
             Kind::Activity => "activity",
             Kind::LocationAlways => "location_always",
+            Kind::BodySensors => "body_sensors",
             Kind::Biometrics => "biometrics",
         }
     }
@@ -112,6 +118,7 @@ impl Kind {
             Kind::Photos => "the photos",
             Kind::Activity => "the physical activity",
             Kind::LocationAlways => "the location in the background",
+            Kind::BodySensors => "the body sensors",
             Kind::Biometrics => "the fingerprint or face check",
         }
     }
@@ -135,6 +142,8 @@ impl Kind {
             Kind::Photos => Some("NSPhotoLibraryUsageDescription"),
             Kind::Activity => Some("NSMotionUsageDescription"),
             Kind::LocationAlways => Some("NSLocationAlwaysAndWhenInUseUsageDescription"),
+            // A heart rate is read through Health on iOS.
+            Kind::BodySensors => Some("NSHealthShareUsageDescription"),
             // Face ID's question; iOS ends an application that uses it without one.
             Kind::Biometrics => Some("NSFaceIDUsageDescription"),
         }
@@ -173,6 +182,7 @@ impl Kind {
             ],
             Kind::Activity => &["android.permission.ACTIVITY_RECOGNITION"],
             Kind::LocationAlways => &["android.permission.ACCESS_BACKGROUND_LOCATION"],
+            Kind::BodySensors => &["android.permission.BODY_SENSORS"],
             // Granted at install, with no question asked.
             Kind::Biometrics => &["android.permission.USE_BIOMETRIC"],
         }
@@ -698,6 +708,7 @@ mod tests {
             ("calendar", r#" "Adds the concert.""#),
             ("photos", r#" "Picks a picture.""#),
             ("activity", r#" "Counts steps.""#),
+            ("body_sensors", r#" "Shows the heart rate.""#),
             ("location", r#" "Shows the map.""#),
             ("location_always", r#" "Tracks your run.""#),
         ]))
@@ -711,6 +722,7 @@ mod tests {
                 "NSCalendarsUsageDescription",
                 "NSPhotoLibraryUsageDescription",
                 "NSMotionUsageDescription",
+                "NSHealthShareUsageDescription",
                 "NSLocationWhenInUseUsageDescription",
                 "NSLocationAlwaysAndWhenInUseUsageDescription",
             ]
@@ -725,6 +737,7 @@ mod tests {
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.ACTIVITY_RECOGNITION",
             "android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.BODY_SENSORS",
         ] {
             assert!(android.contains(&name), "{name}");
         }

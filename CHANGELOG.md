@@ -509,6 +509,13 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **The body sensors and the heart rate** (J963, audit T-38). `Permission::BodySensors` asks for
+  Android's `BODY_SENSORS` (`Unavailable` on Windows, Linux and the web), and
+  `Sensor::HeartRate` reads a heart rate monitor in beats per minute
+  (`Reading::beats_per_minute`), a reading on each change, none taken with no contact with the
+  skin. Without the permission the watch ends with `PermissionDenied`; Windows and the web
+  answer `Unsupported`. `body_sensors` in the permissions table writes `BODY_SENSORS` and
+  `NSHealthShareUsageDescription`.
 - **The missing-glyph test holds where Unifont is installed** (J962). `frus-text`'s test that a
   character no font has is named once used U+0378, unassigned but drawn as a placeholder by
   Unifont's sample fonts, so it failed on a Linux machine with them. It uses the noncharacter

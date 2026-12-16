@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! **Permissions** (milestones 730, 904): asking the person for the camera, the microphone,
-//! the location, notifications, Bluetooth, the contacts, the calendar, the photos and the
-//! activity, and knowing what they said.
+//! **Permissions** (milestones 730, 904, 963): asking the person for the camera, the
+//! microphone, the location, notifications, Bluetooth, the contacts, the calendar, the photos,
+//! the activity and the body sensors, and knowing what they said.
 //!
 //! [`Permission::status`] says where a permission stands without asking anything;
 //! [`Permission::request`] asks when there is something to ask, and waits for the answer. Both
@@ -27,9 +27,10 @@
 //!   13. The wider ones follow the version too: `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` from
 //!   Android 12, `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with
 //!   `READ_MEDIA_VIDEO` from Android 13 (`READ_EXTERNAL_STORAGE` before),
-//!   `ACTIVITY_RECOGNITION` and `ACCESS_BACKGROUND_LOCATION` from Android 10. Where a version has
-//!   nothing to ask, the status is [`PermissionStatus::Granted`]; the background location is
-//!   asked after the location, as the system wants. The application's manifest must ask for each one it uses (for cargo-apk,
+//!   `ACTIVITY_RECOGNITION` and `ACCESS_BACKGROUND_LOCATION` from Android 10, `BODY_SENSORS`.
+//!   Where a version has nothing to ask, the status is [`PermissionStatus::Granted`]; the
+//!   background location is asked after the location, as the system wants. The application's
+//!   manifest must ask for each one it uses (for cargo-apk,
 //!   `[[package.metadata.android.uses_permission]]`), or the system refuses without asking: the
 //!   status is then [`PermissionStatus::Blocked`] and the log says which is missing. A
 //!   NativeActivity is not told the answer, so it is read from the permission once the
@@ -41,15 +42,15 @@
 //!   but `localhost` gets [`PermissionStatus::Unavailable`] for the camera, the microphone and
 //!   the location: browsers keep them for secure pages. Bluetooth is granted where the browser
 //!   has `navigator.bluetooth` (it asks when a device is chosen), the photos are granted (a page
-//!   reads only what the person picks), and the contacts, the calendar, the activity and the
-//!   background location are [`PermissionStatus::Unavailable`].
+//!   reads only what the person picks), and the contacts, the calendar, the activity, the body
+//!   sensors and the background location are [`PermissionStatus::Unavailable`].
 //! - **Windows**: a desktop application is not asked; the person's privacy settings say whether
 //!   desktop applications may use the camera, the microphone and the location, and the status
 //!   reads them ([`PermissionStatus::Blocked`] when they say no). [`open_permission_settings`] opens the
 //!   page for that permission. The background location reads the location's setting.
 //! - **Linux**: nothing to ask: [`PermissionStatus::Granted`].
-//! - On **Windows** and **Linux** the contacts, the calendar and the activity are
-//!   [`PermissionStatus::Unavailable`]: a desktop holds none to give.
+//! - On **Windows** and **Linux** the contacts, the calendar, the activity and the body sensors
+//!   are [`PermissionStatus::Unavailable`]: a desktop holds none to give.
 //! - **macOS**: the system's own question, for the camera, the microphone and the location. The
 //!   application's `Info.plist` must say why it wants each one (`NSCameraUsageDescription`,
 //!   `NSMicrophoneUsageDescription`, `NSLocationWhenInUseUsageDescription`): macOS ends a process
@@ -107,6 +108,10 @@ pub enum Permission {
     /// background be asked for after it, and from Android 11 asks in its settings page.
     /// Windows answers as for the location; unavailable on the web.
     LocationAlways,
+    /// The sensors that measure the person's body, such as a heart rate monitor
+    /// (Android's `BODY_SENSORS`): what [`Sensor::HeartRate`](crate::Sensor::HeartRate) needs
+    /// (milestone 963). Unavailable on Windows, Linux and the web.
+    BodySensors,
 }
 
 /// Where a permission stands.
@@ -145,13 +150,14 @@ impl fmt::Display for Permission {
             Permission::Photos => "the photos",
             Permission::ActivityRecognition => "the physical activity",
             Permission::LocationAlways => "the location in the background",
+            Permission::BodySensors => "the body sensors",
         })
     }
 }
 
 impl Permission {
     /// Every permission frus knows.
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 11] = [
         Permission::Camera,
         Permission::Microphone,
         Permission::Location,
@@ -162,6 +168,7 @@ impl Permission {
         Permission::Photos,
         Permission::ActivityRecognition,
         Permission::LocationAlways,
+        Permission::BodySensors,
     ];
 }
 
@@ -302,6 +309,7 @@ pub(crate) fn android_names(permission: Permission, sdk: i32) -> &'static [&'sta
         Permission::ActivityRecognition if sdk >= 29 => {
             &["android.permission.ACTIVITY_RECOGNITION"]
         }
+        Permission::BodySensors => &["android.permission.BODY_SENSORS"],
         Permission::LocationAlways if sdk >= 29 => {
             &["android.permission.ACCESS_BACKGROUND_LOCATION"]
         }
@@ -393,7 +401,7 @@ pub(crate) fn from_macos_location(enabled: bool, status: i32) -> PermissionStatu
 }
 
 /// What a desktop application in frus has no such thing to be granted for: no contacts,
-/// calendars or activity it can read on Windows and Linux.
+/// calendars, activity or body sensors it can read on Windows and Linux.
 #[cfg_attr(
     not(any(all(desktop, not(target_os = "macos")), test)),
     allow(dead_code)
@@ -401,7 +409,10 @@ pub(crate) fn from_macos_location(enabled: bool, status: i32) -> PermissionStatu
 pub(crate) fn nothing_to_grant_on_desktop(permission: Permission) -> bool {
     matches!(
         permission,
-        Permission::Contacts | Permission::Calendar | Permission::ActivityRecognition
+        Permission::Contacts
+            | Permission::Calendar
+            | Permission::ActivityRecognition
+            | Permission::BodySensors
     )
 }
 
@@ -586,6 +597,10 @@ mod tests {
         );
         assert!(android_names(Permission::ActivityRecognition, 28).is_empty());
         assert_eq!(android_names(Permission::ActivityRecognition, 29).len(), 1);
+        assert_eq!(
+            android_names(Permission::BodySensors, 24),
+            &["android.permission.BODY_SENSORS"]
+        );
         // The photos changed names in Android 13.
         assert_eq!(
             android_names(Permission::Photos, 32),
@@ -615,6 +630,7 @@ mod tests {
         assert!(nothing_to_grant_on_desktop(Permission::Contacts));
         assert!(nothing_to_grant_on_desktop(Permission::Calendar));
         assert!(nothing_to_grant_on_desktop(Permission::ActivityRecognition));
+        assert!(nothing_to_grant_on_desktop(Permission::BodySensors));
         assert!(!nothing_to_grant_on_desktop(Permission::Bluetooth));
         assert!(!nothing_to_grant_on_desktop(Permission::Photos));
     }

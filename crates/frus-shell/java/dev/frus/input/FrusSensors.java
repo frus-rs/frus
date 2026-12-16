@@ -49,6 +49,8 @@ public final class FrusSensors {
                 return Sensor.TYPE_PRESSURE;
             case 5:
                 return Sensor.TYPE_STEP_COUNTER;
+            case 6:
+                return Sensor.TYPE_HEART_RATE;
             default:
                 return -1;
         }
@@ -89,6 +91,11 @@ public final class FrusSensors {
         SensorEventListener listener = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent event) {
+                // A heart rate monitor off the skin reports a rate it did not measure.
+                if (event.sensor.getType() == Sensor.TYPE_HEART_RATE
+                        && event.accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT) {
+                    return;
+                }
                 float[] v = event.values;
                 nativeReading(id, v[0], v.length > 1 ? v[1] : 0f, v.length > 2 ? v[2] : 0f,
                         event.timestamp);
