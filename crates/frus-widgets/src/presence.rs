@@ -269,6 +269,21 @@ fn hash_key<K: Hash>(key: &K) -> u64 {
     hasher.finish()
 }
 
+/// An entry of a [`PresenceList::separated`]: an item, or the separator that follows one. Both
+/// carry the source item — the separator so `separator` can build from it.
+enum SeparatedEntry<T> {
+    Item(Rc<T>),
+    Separator(Rc<T>),
+}
+
+/// The key of a [`SeparatedEntry`]: the item's key under one role or the other, so an item and
+/// the separator that follows it never share a key.
+#[derive(Hash)]
+enum SeparatedKey<K> {
+    Item(K),
+    Separator(K),
+}
+
 /// **A list whose items animate in and out**: an item removed from the list plays its
 /// exit where it was — the items under it closing up as it goes — and an item added plays
 /// its entrance.
@@ -333,6 +348,70 @@ impl<Msg: Clone + 'static> PresenceList<Msg> {
             horizontal: false,
             built: OnceCell::new(),
         }
+    }
+
+    /// A separated animated list: like [`new`](Self::new), but with a **separator between each
+    /// pair of items** — a divider, a gap, a date header — that animates with them. `item(x)`
+    /// builds the item for `x`; `separator(x)` builds the separator that follows it.
+    ///
+    /// The separator is a keyed entry of its own (keyed by its item, apart from the item), so
+    /// removing an item folds its following separator away **with it**, and the items that close
+    /// the gap close over the room both left. There is no separator after the last item. It is
+    /// the animated counterpart of [`ListView::separated`](crate::ListView::separated), and
+    /// takes the same [`enter`](Self::enter), [`exit`](Self::exit), [`stagger`](Self::stagger)
+    /// and [`horizontal`](Self::horizontal) as any presence list.
+    ///
+    /// ```
+    /// use frus_widgets::{Divider, PresenceList, Text};
+    ///
+    /// let items = vec![(1u32, "Alpha"), (2, "Beta"), (3, "Gamma")];
+    /// let list: PresenceList = PresenceList::separated(
+    ///     items,
+    ///     |(id, _)| *id,
+    ///     |(_, label)| Text::new(label.to_string()),
+    ///     |_| Divider::new(),
+    /// );
+    /// # let _ = list;
+    /// ```
+    pub fn separated<T, K, W, S>(
+        items: impl IntoIterator<Item = T>,
+        key: impl Fn(&T) -> K + 'static,
+        item: impl Fn(&T) -> W + 'static,
+        separator: impl Fn(&T) -> S + 'static,
+    ) -> Self
+    where
+        T: 'static,
+        K: Hash,
+        W: Widget<Msg> + 'static,
+        S: Widget<Msg> + 'static,
+    {
+        // Each item, then — unless it is the last — the separator that follows it. The
+        // separator carries its item so `separator` can build from it, and is keyed by that
+        // item under the `Separator` role, apart from the item's own `Item` key.
+        let items: Vec<Rc<T>> = items.into_iter().map(Rc::new).collect();
+        let last = items.len();
+        let mut entries: Vec<SeparatedEntry<T>> = Vec::with_capacity(last * 2);
+        for (i, source) in items.into_iter().enumerate() {
+            if i + 1 < last {
+                entries.push(SeparatedEntry::Item(source.clone()));
+                entries.push(SeparatedEntry::Separator(source));
+            } else {
+                entries.push(SeparatedEntry::Item(source));
+            }
+        }
+        Self::new(
+            entries,
+            move |entry: &SeparatedEntry<T>| match entry {
+                SeparatedEntry::Item(x) => SeparatedKey::Item(key(x.as_ref())),
+                SeparatedEntry::Separator(x) => SeparatedKey::Separator(key(x.as_ref())),
+            },
+            move |entry: &SeparatedEntry<T>| -> Box<dyn Widget<Msg>> {
+                match entry {
+                    SeparatedEntry::Item(x) => Box::new(item(x.as_ref())),
+                    SeparatedEntry::Separator(x) => Box::new(separator(x.as_ref())),
+                }
+            },
+        )
     }
 
     /// How an item arrives.
@@ -820,5 +899,63 @@ mod tests {
         }
         let ui = step(&mut rt, &view(), 0.0);
         assert_eq!(opacity_of(&ui, color(2)), 1.0, "all in place");
+    }
+
+    // --- PresenceList::separated: items with a separator between each pair, animated. ---
+
+    /// A separator tile, green (every item colour has `g == 0`, so the two never collide).
+    fn sep_color() -> Color {
+        Color::rgb(0.0, 1.0, 0.0)
+    }
+
+    fn separated(items: &[u8]) -> PresenceList<i32> {
+        PresenceList::separated(
+            items.to_vec(),
+            |n| *n,
+            |n: &u8| tile(color(*n), *n as i32),
+            |n: &u8| tile(sep_color(), 100 + *n as i32),
+        )
+    }
+
+    /// The drawn tiles top to bottom, each flagged whether it is a separator (`g > 0.5`).
+    fn tile_roles(ui: &Ui<i32>) -> Vec<bool> {
+        let mut drawn: Vec<(f32, bool)> = rects(ui)
+            .into_iter()
+            .filter(|(r, _, o)| *o > 0.5 && r.height == 20.0)
+            .map(|(r, c, _)| (r.y, c.g > 0.5))
+            .collect();
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        drawn.into_iter().map(|(_, is_sep)| is_sep).collect()
+    }
+
+    /// **A separator is drawn between each pair of items and none after the last.**
+    #[test]
+    fn separated_puts_a_separator_between_items_and_none_at_the_end() {
+        let mut rt = Runtime::default();
+        let ui = step(&mut rt, &separated(&[1, 2, 3]), 0.0);
+        assert_eq!(
+            tile_roles(&ui),
+            vec![false, true, false, true, false],
+            "item, separator, item, separator, item"
+        );
+    }
+
+    /// **Removing an item folds its separator away with it**: the separator is keyed by its
+    /// item, so it leaves too, rather than lingering as a stray line between the survivors.
+    #[test]
+    fn removing_an_item_removes_its_separator_too() {
+        let mut rt = Runtime::default();
+        step(&mut rt, &separated(&[1, 2, 3]), 0.0);
+        // Remove item 2: item 1 keeps its separator, item 3 is now last and has none; item 2
+        // and the separator that followed it both play their exit, then are gone.
+        for _ in 0..20 {
+            step(&mut rt, &separated(&[1, 3]), 0.05);
+        }
+        let ui = step(&mut rt, &separated(&[1, 3]), 0.0);
+        assert_eq!(
+            tile_roles(&ui),
+            vec![false, true, false],
+            "item 1, its separator, item 3 — the removed item's separator is gone, none trails"
+        );
     }
 }

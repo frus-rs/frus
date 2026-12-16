@@ -114,6 +114,11 @@ any release may break.
   connection step, redirects hidden, no certificate hook) are documented. Paths are
   percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
 
+- **`PresenceList::separated`** (J892). The animated keyed list (`PresenceList`, which already does
+  animated insert and remove — a removed item folds away where it was, the survivors close the gap,
+  new items arrive) gains a separator between each pair of items that animates with them: removing an
+  item folds the separator that followed it away too, and there is no separator after the last. The
+  animated counterpart of `ListView::separated`.
 - **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names
