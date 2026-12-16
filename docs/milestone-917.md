@@ -95,3 +95,16 @@ their own.
 `frus-shell`: `cupertino_date_picker_tests` — February brings the 31st back to the 28th; a fling
 through the days February lacks never sends one; a slow drag onto the 30th rests on the 28th.
 `cupertino_picker_tests::a_drag_turns_a_wheel_a_layout_builder_built` — the lookup fix.
+
+## On a phone
+
+Checked on an Android 10 phone with a picker from 2025-03-10 to 2027-09-20, starting on the
+31st of January 2026. The columns read month, day, year; the outer two lean in, one grey band
+crosses all three, and the years outside the range are grey.
+
+- Turning the month to February brought the day to the 28th, the 29th to the 31st grey.
+- A slow drag of the day onto the 30th, and flicks of two or three rows past the 28th, all came
+  to rest on the 28th; a drag the other way rested on the 26th.
+- With the year at 2025, the month dragged back towards January rested on March, January and
+  February grey; the day dragged below the 10th rested on the 10th, the 7th to the 9th grey.
+- The label echoed each date the picker sent and never a grey one.
