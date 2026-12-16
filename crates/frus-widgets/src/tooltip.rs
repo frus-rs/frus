@@ -556,6 +556,42 @@ mod tests {
         assert!(!ui.scene().primitives().is_empty(), "the child is drawn");
     }
 
+    /// A **mouse** shows a tooltip the moment it hovers; a **finger** must rest past the
+    /// long-press delay first, or every tap would flash one — a press hovers its target
+    /// while it is held down. The shell turns `touch_dwell_elapsed` on once the finger has
+    /// rested; here we drive the three states directly.
+    #[test]
+    fn a_touch_tooltip_waits_for_the_hold() {
+        let tip = Tooltip::<()>::new("HINT").child(Text::new("x"));
+        let size = Size::new(300.0, 200.0);
+        let anchor = crate::WidgetId::ROOT.child(0);
+
+        let shows = |pointer_touch: bool, dwell: bool| {
+            let mut rt = Runtime::default();
+            rt.input.hovered = Some(anchor);
+            rt.input.pointer_touch = pointer_touch;
+            rt.input.touch_dwell_elapsed = dwell;
+            let ui = build_ui(&tip, size, &rt, &Theme::default());
+            ui.scene()
+                .primitives()
+                .iter()
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text == "HINT"))
+        };
+
+        assert!(
+            shows(false, false),
+            "a mouse hovering shows the tooltip at once"
+        );
+        assert!(
+            !shows(true, false),
+            "a finger down but not yet rested shows nothing: a tap must not flash a tooltip"
+        );
+        assert!(
+            shows(true, true),
+            "a finger rested past the long-press delay shows the tooltip, as a hold does"
+        );
+    }
+
     /// A tooltip takes its child's box, and the child's **margin and padding** come out
     /// once, as without the tooltip: the margin used to be left twice (milestone 817).
     #[test]
