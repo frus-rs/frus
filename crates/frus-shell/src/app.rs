@@ -23262,9 +23262,9 @@ mod cupertino_date_picker_tests {
     }
 
     #[test]
-    fn a_fling_through_the_days_february_lacks_never_sends_them() {
-        // The day wheel loops: a fast fling may run on past the 31st into the next turn,
-        // as the reference's does, but it never stops on (or reports) a missing day.
+    fn a_fling_past_the_28th_of_february_never_sends_a_day_it_lacks() {
+        // The day wheel has February's 28 rows and goes round: a fast fling runs on past the
+        // 28th to the 1st, with no 29th to 31st to stop on or report.
         let mut d = driver(CalendarDate::new(2026, 2, 26));
         let from = on(&d, "26");
         d.press(from);
@@ -23284,11 +23284,19 @@ mod cupertino_date_picker_tests {
     }
 
     #[test]
-    fn a_drag_onto_the_30th_of_february_rests_on_the_28th() {
+    fn a_drag_four_rows_past_the_26th_of_february_comes_round_to_the_2nd() {
         let mut d = driver(CalendarDate::new(2026, 2, 26));
+        assert!(
+            !d.texts()
+                .iter()
+                .any(|(t, _)| t == "29" || t == "30" || t == "31"),
+            "February has no 29th to 31st: {:?}",
+            d.texts()
+        );
         let from = on(&d, "26");
         d.press(from);
-        // Four rows up, slowly, then held still: nothing left to coast on.
+        // Four rows up, slowly, then held still: nothing left to coast on. The 27th, the
+        // 28th, the 1st, the 2nd.
         for k in 1..=16 {
             d.move_to(Point::new(from.x, from.y - 8.0 * k as f32));
             d.run(1.0 / 30.0);
@@ -23298,7 +23306,7 @@ mod cupertino_date_picker_tests {
         d.run(2.0);
         assert_eq!(
             d.app().date,
-            CalendarDate::new(2026, 2, 28),
+            CalendarDate::new(2026, 2, 2),
             "heard {:?}; {:?}",
             d.app().heard,
             d.texts()
@@ -23308,14 +23316,15 @@ mod cupertino_date_picker_tests {
             "no day February lacks was sent: {:?}",
             d.app().heard
         );
-        // And it is the 28th the day wheel rests on.
-        let (_, rect) = d
-            .texts()
-            .into_iter()
-            .find(|(t, _)| t == "28")
-            .expect("the 28th");
+        // And it is the 2nd the day wheel rests on.
         let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
-        assert!((rect.y + 12.0 - middle).abs() < 8.0, "{rect:?}");
+        assert!(
+            d.texts()
+                .iter()
+                .any(|(t, r)| t == "2" && (r.y + 12.0 - middle).abs() < 8.0),
+            "{:?}",
+            d.texts()
+        );
     }
 
     #[test]
@@ -23325,7 +23334,39 @@ mod cupertino_date_picker_tests {
         d.press(february);
         d.run(0.02);
         d.release(february);
-        d.run(1.5);
+        // From the frame the date turns to February, the day wheel is February's and on the
+        // 28th: a new wheel opened on its day, not the old one's offset read against 28 rows
+        // (another day) gliding back.
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        // The days drawn on the middle line (the magnified copy too, hence the set).
+        let day_in_middle = |d: &Driver<Dates>| {
+            d.texts()
+                .into_iter()
+                .filter(|(_, r)| (r.y + 12.0 - middle).abs() < 8.0)
+                .filter_map(|(t, _)| t.parse::<u32>().ok().filter(|&n| n <= 31))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for _ in 0..90 {
+            d.run(1.0 / 60.0);
+            if d.app().date.month == 2 {
+                assert_eq!(day_in_middle(&d), [28].into());
+            }
+        }
         assert_eq!(d.app().date, CalendarDate::new(2026, 2, 28));
+        // The day wheel is February's now: the 28th in the middle, the 1st after it.
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        let texts = d.texts();
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == "28" && (r.y + 12.0 - middle).abs() < 8.0),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, _)| t == "29" || t == "30" || t == "31"),
+            "{texts:?}"
+        );
     }
 }

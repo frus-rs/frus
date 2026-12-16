@@ -22,7 +22,7 @@ use crate::localizations::DatePickerDateOrder;
 use crate::theme::Theme;
 use crate::themebuilder::ThemeBuilder;
 use crate::widget::Widget;
-use crate::{Aligned, Container, Flex, Padding, Text};
+use crate::{Aligned, Container, Flex, Keyed, Padding, Text};
 
 /// A row's height in a date picker, as the platform's.
 pub const CUPERTINO_DATE_PICKER_ITEM_EXTENT: f32 = 32.0;
@@ -98,12 +98,14 @@ struct Parts<Msg> {
 ///   ([`Localizations::date_picker_date_order`](crate::Localizations)); `date_order` sets it.
 /// - The columns lean in towards the middle, share one band, and draw their middle row a
 ///   little larger; the day and month wheels go round, the year wheel does not.
+/// - The day wheel has the month's days and no more: 28 or 29 rows in February, 30 or 31
+///   in the others, the 1st coming after the last.
 /// - It is **controlled**: it shows the date it is given and sends [`on_changed`] with each
-///   valid date a wheel reaches. A day the month lacks (the 30th of February) or one outside
-///   [`minimum_date`] and [`maximum_date`] is drawn grey, is passed without a message, and is
-///   never rested on: the wheel settles on the nearest valid day. Turning the month or the
-///   year to one the day does not fit sends the date with the day brought within it, and the
-///   day wheel glides there.
+///   valid date a wheel reaches. A date outside [`minimum_date`] and [`maximum_date`] is
+///   drawn grey, is passed without a message, and is never rested on: the wheel settles on
+///   the nearest valid row. Turning the month or the year to one the day does not fit sends
+///   the date with the day brought within it (the 31st of January becomes the 28th of
+///   February), and the day wheel shows it.
 ///
 /// [`on_changed`]: Self::on_changed
 /// [`minimum_date`]: Self::minimum_date
@@ -341,7 +343,15 @@ fn lay_out<Msg: Clone + 'static>(plan: &Rc<Plan<Msg>>) -> Box<dyn Widget<Msg>> {
         if first || last {
             slot = slot.flex(1.0);
         }
-        row = row.child(slot.child(wheel));
+        // The day wheel is as long as the month. A looping wheel keeps its place as an offset
+        // whose row depends on the count, so a month of another length gets a new wheel,
+        // opened on its day, rather than the old one jumping to whatever row that offset now
+        // means.
+        row = if column == Column::Day {
+            row.child(slot.child(Keyed::new(rows(plan, column), wheel)))
+        } else {
+            row.child(slot.child(wheel))
+        };
     }
     Box::new(
         Flex::row()
@@ -368,14 +378,11 @@ fn column_picker<Msg: Clone + 'static>(
     last: bool,
 ) -> CupertinoPicker<Msg> {
     let date = plan.date;
-    let (count, selected, looping) = match column {
-        Column::Day => (31, date.day as usize - 1, true),
-        Column::Month => (12, date.month as usize - 1, true),
-        Column::Year => (
-            (plan.maximum_year - plan.minimum_year + 1).max(1) as usize,
-            (date.year - plan.minimum_year).max(0) as usize,
-            false,
-        ),
+    let count = rows(plan, column);
+    let (selected, looping) = match column {
+        Column::Day => (date.day as usize - 1, true),
+        Column::Month => (date.month as usize - 1, true),
+        Column::Year => ((date.year - plan.minimum_year).max(0) as usize, false),
     };
     let built = plan.clone();
     let mut picker = CupertinoPicker::new(count, plan.extent, move |i| {
@@ -408,11 +415,21 @@ fn column_picker<Msg: Clone + 'static>(
     })
 }
 
+/// How many rows `column` has: the days of the month on show (the days it lacks are not
+/// there at all), the twelve months, or the years in range.
+fn rows<Msg>(plan: &Plan<Msg>, column: Column) -> usize {
+    match column {
+        Column::Day => days_in_month(plan.date.year, plan.date.month) as usize,
+        Column::Month => 12,
+        Column::Year => (plan.maximum_year - plan.minimum_year + 1).max(1) as usize,
+    }
+}
+
 /// The date a column turned to row `i` makes, if it is one to send.
 fn changed<Msg>(plan: &Plan<Msg>, column: Column, i: usize) -> Option<CalendarDate> {
     let date = plan.date;
     match column {
-        // A day the month lacks, or one out of bounds, is passed in silence.
+        // A day out of bounds is passed in silence.
         Column::Day => {
             let day = i as u32 + 1;
             (row_valid(plan, column, i)).then(|| CalendarDate::new(date.year, date.month, day))
@@ -502,7 +519,8 @@ fn row_text<Msg>(plan: &Plan<Msg>, column: Column, i: usize) -> String {
     match column {
         Column::Day => {
             let day = i as u32 + 1;
-            let weekday = (plan.show_day_of_week && day <= days_in_month(date.year, date.month))
+            let weekday = plan
+                .show_day_of_week
                 .then(|| CalendarDate::new(date.year, date.month, day).weekday());
             l.date_picker_day_of_month(day, weekday)
         }
@@ -623,13 +641,15 @@ mod tests {
     }
 
     #[test]
-    fn february_rests_on_its_own_days_only() {
+    fn the_day_wheel_has_the_month_s_days_only() {
         let p = plan(CalendarDate::new(2026, 2, 10));
+        assert_eq!(rows(&p, Column::Day), 28);
         assert_eq!(resting_rows(&p, Column::Day), (0, 27));
         let leap = plan(CalendarDate::new(2024, 2, 10));
+        assert_eq!(rows(&leap, Column::Day), 29);
         assert_eq!(resting_rows(&leap, Column::Day), (0, 28));
-        // The 30th is passed in silence; the 28th is sent.
-        assert_eq!(changed(&p, Column::Day, 29), None);
+        assert_eq!(rows(&plan(CalendarDate::new(2026, 4, 10)), Column::Day), 30);
+        assert_eq!(rows(&plan(CalendarDate::new(2026, 1, 10)), Column::Day), 31);
         assert_eq!(
             changed(&p, Column::Day, 27),
             Some(CalendarDate::new(2026, 2, 28))
@@ -670,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn it_draws_three_wheels_with_one_band_and_greys_missing_days() {
+    fn it_draws_three_wheels_with_one_band_and_no_missing_days() {
         let picker: CupertinoDatePicker<Msg> =
             CupertinoDatePicker::new(CalendarDate::new(2026, 2, 10)).on_changed(Msg::Date);
         let ui = lay(&picker, &Theme::light());
@@ -706,7 +726,6 @@ mod tests {
             "{sorted:?}"
         );
 
-        let grey = CupertinoColors::INACTIVE_GRAY.resolve(&Theme::light());
         let colour_of = |label: &str| {
             out.iter().find_map(|p| match p {
                 Primitive::Text { text, color, .. } if text.as_str() == label => Some(*color),
@@ -717,17 +736,34 @@ mod tests {
             colour_of("February"),
             Some(CupertinoColors::LABEL.resolve(&Theme::light()))
         );
-        // The wheel shows the 8th to the 12th or so: no missing day is in front here, so
-        // look at a picker on the 27th instead.
+        // On the 27th of February the rows after the 28th are the 1st and the 2nd: the 29th,
+        // the 30th and the 31st are not there at all.
         let late: CupertinoDatePicker<Msg> =
             CupertinoDatePicker::new(CalendarDate::new(2026, 2, 27));
         let ui = lay(&late, &Theme::light());
         let mut out = Vec::new();
         flat(ui.scene().primitives(), &mut out);
-        let thirtieth = out.iter().find_map(|p| match p {
-            Primitive::Text { text, color, .. } if text.as_str() == "30" => Some(*color),
-            _ => None,
-        });
-        assert_eq!(thirtieth, Some(grey), "the 30th of February is grey");
+        let drawn = |label: &str| {
+            out.iter()
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text.as_str() == label))
+        };
+        for missing in ["29", "30", "31"] {
+            assert!(!drawn(missing), "the {missing}th of February is not drawn");
+        }
+        assert!(
+            drawn("28") && drawn("1") && drawn("2"),
+            "the 1st follows the 28th"
+        );
+        // A leap year has the 29th, and nothing after it.
+        let leap: CupertinoDatePicker<Msg> =
+            CupertinoDatePicker::new(CalendarDate::new(2024, 2, 27));
+        let ui = lay(&leap, &Theme::light());
+        out.clear();
+        flat(ui.scene().primitives(), &mut out);
+        let drawn = |label: &str| {
+            out.iter()
+                .any(|p| matches!(p, Primitive::Text { text, .. } if text.as_str() == label))
+        };
+        assert!(drawn("29") && !drawn("30") && !drawn("31"));
     }
 }

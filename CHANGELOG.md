@@ -443,11 +443,15 @@ any release may break.
   locale's order (`Localizations::date_picker_date_order`, overridable with `date_order`), or a
   month and a year (`CupertinoDatePickerMode::MonthYear`). Each column is as wide as its widest
   row, the outer ones sharing what is left, tilted off the picker's axis like the platform's, its
-  middle row magnified under one grey band shared by all. A day the month lacks, or a date
-  outside `minimum_date`/`maximum_date`, is drawn grey and never rested on: the wheel settles on
-  the nearest valid row, and February brings the 31st back to the 28th. Optional weekday on the
+  middle row magnified under one grey band shared by all. A date outside
+  `minimum_date`/`maximum_date` is drawn grey and never rested on: the wheel settles on the
+  nearest valid row, and February brings the 31st back to the 28th. Optional weekday on the
   day (`show_day_of_week`), a year range, a background and the row height and picker height can
   be changed. The time modes follow.
+- **A date picker's day wheel has the month's days only** (J961). February's ends at the 28th,
+  or the 29th in a leap year, and goes round to the 1st; the 29th to the 31st are no longer on
+  the wheel in grey. A month of another length opens a day wheel of its own on the day, so the
+  31st of January turned to February shows the 28th at once. Dates outside the bounds stay grey.
 - **Wheel rows can be tilted, magnified and kept to a range** (J917). `ListWheel` and
   `CupertinoPicker` gain `off_axis_fraction`, `magnification` (the band's rows drawn larger,
   flat) and `rest_rows(first, last)` (a wheel that never comes to rest outside those rows, a
