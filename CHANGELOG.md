@@ -22,6 +22,14 @@ any release may break.
   registry and have it sent to an unrelated `bank.co.uk`. The guarded set is a curated subset of
   the Public Suffix List (bundling the whole list, which is large and changes, would weigh on every
   app); a suffix outside it keeps the previous bare-label guard.
+- **Touch tooltips wait for a hold, not a tap** (J887). An icon-only control carries its label
+  as a tooltip — a `BackButton`, a `CloseButton`, a `DrawerButton`, or anything wrapped in
+  `Tooltip`. On a touch screen a finger hovers its target *while it is pressed*, so the tooltip
+  used to flash on every tap (an app's back arrow said "Back" on a normal press). It now waits
+  until the finger has rested past the long-press delay, as the reference shows a tooltip on a
+  hold and not on a tap; the press highlight is unaffected and shows at once, and a mouse still
+  shows the tooltip the moment it hovers. The screen reader reads the label regardless. Verified
+  on a device.
 - **`ListView::separated`** (J890). A virtualised list with a separator between each pair of
   items — a divider, a gap, a date header — and none before the first or after the last, as the
   reference's `ListView.separated`. `ListView::separated(count, item, separator)` builds item `i`
