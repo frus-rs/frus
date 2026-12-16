@@ -1,0 +1,5 @@
+error: frus::env reads `&'static str`, `String`, `bool`, an integer, `f32` or `f64`, or an `Option` of one; read anything else as a `String` and parse it
+ --> tests/env_ui/unsupported_type.rs:8:12
+  |
+8 |     sizes: Vec<u8>,
+  |            ^^^

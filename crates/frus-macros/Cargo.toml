@@ -1,6 +1,6 @@
 [package]
 name = "frus-macros"
-description = "frus — compile-time macros: fonts embedded to be cut down, typed translations, typed routes, plugin declarations"
+description = "frus — compile-time macros: fonts embedded to be cut down, typed translations, typed routes, plugin declarations, typed build values"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -23,3 +23,7 @@ fluent-syntax = "0.12"
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full", "visit-mut"] }
+
+[dev-dependencies]
+# The compile errors of `#[frus::env]`, checked word for word (tests/env.rs).
+trybuild = "1"

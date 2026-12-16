@@ -509,6 +509,13 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **`#[frus::env]`: the build's defines, typed** (J964, audit T-100). A struct whose fields are
+  read from `frus run --define KEY=VALUE` (a flavor's `defines`, `--define-from-file`), each from
+  the key of its name in capitals (`#[key("…")]` otherwise): a `&'static str`, a `String`, a
+  `bool`, an integer, a float, or an `Option` of one, with `#[default("…")]`. A key that is not
+  given, or a value that is not of the field's type, is a compile error naming the key.
+  `Env::get()` is the whole struct; every field but a `String` or a float is also a constant
+  (`Env::API_URL`).
 - **The body sensors and the heart rate** (J963, audit T-38). `Permission::BodySensors` asks for
   Android's `BODY_SENSORS` (`Unavailable` on Windows, Linux and the web), and
   `Sensor::HeartRate` reads a heart rate monitor in beats per minute

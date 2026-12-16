@@ -69,6 +69,41 @@ twice, a value typed on the command line wins over a file's, and a file's over a
 A define is compiled into the program: never put a secret there that the person running the
 program must not read.
 
+### Every value, typed
+
+`#[frus::env]` reads them all at once into a struct, each field from the key of its name in
+capitals:
+
+```rust,ignore
+#[frus::env]
+pub struct Env {
+    pub api_url: &'static str, // API_URL
+    pub retries: u16,          // RETRIES
+    #[default("false")]
+    pub debug: bool,           // DEBUG, false when not given
+    #[key("SENTRY")]
+    pub sentry_dsn: Option<&'static str>, // SENTRY, None when not given
+}
+
+let url = Env::get().api_url;
+const RETRIES: u16 = Env::RETRIES;
+```
+
+A field is a `&'static str`, a `String`, a `bool` (`true`, `false`, `1` or `0`), an integer, an
+`f32` or an `f64`, or an `Option` of one. The build checks every key: one that is not given and
+has no `#[default("…")]`, or a value that is not of the field's type, stops it with an error
+that names the key:
+
+```text
+error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it with
+`frus run --define RETRIES=…` (or `frus build`), in a flavor's `defines`, or in the file of
+`--define-from-file`; or write `#[default("…")]` on the field
+```
+
+`Env::get()` is the whole struct, made once. Every field but a `String` or a float is also a
+constant named by its key (`Env::API_URL`), usable where a constant is. Read anything else, a
+list or an address, as a `String` and parse it.
+
 ## Flavors
 
 A flavor is declared once, in the application's `Cargo.toml`:

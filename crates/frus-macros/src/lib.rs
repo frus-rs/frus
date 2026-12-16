@@ -22,6 +22,7 @@
 
 #![deny(missing_docs)]
 
+mod env;
 mod messages;
 mod obfuscate;
 mod plugin;
@@ -201,6 +202,39 @@ pub fn obfuscated(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
     obfuscate::obfuscate_strings(attr.into(), item.into()).into()
+}
+
+/// **The build's defines, typed** (milestone 964): each field of the struct is read from the
+/// value given with `frus run --define KEY=VALUE` (or `frus build`, a flavor's `defines`, or
+/// `--define-from-file`), its key the field's name in capitals.
+///
+/// ```ignore
+/// #[frus::env]
+/// pub struct Env {
+///     pub api_url: &'static str,   // API_URL, required
+///     pub retries: u16,            // RETRIES, a whole number
+///     #[default("false")]
+///     pub debug: bool,             // DEBUG, false when not given
+///     #[key("SENTRY")]
+///     pub sentry_dsn: Option<&'static str>, // SENTRY, None when not given
+/// }
+///
+/// let url = Env::get().api_url;
+/// const RETRIES: u16 = Env::RETRIES;
+/// ```
+///
+/// - A field reads `&'static str`, `String`, `bool` (`true`, `false`, `1`, `0`), an integer
+///   (`u8` to `u64`, `i8` to `i64`, `usize`, `isize`), `f32` or `f64`, or an `Option` of one.
+/// - A key that is not given and has no `#[default("…")]`, or a value that does not read as the
+///   field's type, is a **compile error** naming the key. An `Option` is `None` when not given.
+/// - `Env::get()` is the whole struct, made once. Every field but a `String` or a float is also
+///   an associated constant named by its key (`Env::API_URL`), usable in a `const`.
+/// - The values are constants of the build: a build given another value compiles again by
+///   itself. `#[frus::env(prefix = "…")]` reads `<prefix><KEY>` in place of
+///   `FRUS_DEFINE_<KEY>`, for another variable of the build.
+#[proc_macro_attribute]
+pub fn env(attr: TokenStream, item: TokenStream) -> TokenStream {
+    env::env(attr.into(), item.into()).into()
 }
 
 fn expand(input: TokenStream) -> Result<TokenStream, (String, Span)> {

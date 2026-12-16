@@ -260,6 +260,11 @@ pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification
 
 // Secrets kept by the system (feature `secure-store`, milestone 776): `secure_store()`. The
 // preferences, `prefs()`, come with the widgets.
+/// **The build's defines, typed** (milestone 964): `#[frus::env] struct Env { api_url: &'static
+/// str, retries: u16 }` reads each field from `frus run --define KEY=VALUE` (a flavor's
+/// `defines`, `--define-from-file`), checks it at compile time, and gives `Env::get()` and
+/// constants (`Env::RETRIES`). See the build variants guide.
+pub use frus_macros::env;
 /// **A plugin declared once** (milestone 864): `#[frus::plugin] pub trait BatteryApi { async fn
 /// battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
 /// application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an

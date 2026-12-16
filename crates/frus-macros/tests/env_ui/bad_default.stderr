@@ -1,0 +1,5 @@
+error: the default of `RETRIES` is not a whole number that fits a `u16`
+ --> tests/env_ui/bad_default.rs:7:15
+  |
+7 |     #[default("lots")]
+  |               ^^^^^^
