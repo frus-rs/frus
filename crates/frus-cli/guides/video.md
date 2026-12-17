@@ -97,7 +97,7 @@ use frus::VideoPlayerController;
 
 // Built into the application: the bytes are written once to the cache folder (a blob on the
 // Web) and played from there.
-static INTRO: &[u8] = &[]; // include_bytes!("../assets/intro.mp4")
+static INTRO: &[u8] = &[]; // frus::embed_asset!("assets/intro.mp4"), or include_bytes!
 let built_in = VideoPlayerController::asset(INTRO);
 
 // A file on the device (not on the Web).

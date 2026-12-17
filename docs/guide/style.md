@@ -340,6 +340,13 @@ change it. `Image::network(url)` shows a picture from the network,
 `Image::memory(bytes)` one already in memory, and `asset!("photo.png")` one embedded in the
 program from a file beside the source. `.fit(BoxFit::Cover)` fills its box.
 
+`frus::embed_asset!("assets/logo.png")` embeds a file named from the crate's root, as the
+bytes `Image::memory`, `SvgPicture::memory`, `Lottie::memory` and
+`VideoPlayerController::asset` take; `embed_asset!("assets/logo.png", obfuscate)` stores it
+encrypted, so a search of the shipped binary does not find it, and decrypts it the first time
+it is shown (see the hardening guide). Every embedded byte is a byte of the download: embed
+icons, logos and short clips, and fetch or ship beside the program anything large.
+
 ```rust
 use frus::{Colors, Icon, Icons, Image, Row, Widget};
 

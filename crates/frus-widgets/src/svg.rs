@@ -334,6 +334,23 @@ mod tests {
         assert_eq!(wide.aspect_ratio, Some(2.0), "the height from the ratio");
     }
 
+    /// `embed_asset!` (milestone 968), obfuscated, is the bytes `memory` takes, parsed once
+    /// for its one address.
+    #[test]
+    fn an_obfuscated_embedded_asset_is_a_picture() {
+        fn mark() -> &'static [u8] {
+            frus_macros::embed_asset!(
+                "../../editors/intellij/src/main/resources/icons/frus.svg",
+                obfuscate
+            )
+        }
+        let own = Widget::<()>::style(&SvgPicture::memory(mark()));
+        assert_eq!(own.width, Dimension::Length(16.0));
+        let a = SvgPicture::memory(mark()).svg().cloned().unwrap();
+        let b = SvgPicture::memory(mark()).svg().cloned().unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+    }
+
     #[test]
     fn the_same_bytes_are_parsed_once() {
         let a = SvgPicture::memory(ICON).svg().cloned().unwrap();

@@ -19,9 +19,13 @@
 //!   release binary — `strings`, `grep`, unzip — by encrypting them at compile time and
 //!   decrypting at first use (milestone 876). Applications reach them as `frus::obfuscated!` and
 //!   `#[frus::obfuscate_strings]`.
+//! - `embed_asset!` compiles a file of the application into it, from the crate's root, plain or
+//!   obfuscated, as the bytes the image, SVG, Lottie and video widgets take (milestone 968).
+//!   Applications reach it as `frus::embed_asset!`.
 
 #![deny(missing_docs)]
 
+mod embed;
 mod env;
 mod messages;
 mod obfuscate;
@@ -173,6 +177,32 @@ pub fn plugin(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn obfuscated(input: TokenStream) -> TokenStream {
     obfuscate::obfuscated(input.into()).into()
+}
+
+/// A file of the application, compiled into it, as a `&'static [u8]` (milestone 968).
+///
+/// ```ignore
+/// let logo = Image::memory(frus::embed_asset!("assets/logo.png")).width(96.0);
+/// let mark = SvgPicture::memory(frus::embed_asset!("assets/mark.svg"));
+/// let intro = VideoPlayerController::asset(frus::embed_asset!("assets/intro.mp4", obfuscate));
+/// ```
+///
+/// The path is taken from the directory of the crate's `Cargo.toml`, as an asset is named
+/// everywhere else (`include_bytes!` takes it from the file it is written in); a path that is
+/// not a file is a compile error. Cargo builds again when the file changes.
+///
+/// With `obfuscate`, the file is written encrypted with [`obfuscated!`]'s per-build key and
+/// decrypted the first time it is asked for, then kept for the rest of the run: a search of the
+/// shipped binary for the file's bytes, a PNG header or a string inside an SVG finds nothing.
+/// **This is obfuscation, not secrecy:** the key ships in the same binary, so anyone who runs the
+/// program sees the file. `FRUS_OBFUSCATION_SEED` pins the key, for a reproducible build.
+///
+/// Every byte embedded is a byte of the binary, downloaded with the application, and an
+/// obfuscated one is held twice while it runs (the cipher, and the decrypted copy). Embed icons,
+/// logos and short clips; ship a long video beside the program, or fetch it.
+#[proc_macro]
+pub fn embed_asset(input: TokenStream) -> TokenStream {
+    embed::embed_asset(input.into()).into()
 }
 
 /// Routes every string literal in a module, function or `impl` through [`obfuscated!`], so a

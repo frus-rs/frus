@@ -509,6 +509,13 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **`frus::embed_asset!`** (J968, audit T-105). A file of the application, named from the
+  crate's root, compiled in as the `&'static [u8]` `Image::memory`, `SvgPicture::memory`,
+  `Lottie::memory` and `VideoPlayerController::asset` take; `embed_asset!("…", obfuscate)`
+  stores it encrypted with `obfuscated!`'s per-build key and decrypts it once, on first use.
+  Obfuscation, not secrecy; a video player still writes its clip to the cache folder. The
+  hardening check embeds an SVG holding a sentinel: absent from the obfuscated release
+  executable and `.wasm`.
 - **Obfuscated build values** (J967, audit T-102). `#[obfuscate]` on a `#[frus::env]` text
   field, or `#[frus::env(obfuscate)]` for every one, stores the value encrypted with a per-build
   key (`obfuscated!`'s, pinned by `FRUS_OBFUSCATION_SEED`) and decrypts it on first access, so

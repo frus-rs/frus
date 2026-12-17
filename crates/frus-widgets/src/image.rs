@@ -1525,6 +1525,25 @@ mod tests {
         );
     }
 
+    /// `embed_asset!` (milestone 968), plain or obfuscated, is the bytes `memory` takes: the
+    /// frus logo of a new application's launcher, 48 pixels square.
+    #[cfg(feature = "images")]
+    #[test]
+    fn an_embedded_asset_is_a_picture_obfuscated_or_not() {
+        for bytes in [
+            frus_macros::embed_asset!("../frus-cli/template/res/mipmap-mdpi/ic_launcher.png"),
+            frus_macros::embed_asset!(
+                "../frus-cli/template/res/mipmap-mdpi/ic_launcher.png",
+                obfuscate
+            ),
+        ] {
+            let image = Image::memory(bytes);
+            assert_eq!(image.error(), None);
+            let style = Widget::<()>::style(&image);
+            assert_eq!(style.width, Dimension::Length(48.0));
+        }
+    }
+
     /// **Once** per process, not once per frame.
     ///
     /// This is the whole reason the store exists: a view is rebuilt sixty times a second

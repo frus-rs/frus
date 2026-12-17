@@ -140,6 +140,31 @@ is written out wherever it is used; read it from `Env::get()`. Its default, if i
 hidden too. The same limit holds: the key is in the binary, so this keeps a value from a passive
 look, not from someone who runs the application.
 
+## Files
+
+A picture, an SVG, an animation or a clip embedded with `include_bytes!` is in the binary as it
+is on disk: its header, its text, its pixels, for anyone who unzips the package. `embed_asset!`
+with `obfuscate` stores the file the way `obfuscated!` stores a literal, and hands the widgets
+the bytes they take, decrypted the first time they ask:
+
+```rust,ignore
+let logo = Image::memory(frus::embed_asset!("assets/logo.png", obfuscate));
+let intro = VideoPlayerController::asset(frus::embed_asset!("assets/intro.mp4", obfuscate));
+```
+
+The path is taken from the directory of the crate's `Cargo.toml`. Without `obfuscate` it is
+`include_bytes!` from there. What this costs: the cipher is in the binary and the decrypted copy
+is in memory for the rest of the run, so the file is held twice, and decrypting is a pass over
+every byte the first time. That is nothing for an icon and real for a video of tens of
+megabytes, which also makes every download that much larger: keep large media out of the binary.
+And the limit again: the key is in the binary, so this stops a passive look at the package, not
+someone who runs it.
+
+A video is a case of its own: the platform players read files, so `VideoPlayerController::asset`
+writes the bytes it is given, decrypted, to the application's cache folder the first time it
+plays them (a `blob:` address on the Web). An obfuscated clip is hidden in the package, not on a
+device that has played it.
+
 ## The per-build key
 
 The key that encrypts the literals is generated **per build**, not baked into the framework, so no
@@ -205,9 +230,10 @@ strings web/pkg/my_app_bg.wasm | grep -i api.example.com
 If any of those prints the host, that literal was not routed through `obfuscated!` — it is sitting
 in a `const`, inside a macro, or in a file the attribute was not applied to. The repository's own
 check, `scripts/strings-hardening-check.sh`, builds a tiny program with a known sentinel URL both
-ways — a plain literal and `obfuscated!`, and a `#[frus::env]` field given the URL as a define,
-plain and `#[obfuscate]`d — for the desktop executable and the `.wasm`, and asserts the sentinel
-is present in the plain builds and absent from the others. Run it after changing anything here.
+ways — a plain literal and `obfuscated!`, a `#[frus::env]` field given the URL as a define,
+plain and `#[obfuscate]`d, and an SVG holding it embedded with `embed_asset!`, plain and
+obfuscated — for the desktop executable and the `.wasm`, and asserts the sentinel is present in
+the plain builds and absent from the others. Run it after changing anything here.
 
 ## In one paragraph
 

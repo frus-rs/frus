@@ -281,6 +281,13 @@ pub use frus_macros::plugin;
 /// proxy still recovers the value; keep real secrets on a server. See the hardening guide.
 pub use frus_macros::{obfuscate_strings, obfuscated};
 
+/// **A file of the application, compiled into it** (milestone 968):
+/// `frus::embed_asset!("assets/logo.png")` is its bytes, a `&'static [u8]` for `Image::memory`,
+/// `SvgPicture::memory`, `Lottie::memory` or `VideoPlayerController::asset`, the path taken
+/// from the crate's root; `embed_asset!("…", obfuscate)` stores it encrypted and decrypts it on
+/// first use. Obfuscation, not secrecy. See the hardening guide.
+pub use frus_macros::embed_asset;
+
 /// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
 ///
 /// `#[frus::obfuscate_strings]` leaves the body of every macro untouched, so wrapping a literal
