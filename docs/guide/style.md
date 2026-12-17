@@ -379,6 +379,6 @@ fn spinner() -> Box<dyn Widget> {
 }
 ```
 
-AVIF and HEIC are not read; convert such pictures to WebP or JPEG. A picture in a format the
-build cannot read paints nothing, and the console names the format and the feature that
-reads it.
+The `avif` feature reads still AVIF pictures, everywhere but the web and 32-bit ARM. HEIC is
+not read; convert such pictures to AVIF, WebP or JPEG. A picture in a format the build cannot read
+paints nothing, and the console names the format and the feature that reads it.

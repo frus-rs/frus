@@ -13,6 +13,17 @@ any release may break.
 
 ## [Unreleased]
 
+- **AVIF pictures** (J973). A new `avif` feature, off by default as `gif` and `webp` are,
+  reads still AVIF pictures, decoded by rav1d (the Rust port of dav1d, built without assembly):
+  - 8 to 12 bits;
+  - every chroma layout;
+  - the file's colour matrix and range;
+  - alpha, premultiplied or not;
+  - grids, and the crop, rotation and mirroring the file asks for.
+
+  It is available everywhere but the web and 32-bit ARM, where rav1d does not build on a
+  stable compiler; an AVIF there is refused by name. HEIC is still refused by name. Pictures
+  of a megapixel or more are decoded on up to four threads.
 - **Lottie text animators skew and track** (J972). An animator's skew (`sk`, `sa`) and
   tracking (`t`) are drawn, with the reference player's formulas: tracking moves a character and
   every one after it on its line, and centred and right-aligned lines are pulled back by it.

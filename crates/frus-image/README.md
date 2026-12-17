@@ -1,6 +1,6 @@
 # frus-image
 
-PNG and JPEG decoding into frus's `ImageData`, GIF and WebP behind features, and every
+PNG and JPEG decoding into frus's `ImageData`, GIF, WebP and AVIF behind features, and every
 frame of an animated picture.
 
 **Layer:** Foundations. A deliberately narrow crate: `frus-core` holds raw pixels and no
@@ -22,8 +22,10 @@ and JPEG formats turned on, so nothing else inherits its dependency tree. See
 
 ## Features
 
-`gif` and `webp`, off by default, add those formats. AVIF and HEIC are not read: their
-decoders are native libraries; convert such pictures to WebP or JPEG.
+`gif`, `webp` and `avif`, off by default, add those formats. `avif` reads still AVIF
+pictures with [rav1d](https://crates.io/crates/rav1d), everywhere but the web and 32-bit ARM,
+where rav1d does not build on a stable compiler. HEIC is not read; convert such pictures to
+AVIF, WebP or JPEG.
 
 ## Example
 

@@ -10,11 +10,11 @@
 //! (`decode(include_bytes!("logo.png"))`) without `frus-widgets` or `frus-core`
 //! inheriting the decoder's dependency tree.
 //!
-//! **Formats.** PNG and JPEG always. GIF and WebP with the `gif` and `webp` features, off
-//! by default because most applications ship neither. AVIF and HEIC are not read: their
-//! decoders are native libraries this crate does not build; convert such pictures to WebP
-//! or JPEG. Bytes in a format the build cannot read are refused with a message that names
-//! the format and, where there is one, the feature that reads it.
+//! **Formats.** PNG and JPEG always. GIF, WebP and AVIF with the `gif`, `webp` and `avif`
+//! features, off by default because most applications ship none of them. AVIF is read
+//! everywhere but the web and 32-bit ARM, still pictures only. HEIC is not read; convert
+//! such pictures to AVIF, WebP or JPEG. Bytes in a format the build cannot read are refused
+//! with a message that names the format and, where there is one, the feature that reads it.
 //!
 //! **Animation.** [`decode`] and [`decode_at`] give the first picture of an animated GIF,
 //! WebP or PNG (APNG). [`decode_frames`] and [`decode_frames_at`] give every picture, each
@@ -31,6 +31,9 @@ use std::error::Error;
 use std::fmt;
 
 use frus_core::{DecodeSize, ImageData};
+
+#[cfg(avif)]
+mod avif;
 
 /// A decoding failure: an unrecognised format, or corrupt data.
 #[derive(Debug)]
@@ -97,9 +100,21 @@ fn not_in_this_build(bytes: &[u8]) -> Option<DecodeError> {
             "this is a WebP, and this build has no WebP decoder: turn on the `webp` feature \
              (`features = [\"webp\"]` on the frus dependency)"
         }
+        #[cfg(avif)]
+        Sniffed::Heif if !avif::is_avif(bytes) => {
+            "this is a HEIC picture, which frus does not decode: convert it to AVIF, WebP, JPEG \
+             or PNG"
+        }
+        #[cfg(all(not(avif), avif_platform))]
         Sniffed::Heif => {
-            "this is an AVIF or HEIC picture, which frus does not decode: convert it to WebP, \
-             JPEG or PNG"
+            "this is an AVIF or HEIC picture, and this build decodes neither: for AVIF, turn on \
+             the `avif` feature (`features = [\"avif\"]` on the frus dependency); convert a \
+             HEIC to AVIF, WebP, JPEG or PNG"
+        }
+        #[cfg(not(avif_platform))]
+        Sniffed::Heif => {
+            "this is an AVIF or HEIC picture, which frus does not decode on this platform (the \
+             web, 32-bit ARM or RISC-V): convert it to WebP, JPEG or PNG"
         }
         _ => return None,
     };
@@ -111,10 +126,17 @@ fn load(bytes: &[u8]) -> Result<image::DynamicImage, DecodeError> {
     if let Some(error) = not_in_this_build(bytes) {
         return Err(error);
     }
+    #[cfg(avif)]
+    if sniff(bytes) == Sniffed::Heif {
+        let picture = avif::decode(bytes).map_err(DecodeError)?;
+        return image::RgbaImage::from_raw(picture.width, picture.height, picture.pixels)
+            .map(image::DynamicImage::ImageRgba8)
+            .ok_or_else(|| DecodeError("the AVIF's pixels do not fill its size".to_string()));
+    }
     image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))
 }
 
-/// Decodes image bytes (PNG or JPEG, and GIF or WebP with their features; the **format
+/// Decodes image bytes (PNG or JPEG, and GIF, WebP or AVIF with their features; the **format
 /// being detected** from the magic bytes) into an sRGB RGBA [`ImageData`]. Every image is
 /// converted to RGBA8. An animated picture gives its first frame: [`decode_frames`] gives
 /// them all.
@@ -150,6 +172,12 @@ pub fn decode(bytes: &[u8]) -> Result<ImageData, DecodeError> {
 /// # Ok(()) }
 /// ```
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    #[cfg(avif)]
+    if sniff(bytes) == Sniffed::Heif {
+        return avif::is_avif(bytes)
+            .then(|| avif::dimensions(bytes))
+            .flatten();
+    }
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
@@ -720,6 +748,7 @@ mod tests {
         assert_eq!(collect_frames(frames(), half, limit).unwrap().len(), 3);
     }
 
+    #[cfg(not(avif))]
     #[test]
     fn avif_and_heic_are_refused_by_name() {
         let mut avif = vec![0, 0, 0, 0x20];
@@ -727,6 +756,8 @@ mod tests {
         avif.extend_from_slice(&[0; 20]);
         let error = decode(&avif).unwrap_err();
         assert!(error.message().contains("AVIF"), "{error}");
+        #[cfg(avif_platform)]
+        assert!(error.message().contains("`avif` feature"), "{error}");
         assert!(decode_frames(&avif).is_err());
         assert!(!is_animated(&avif));
     }
@@ -855,5 +886,156 @@ mod tests {
         );
         let size = DecodeSize::new(Some(2), None);
         assert_eq!(decode_at(&webp, size).unwrap().width(), 2);
+    }
+
+    // --- AVIF (milestone 973), files made by libavif (through Pillow) ---
+
+    #[cfg(avif)]
+    mod avif {
+        use super::super::*;
+
+        /// The pixel at `(x, y)`.
+        fn at(img: &ImageData, x: u32, y: u32) -> [u8; 4] {
+            let k = ((y * img.width() + x) * 4) as usize;
+            img.rgba()[k..k + 4].try_into().unwrap()
+        }
+
+        fn near(got: [u8; 4], want: [u8; 4]) -> bool {
+            got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 6)
+        }
+
+        /// The four quarters of the card: red, green, blue, white.
+        fn is_the_card(img: &ImageData) {
+            let (w, h) = (img.width(), img.height());
+            let quarters = [
+                (w / 4, h / 4, [220, 30, 30, 255]),
+                (3 * w / 4, h / 4, [30, 200, 60, 255]),
+                (w / 4, 3 * h / 4, [40, 60, 220, 255]),
+                (3 * w / 4, 3 * h / 4, [250, 250, 250, 255]),
+            ];
+            for (x, y, want) in quarters {
+                let got = at(img, x, y);
+                assert!(near(got, want), "at {x},{y}: {got:?}, not {want:?}");
+            }
+        }
+
+        /// **An AVIF is decoded**, its colours read with the matrix and range it gives, in
+        /// full chroma and in chroma halved both ways.
+        #[test]
+        fn an_avif_decodes_to_its_colours() {
+            for file in [
+                &include_bytes!("../testdata/card444.avif")[..],
+                &include_bytes!("../testdata/card420.avif")[..],
+                // Ten bits a sample (made by ffmpeg and libaom), read down to eight.
+                &include_bytes!("../testdata/card10.avif")[..],
+            ] {
+                let img = decode(file).unwrap();
+                assert_eq!((img.width(), img.height()), (64, 48));
+                is_the_card(&img);
+                assert_eq!(dimensions(file), Some((64, 48)));
+            }
+        }
+
+        /// **Its alpha is the auxiliary picture's**: opaque on the left, clear on the right.
+        #[test]
+        fn an_avif_carries_its_alpha() {
+            let img = decode(include_bytes!("../testdata/alpha.avif")).unwrap();
+            assert_eq!((img.width(), img.height()), (32, 16));
+            let (left, right) = (at(&img, 0, 8), at(&img, 31, 8));
+            assert!(left[3] > 248 && right[3] < 8, "{left:?} {right:?}");
+            let middle = at(&img, 16, 8)[3];
+            assert!((110..=145).contains(&middle), "half way: {middle}");
+            assert!(near(left, [30, 90, 200, 255]), "{left:?}");
+        }
+
+        /// **Its rotation is applied**: a picture turned a quarter clockwise to be shown (the
+        /// file says `irot` 3) is decoded upright, its sides swapped.
+        #[test]
+        fn an_avif_is_turned_as_it_says() {
+            let file = include_bytes!("../testdata/oriented.avif");
+            let img = decode(file).unwrap();
+            assert_eq!((img.width(), img.height()), (48, 64));
+            assert_eq!(dimensions(file), Some((48, 64)));
+            // Turned clockwise: the card's top-left (red) is now its top-right.
+            assert!(
+                near(at(&img, 36, 16), [220, 30, 30, 255]),
+                "{:?}",
+                at(&img, 36, 16)
+            );
+            assert!(
+                near(at(&img, 12, 16), [40, 60, 220, 255]),
+                "{:?}",
+                at(&img, 12, 16)
+            );
+        }
+
+        /// **Its clean aperture crops it**: 40 by 20 of the card, from (4, 26), blue on the
+        /// left and white from x = 28 on.
+        #[test]
+        fn an_avif_is_cropped_to_its_clean_aperture() {
+            let file = include_bytes!("../testdata/cropped.avif");
+            let img = decode(file).unwrap();
+            assert_eq!((img.width(), img.height()), (40, 20));
+            assert_eq!(dimensions(file), Some((40, 20)));
+            assert!(
+                near(at(&img, 26, 10), [40, 60, 220, 255]),
+                "{:?}",
+                at(&img, 26, 10)
+            );
+            assert!(
+                near(at(&img, 30, 10), [250, 250, 250, 255]),
+                "{:?}",
+                at(&img, 30, 10)
+            );
+        }
+
+        /// **A grid is its tiles laid side by side**, cut to the grid's size.
+        #[test]
+        fn an_avif_grid_lays_its_tiles() {
+            let img = decode(include_bytes!("../testdata/grid.avif")).unwrap();
+            assert_eq!((img.width(), img.height()), (120, 64));
+            for (x, y, want) in [
+                (5, 5, [220, 30, 30, 255]),
+                (5, 60, [40, 60, 220, 255]),
+                (100, 5, [30, 200, 60, 255]),
+                (115, 60, [250, 250, 250, 255]),
+            ] {
+                assert!(
+                    near(at(&img, x, y), want),
+                    "at {x},{y}: {:?}",
+                    at(&img, x, y)
+                );
+            }
+        }
+
+        /// **At a size**, an AVIF is decoded then downsampled, as other formats are.
+        #[test]
+        fn an_avif_decodes_at_a_size() {
+            let file = include_bytes!("../testdata/card444.avif");
+            let img = decode_at(file, DecodeSize::new(Some(32), None)).unwrap();
+            assert_eq!((img.width(), img.height()), (32, 24));
+            is_the_card(&img);
+        }
+
+        /// **A megapixel picture** is decoded with more than one thread, to the same colours.
+        #[test]
+        fn a_large_avif_decodes_on_several_threads() {
+            let img = decode(include_bytes!("../testdata/card1m.avif")).unwrap();
+            assert_eq!((img.width(), img.height()), (1024, 1024));
+            is_the_card(&img);
+        }
+
+        /// **A HEIC is still refused by name**, and broken bytes cleanly.
+        #[test]
+        fn a_heic_and_a_broken_avif_are_refused() {
+            let mut heic = vec![0, 0, 0, 0x18];
+            heic.extend_from_slice(b"ftypheic");
+            heic.extend_from_slice(&[0; 12]);
+            let error = decode(&heic).unwrap_err();
+            assert!(error.message().contains("HEIC"), "{error}");
+            let card = include_bytes!("../testdata/card444.avif");
+            let error = decode(&card[..card.len() / 2]).unwrap_err();
+            assert!(!error.message().contains("HEIC"), "{error}");
+        }
     }
 }

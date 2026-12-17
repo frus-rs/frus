@@ -114,6 +114,8 @@ images = ["frus-widgets/images"]
 # GIF and WebP pictures for `Image`. Off by default; each brings `images` with it.
 gif = ["frus-widgets/gif"]
 webp = ["frus-widgets/webp"]
+# AVIF pictures for `Image`, still ones, everywhere but the web and 32-bit ARM. Off by default.
+avif = ["frus-widgets/avif"]
 # SVG pictures: `SvgPicture`. Off by default.
 svg = ["frus-widgets/svg"]
 # SVG filters that work on pixels — lighting, turbulence, convolution, displacement, arithmetic

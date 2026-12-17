@@ -337,7 +337,7 @@ Quatre couches. Les dépendances ne pointent que vers le bas, et seul `frus-shel
 | [`frus-layout`](crates/frus-layout) | Mise en page flexbox au-dessus de [`taffy`](https://github.com/DioxusLabs/taffy). |
 | [`frus-text`](crates/frus-text) | Shaping et mesure via [`cosmic-text`](https://github.com/pop-os/cosmic-text). |
 | [`frus-gpu`](crates/frus-gpu) | Device `wgpu`, peintre 2D, tessellation de chemins, atlas de glyphes, compositeur, rendu hors écran. |
-| [`frus-image`](crates/frus-image) | Décodage PNG/JPEG vers `ImageData` ; GIF/WebP et images animées derrière des features. |
+| [`frus-image`](crates/frus-image) | Décodage PNG/JPEG vers `ImageData` ; GIF/WebP/AVIF et images animées derrière des features. |
 | [`frus-svg`](crates/frus-svg) | Images SVG dessinées en chemins vectoriels (feature `svg` ; `svg-filters` pour les filtres qui travaillent sur les pixels). |
 | [`frus-lottie`](crates/frus-lottie) | Animations Lottie dessinées en chemins vectoriels (feature `lottie`). |
 | [`frus-l10n`](crates/frus-l10n) | i18n via bundles Fluent + négociation de locale. |
