@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **SVG text is laid out in full** (J971). `<textPath>` (the glyphs follow a path or a shape,
+  from `startOffset`), `rotate`, `textLength` with both `lengthAdjust` values, underline,
+  overline and line-through (in the paint of the element that asks for them), and vertical
+  `writing-mode` (upright CJK) are now drawn, where they were drawn as plain text and named by
+  `Svg::unsupported`. Checked against the reference renderer with the same fonts, one picture
+  per feature. New: `frus_text::LineMetrics`, the font's ascent, descent and line positions,
+  on `OutlinedLine::metrics`.
 - **The web's accessibility checked with a real screen reader** (J970, #18). The demo's task
   list, in Edge with Narrator and the keyboard only:
   - the buttons say what they do;

@@ -46,10 +46,15 @@ fn reference_in_linear_light(source: &str) -> Snapshot {
 /// As [`reference_in_linear_light`], `size` pixels a side.
 fn reference_in_linear_light_at(source: &str, size: u32) -> Snapshot {
     let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default()).unwrap();
+    laid_on_white_in_linear_light(&tree, size)
+}
+
+/// resvg's picture of `tree`, `size` pixels a side, laid on white in linear light.
+fn laid_on_white_in_linear_light(tree: &usvg::Tree, size: u32) -> Snapshot {
     let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
     let scale = size as f32 / tree.size().width();
     resvg::render(
-        &tree,
+        tree,
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
@@ -499,18 +504,7 @@ fn mask_content_in_transformed_groups() {
 /// resvg's picture of `source` on white, its text laid out with the bundled DejaVu Sans
 /// faces — the files frus draws its default text with.
 fn reference_with_dejavu(source: &str) -> Snapshot {
-    let mut db = usvg::fontdb::Database::new();
-    for face in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../frus-text/assets")
-            .join(face);
-        db.load_font_data(std::fs::read(path).expect("a bundled face"));
-    }
-    let options = usvg::Options {
-        fontdb: std::sync::Arc::new(db),
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_data(source.as_bytes(), &options).unwrap();
+    let tree = with_dejavu(source);
     let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).unwrap();
     pixmap.fill(tiny_skia::Color::WHITE);
     let scale = SIZE as f32 / tree.size().width();
@@ -524,6 +518,28 @@ fn reference_with_dejavu(source: &str) -> Snapshot {
         height: SIZE,
         rgba: pixmap.data().to_vec(),
     }
+}
+
+/// As [`reference_with_dejavu`], laid on white in linear light: a line a pixel thin (an
+/// underline) is otherwise as dark as one renderer mixes and as light as the other does.
+fn reference_with_dejavu_in_linear_light(source: &str) -> Snapshot {
+    laid_on_white_in_linear_light(&with_dejavu(source), SIZE)
+}
+
+/// `source` parsed with the bundled DejaVu Sans faces to lay its text out in.
+fn with_dejavu(source: &str) -> usvg::Tree {
+    let mut db = usvg::fontdb::Database::new();
+    for face in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../frus-text/assets")
+            .join(face);
+        db.load_font_data(std::fs::read(path).expect("a bundled face"));
+    }
+    let options = usvg::Options {
+        fontdb: std::sync::Arc::new(db),
+        ..usvg::Options::default()
+    };
+    usvg::Tree::from_data(source.as_bytes(), &options).unwrap()
 }
 
 /// **Text, shaped by frus's text stack and drawn as glyph outlines**, against the reference
@@ -547,6 +563,49 @@ fn text_matches_the_reference_in_the_same_font() {
           </g>
         </svg>"##;
     agrees("text", source, reference_with_dejavu(source));
+}
+
+/// **Text along a path, turned glyphs, `textLength`, decorations and vertical text**
+/// (milestone 971), against the reference renderer laying out the same font files. One
+/// picture each, so that any one of them drawn wrong moves more pixels than edges do.
+#[test]
+fn text_layout_features_match_the_reference_in_the_same_font() {
+    let pictures = [
+        (
+            "text-on-a-path",
+            r##"<defs><path id="arc" d="M8 70 Q50 -10 92 70"/></defs>
+            <text font-size="15" fill="#3949ab"><textPath href="#arc">Along a curve</textPath></text>"##,
+        ),
+        (
+            "text-rotate",
+            r##"<text x="10" y="60" font-size="26" fill="#e53935" rotate="0 30 -30 60">Turn</text>"##,
+        ),
+        (
+            "text-length",
+            r##"<text x="8" y="40" font-size="18" fill="#43a047" textLength="84">wide</text>
+            <text x="8" y="80" font-size="18" fill="#1e88e5" textLength="84"
+                  lengthAdjust="spacingAndGlyphs">wide</text>"##,
+        ),
+        (
+            "text-decoration",
+            r##"<text x="8" y="40" font-size="22" fill="#212121" text-decoration="underline">Under</text>
+            <text x="8" y="80" font-size="22" fill="#8e24aa" text-decoration="line-through overline">Gone</text>"##,
+        ),
+        (
+            "text-vertical",
+            r##"<text x="50" y="8" font-size="22" fill="#00897b" writing-mode="tb">Down</text>"##,
+        ),
+    ];
+    for (name, body) in pictures {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g font-family="DejaVu Sans">{body}</g></svg>"#
+        );
+        agrees(
+            name,
+            &source,
+            reference_with_dejavu_in_linear_light(&source),
+        );
+    }
 }
 
 /// **Patterns** (milestone 930): a tile drawn again wherever it repeats over the shape, cut to

@@ -21,14 +21,15 @@
 //! arithmetic composites, colour operations in linear light — by drawing its group as a
 //! bitmap (see below); embedded PNG and JPEG bitmaps, and GIF and WebP ones in a build with
 //! the `gif` and `webp` features, decoded once, when the picture is parsed, and embedded SVG
-//! pictures, drawn as vectors like the rest; and **text** — `<text>`, `<tspan>` and their
-//! positions, anchors and fonts — shaped by frus's own text stack, with the fonts the
+//! pictures, drawn as vectors like the rest; and **text** — `<text>`, `<tspan>` and
+//! `<textPath>`, their positions, anchors, fonts, turned glyphs (`rotate`), `textLength`,
+//! decorations and vertical writing — shaped by frus's own text stack, with the fonts the
 //! application has, and drawn as glyph outlines filled, stroked, transformed and clipped like
-//! any other shape. What is not yet: a filter that needs a
-//! bitmap over text or over a bitmap, a pattern so fine that one shape holds thousands of its
-//! tiles (a texture, better drawn as a bitmap), and text on a path,
-//! rotated glyphs, `textLength`, decorations and vertical text — each is skipped, and named
-//! in [`Svg::unsupported`], so an application can say why a picture looks incomplete.
+//! any other shape. What is not yet: a filter that needs a bitmap over text or over a
+//! bitmap, a pattern so fine that one shape holds thousands of its tiles (a texture, better
+//! drawn as a bitmap), and a `<textPath>` whose path cannot be found — each is skipped, and
+//! named in [`Svg::unsupported`], so an application can say why a picture looks
+//! incomplete.
 //!
 //! Masks and filters are layers of the scene: a mask is a layer meeting the masked group
 //! with `DstIn`, a blur a blurred layer, and so on. Filters mix colours in linear light by
@@ -331,10 +332,9 @@ impl Svg {
     /// filter that needs a bitmap over text or a bitmap, its group then drawn unfiltered —,
     /// `"pattern"` — a
     /// pattern whose tiles over one shape are too many to draw, the shape then left out —,
-    /// `"image"` — a broken bitmap, or a GIF or WebP one in a build without its decoder —, and for text
-    /// `"text on a path"`, `"rotated glyphs"`, `"text length"`, `"text decoration"`,
-    /// `"vertical text"`, each drawn as plain text along its line): empty when the whole
-    /// picture is drawn.
+    /// `"image"` — a broken bitmap, or a GIF or WebP one in a build without its decoder —, and
+    /// `"text on a path"` — a `<textPath>` whose path cannot be found, its words then left
+    /// out, as a browser does): empty when the whole picture is drawn.
     pub fn unsupported(&self) -> &[&'static str] {
         &self.unsupported
     }
@@ -2196,18 +2196,136 @@ mod tests {
         );
     }
 
-    /// **What text uses that is not laid out is named.**
+    /// **A `<textPath>` whose path cannot be found is named, and draws nothing**, as in a
+    /// browser; the text around it is still drawn.
     #[test]
-    fn text_features_not_drawn_are_named() {
+    fn a_text_path_with_no_path_is_named() {
         let svg = text_svg(
-            r##"<defs><path id="p" d="M0 50 L300 50"/></defs>
-            <text y="40" text-decoration="underline">u</text>
-            <text y="80"><textPath href="#p">on a path</textPath></text>
-            <text y="120" rotate="30">r</text>"##,
+            r##"<text x="10" y="80" font-size="30">A<textPath href="#nowhere">lost</textPath></text>"##,
         );
-        assert_eq!(
-            svg.unsupported(),
-            &["rotated glyphs", "text decoration", "text on a path"]
+        assert_eq!(svg.unsupported(), &["text on a path"]);
+        let drawn = shapes(&svg.items);
+        assert_eq!(drawn.len(), 1, "only the A");
+        let (x0, _, x1, _) = extent(&drawn[0].0);
+        assert!(x1 - x0 < 25.0, "one letter wide: {x0}..{x1}");
+    }
+
+    /// **Text on a path follows it**: along a line going down, the glyphs stand on its right
+    /// side, turned a quarter, from the path's start; `startOffset` moves them along it, and
+    /// what runs past its end is not drawn.
+    #[test]
+    fn text_follows_its_path() {
+        let on = |attrs: &str, words: &str| {
+            let svg = text_svg(&format!(
+                r##"<defs><path id="p" d="M100 20 V180"/></defs>
+                <text font-size="30"><textPath href="#p" {attrs}>{words}</textPath></text>"##
+            ));
+            assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+            extent(&shapes(&svg.items)[0].0)
+        };
+        let (x0, y0, x1, y1) = on("", "HHH");
+        assert!(
+            (96.0..101.0).contains(&x0) && x1 < 130.0,
+            "beside the line: {x0}..{x1}"
+        );
+        assert!((19.0..26.0).contains(&y0), "from its start: {y0}");
+        assert!(y1 - y0 > 2.0 * (x1 - x0), "along it: {y0}..{y1}");
+        let (_, moved, ..) = on(r#"startOffset="50%""#, "HHH");
+        assert!((moved - 100.0).abs() < 6.0, "half way: {moved}");
+        let (_, _, _, end) = on("", "HHHHHHHHHHHHHHHHHHHH");
+        assert!(end <= 181.0, "nothing past the end: {end}");
+    }
+
+    /// **`rotate` turns each glyph about its own start**, and the last angle given turns
+    /// every glyph after it.
+    #[test]
+    fn rotate_turns_each_glyph() {
+        let glyphs = |rotate: &str| {
+            let svg = text_svg(&format!(
+                r#"<text x="100" y="100" font-size="40" rotate="{rotate}">II</text>"#
+            ));
+            assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+            extent(&shapes(&svg.items)[0].0)
+        };
+        let (x0, y0, x1, y1) = glyphs("0");
+        assert!(y1 - y0 > x1 - x0, "standing: {x0}..{x1} {y0}..{y1}");
+        let (x0, y0, x1, y1) = glyphs("90");
+        assert!(x1 - x0 > y1 - y0, "both lying: {x0}..{x1} {y0}..{y1}");
+        assert!(y0 > 98.0, "turned clockwise, below the baseline: {y0}");
+        let (_, y0, _, y1) = glyphs("0 90");
+        assert!(
+            y0 < 80.0 && y1 > 105.0,
+            "one standing, one lying: {y0}..{y1}"
+        );
+    }
+
+    /// **`textLength` sets the text's length**: spread by spacing, or stretched with its
+    /// glyphs, and what follows moves by the difference.
+    #[test]
+    fn text_length_spreads_or_stretches_the_text() {
+        let laid = |attrs: &str| {
+            let svg = text_svg(&format!(
+                r#"<text x="10" y="100" font-size="20"><tspan textLength="300" {attrs}>abc</tspan>d</text>"#
+            ));
+            assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+            let drawn = shapes(&svg.items);
+            (extent(&drawn[0].0), extent(&drawn[1].0))
+        };
+        let ((x0, _, x1, _), (d0, ..)) = laid("");
+        assert!((290.0..311.0).contains(&(x1 - x0)), "spread: {x0}..{x1}");
+        assert!((309.0..316.0).contains(&d0), "d after the 300: {d0}");
+        let ((x0, y0, x1, y1), (d0, ..)) = laid(r#"lengthAdjust="spacingAndGlyphs""#);
+        // The side bearings are stretched with the glyphs.
+        assert!(
+            x0 < 30.0 && (290.0..311.0).contains(&x1),
+            "stretched: {x0}..{x1}"
+        );
+        assert!(y1 - y0 < 20.0, "only wider: {y0}..{y1}");
+        assert!((309.0..316.0).contains(&d0), "{d0}");
+    }
+
+    /// **Decorations are drawn in the paint of the element that asks for them**: an
+    /// underline beneath the text, below its baseline; a line through it above, at its
+    /// middle; across the room between letters.
+    #[test]
+    fn decorations_are_drawn_in_the_decorating_paint() {
+        let svg = text_svg(
+            r##"<text x="10" y="100" font-size="40" fill="#ff0000" text-decoration="underline line-through">H<tspan fill="#0000ff">I</tspan></text>"##,
+        );
+        assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+        let drawn = shapes(&svg.items);
+        assert_eq!(drawn.len(), 4, "underline, H, I, line through");
+        let red = Paint::Solid(Color::rgba8(255, 0, 0, 255));
+        let blue = Paint::Solid(Color::rgba8(0, 0, 255, 255));
+        assert_eq!(drawn[0].1, red, "the text's underline");
+        assert_eq!(drawn[2].1, blue);
+        assert_eq!(drawn[3].1, red, "the text's line through");
+        let (u0, uy0, u1, uy1) = extent(&drawn[0].0);
+        let (_, _, i1, _) = extent(&drawn[2].0);
+        assert!(
+            uy0 > 100.0 && uy1 < 110.0 && uy1 - uy0 < 5.0,
+            "under: {uy0}..{uy1}"
+        );
+        assert!(
+            u0 <= 11.0 && u1 >= i1 - 1.0,
+            "under both letters: {u0}..{u1}"
+        );
+        let (_, sy0, _, sy1) = extent(&drawn[3].0);
+        assert!(sy0 > 80.0 && sy1 < 97.0, "through the middle: {sy0}..{sy1}");
+    }
+
+    /// **Vertical text runs down from its position**, centred on its `x`, its letters on
+    /// their side.
+    #[test]
+    fn vertical_text_runs_down_centred_on_x() {
+        let svg = text_svg(r#"<text x="100" y="20" font-size="30" writing-mode="tb">HHHH</text>"#);
+        assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
+        let (x0, y0, x1, y1) = extent(&shapes(&svg.items)[0].0);
+        assert!((19.0..25.0).contains(&y0), "from y: {y0}");
+        assert!(y1 - y0 > 3.0 * (x1 - x0), "down: {x0}..{x1} {y0}..{y1}");
+        assert!(
+            ((x0 + x1) / 2.0 - 100.0).abs() < 6.0,
+            "centred on x: {x0}..{x1}"
         );
     }
 
