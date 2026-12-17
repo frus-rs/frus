@@ -13,6 +13,10 @@ any release may break.
 
 ## [Unreleased]
 
+- **Lottie text animators skew and track** (J972). An animator's skew (`sk`, `sa`) and
+  tracking (`t`) are drawn, with the reference player's formulas: tracking moves a character and
+  every one after it on its line, and centred and right-aligned lines are pulled back by it.
+  Neither is named by `Animation::unsupported` any more.
 - **SVG text is laid out in full** (J971). `<textPath>` (the glyphs follow a path or a shape,
   from `startOffset`), `rotate`, `textLength` with both `lengthAdjust` values, underline,
   overline and line-through (in the paint of the element that asks for them), and vertical

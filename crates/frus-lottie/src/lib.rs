@@ -16,12 +16,13 @@
 //! Text layers are laid out by frus's own text stack, with the fonts the application has,
 //! and drawn as the glyph outlines of each text document — its size, font, justification,
 //! line height, tracking, fill and stroke, in a paragraph box or not, a keyframed document
-//! changing on its frame. Their **animators** move, scale, turn, fade and recolour each
+//! changing on its frame. Their **animators** move, scale, skew, turn, fade, space and recolour each
 //! character by the share a range selector gives it — a start, an end and an offset that may
 //! be animated, in percent or by index, counting characters, words or lines, square or ramped
-//! — sampled once a frame. Selectors run by expressions or at random, and the animator
-//! properties other than position, anchor, scale, rotation, opacity and fill colour (skew,
-//! tracking, the stroke's, 3D turns) are not drawn; [`Animation::unsupported`] names what an
+//! — sampled once a frame. Tracking moves a character and those after it on its line, as the
+//! reference player does. Selectors run by expressions or at random, and the animator
+//! properties other than position, anchor, scale, skew, rotation, opacity, fill colour and
+//! tracking (the stroke's, 3D turns) are not drawn; [`Animation::unsupported`] names what an
 //! animation uses that is not.
 
 #![deny(missing_docs)]
@@ -175,8 +176,8 @@ impl Animation {
     /// What the animation uses that is not drawn yet, found when it was parsed and in the
     /// frames painted so far, by name: `"image"` — an asset without
     /// pixels, or one that could not be decoded —, `"text animator selector"` (an expression
-    /// selector), `"text animator randomness"`, `"text animator property"` (skew, tracking, a
-    /// stroke's colour or width, a turn in 3D), `"text on a path"`; empty when everything is
+    /// selector), `"text animator randomness"`, `"text animator property"` (a stroke's colour
+    /// or width, a turn in 3D), `"text on a path"`; empty when everything is
     /// drawn.
     pub fn unsupported(&self) -> Vec<&'static str> {
         self.unsupported

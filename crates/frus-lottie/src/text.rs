@@ -332,6 +332,7 @@ fn document_items(document: &Value, fonts: &[Value], animators: Option<&Animator
         return animated_characters(
             &characters,
             animators,
+            justification,
             fill_colour.as_ref(),
             stroke.as_ref(),
             stroke_over,
@@ -435,6 +436,7 @@ fn characters(
 fn animated_characters(
     characters: &[Character],
     animators: &Animators,
+    justification: u64,
     fill: Option<&Value>,
     stroke: Option<&Value>,
     stroke_over: bool,
@@ -490,19 +492,38 @@ fn animated_characters(
         }
     }
     let list: Vec<&Value> = animators.list.iter().map(|(a, _)| *a).collect();
+    let shares_of = |i: usize, frame: f64| -> Vec<f64> {
+        animators
+            .list
+            .iter()
+            .zip(&counts)
+            .map(|((_, selector), (index, count))| selector.share(index[i], *count, frame))
+            .collect()
+    };
+    let tracked = list
+        .iter()
+        .any(|a| a.get("a").and_then(|p| p.get("t")).is_some());
+    // Tracking, frame by frame: how far each character is moved along its line.
+    let shifts: Vec<Vec<f64>> = if tracked {
+        frames
+            .iter()
+            .map(|&frame| tracking_shifts(characters, justification, &list, frame, &shares_of))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut groups = Vec::new();
     for &i in &drawn {
         let character = &characters[i];
         let poses: Vec<animator::Pose> = frames
             .iter()
-            .map(|&frame| {
-                let shares: Vec<f64> = animators
-                    .list
-                    .iter()
-                    .zip(&counts)
-                    .map(|((_, selector), (index, count))| selector.share(index[i], *count, frame))
-                    .collect();
-                animator::pose(&list, &shares, frame, base_fill)
+            .enumerate()
+            .map(|(f, &frame)| {
+                let mut pose = animator::pose(&list, &shares_of(i, frame), frame, base_fill);
+                if let Some(shift) = shifts.get(f) {
+                    pose.offset[0] += shift[i];
+                }
+                pose
             })
             .collect();
         let (px, py) = character.pivot;
@@ -540,10 +561,55 @@ fn animated_characters(
             "p": series(&|p| vec![px + p.offset[0], py + p.offset[1]]),
             "s": series(&|p| p.scale.to_vec()),
             "r": series(&|p| vec![p.rotation]),
+            "sk": series(&|p| vec![p.skew]),
+            "sa": series(&|p| vec![p.skew_axis]),
             "o": series(&|p| vec![p.opacity])}));
         groups.push(json!({"ty": "gr", "nm": "character", "it": items}));
     }
     groups
+}
+
+/// How far tracking moves each character along its line at `frame`, as the reference player
+/// moves it: each character adds its tracking to where it and every character after it on
+/// its line go, except the first of a left-aligned line. A centred line is then moved back by
+/// half its tracking (and its first character by half the animators' full tracking), a
+/// right-aligned one by all of it.
+fn tracking_shifts(
+    characters: &[Character],
+    justification: u64,
+    animators: &[&Value],
+    frame: f64,
+    shares_of: &dyn Fn(usize, f64) -> Vec<f64>,
+) -> Vec<f64> {
+    let own: Vec<f64> = (0..characters.len())
+        .map(|i| animator::tracking(animators, &shares_of(i, frame), frame))
+        .collect();
+    let mut shifts = vec![0.0; characters.len()];
+    let mut start = 0;
+    while start < characters.len() {
+        let line = characters[start].line;
+        let end = (start..characters.len())
+            .find(|&k| characters[k].line != line)
+            .unwrap_or(characters.len());
+        let mut running = 0.0;
+        for k in start..end {
+            if k > start || justification != 0 {
+                running += own[k];
+            }
+            shifts[k] = running;
+        }
+        let total: f64 = own[start..end].iter().sum();
+        let back = match justification {
+            1 | 4 => -total,
+            2 | 5 if total != 0.0 => -0.5 * total - 0.5 * animator::full_tracking(animators, frame),
+            _ => 0.0,
+        };
+        for shift in &mut shifts[start..end] {
+            *shift += back;
+        }
+        start = end;
+    }
+    shifts
 }
 
 /// A property taking `values` at `frames`: fixed when they never change, else keyframes in
