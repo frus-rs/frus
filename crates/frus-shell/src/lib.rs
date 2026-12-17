@@ -124,8 +124,6 @@ pub mod gamepad;
 mod gamepad_linux;
 #[cfg(web)]
 mod gamepad_web;
-/// Where the device is (milestone 896): [`geolocation::current_position`] and
-/// [`geolocation::watch_position`].
 pub mod geolocation;
 mod gesture;
 mod gpu_pass;
@@ -788,7 +786,12 @@ pub fn run<A: Application>(mut app: A) -> anyhow::Result<()> {
 
     let proxy = event_loop.create_proxy();
     let mut app = App::new(app, proxy);
-    event_loop.run_app(&mut app).map_err(loop_ended)?;
+    if let Err(err) = event_loop.run_app(&mut app) {
+        // The window system went away (or the loop failed otherwise): what was last noted
+        // of the window is still the place to open it next time.
+        app.keep_last_placement();
+        return Err(loop_ended(err));
+    }
     Ok(())
 }
 

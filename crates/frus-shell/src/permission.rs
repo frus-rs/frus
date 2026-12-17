@@ -109,7 +109,7 @@ pub enum Permission {
     /// Windows answers as for the location; unavailable on the web.
     LocationAlways,
     /// The sensors that measure the person's body, such as a heart rate monitor
-    /// (Android's `BODY_SENSORS`): what [`Sensor::HeartRate`](crate::Sensor::HeartRate) needs
+    /// (Android's `BODY_SENSORS`): what [`Sensor::HeartRate`](crate::sensors::Sensor::HeartRate) needs
     /// (milestone 963). Unavailable on Windows, Linux and the web.
     BodySensors,
 }

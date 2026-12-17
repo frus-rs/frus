@@ -60,10 +60,10 @@ pub(crate) fn group(node: &usvg::Node, picture: (f32, f32)) -> Option<Item> {
 
     // tiny-skia's pixels are premultiplied; an image's are not.
     let mut rgba = pixmap.take();
-    if rgba.chunks_exact(4).all(|p| p[3] == 0) {
+    if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
         return None;
     }
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3];
         if a != 0 && a != 255 {
             for c in &mut p[..3] {

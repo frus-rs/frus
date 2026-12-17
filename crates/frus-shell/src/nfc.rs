@@ -354,7 +354,9 @@ fn utf16(bytes: &[u8]) -> Option<String> {
         _ => (false, bytes),
     };
     let units: Vec<u16> = body
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             if little {
                 u16::from_le_bytes([pair[0], pair[1]])

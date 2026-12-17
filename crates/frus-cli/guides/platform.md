@@ -797,6 +797,13 @@ The window is never smaller than 360 by 280. On Wayland the system places window
 only the size and the maximized state are kept there. A browser tab has no window of its own:
 these settings change nothing on the web.
 
+**When the display server goes away** (the Wayland compositor or the X server crashes or
+restarts), the window goes with it: no Linux toolkit can move a window to a new connection.
+`run` then returns an error that says so, "the window system ended the connection", rather
+than winit's bare exit code, and the next launch opens the window where it was remembered.
+State the application wants to keep across such an ending belongs in its storage, as for any
+other way a program can end.
+
 **A menu bar** (File, Edit, View…) belongs to the window, not to a page: it stays while pages
 change under it. Put it around the pages with `FrusApp::builder`. On Windows it then sits on the
 title bar's line, as in a code editor, while the system keeps the window's icon, its three

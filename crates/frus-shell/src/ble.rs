@@ -659,7 +659,7 @@ pub(crate) fn from_advertising_data(device: DeviceId, bytes: &[u8]) -> Advertise
         let (kind, data) = (section[0], &section[1..]);
         match kind {
             0x02 | 0x03 => {
-                for c in data.chunks_exact(2) {
+                for c in data.as_chunks::<2>().0 {
                     add(
                         &mut out.services,
                         Uuid::from_u16(u16::from_le_bytes([c[0], c[1]])),
@@ -667,16 +667,14 @@ pub(crate) fn from_advertising_data(device: DeviceId, bytes: &[u8]) -> Advertise
                 }
             }
             0x04 | 0x05 => {
-                for c in data.chunks_exact(4) {
+                for c in data.as_chunks::<4>().0 {
                     let short = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
                     add(&mut out.services, Uuid::from_u32(short));
                 }
             }
             0x06 | 0x07 => {
-                for c in data.chunks_exact(16) {
-                    let mut le = [0u8; 16];
-                    le.copy_from_slice(c);
-                    add(&mut out.services, Uuid(u128::from_le_bytes(le)));
+                for c in data.as_chunks::<16>().0 {
+                    add(&mut out.services, Uuid(u128::from_le_bytes(*c)));
                 }
             }
             // The complete name wins over a shortened one.

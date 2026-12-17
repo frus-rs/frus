@@ -510,6 +510,10 @@ any release may break.
   `disabled_segments` greys some out. Every label is measured semibold, chosen or not, so
   choosing a segment never changes the control's width (J969, found on a phone). `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **A window whose display server went away keeps its place** (audit T-23). When the Wayland
+  compositor or the X server ends, `run` keeps the placement it last noted for the next launch,
+  as a normal close does, and the platform guide says what happens: the window goes with the
+  connection, and `run` returns an error that says so.
 - **`Widget::paint_theme_override`** (J969). The theme a subtree is painted under, given the
   one it was laid out under: a box sized for one look and drawn in another, as a label
   measured in its boldest weight and painted in the weight it has now. Layout, hit testing and

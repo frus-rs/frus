@@ -6875,6 +6875,22 @@ impl<A: Application> App<A> {
         );
     }
 
+    /// The loop ended in failure, the window system gone with its connection (T-23): keeps
+    /// the main window's placement as it was last noted, for the next run, without asking a
+    /// window there is no longer a connection to. `exiting` is not called on that path.
+    #[cfg(desktop)]
+    pub(crate) fn keep_last_placement(&mut self) {
+        self.activate_main();
+        if let Some((path, tracker)) = &self.win.window_memory {
+            if let Err(err) = crate::window_memory::save(path, &tracker.placement()) {
+                log::warn!(
+                    "the window's place could not be kept in {}: {err}",
+                    path.display()
+                );
+            }
+        }
+    }
+
     /// Keeps the window's placement for the next run (milestone 783).
     #[cfg(desktop)]
     fn keep_window(&mut self) {
@@ -21989,6 +22005,40 @@ mod screenshot_tests {
         }
         walk(scene.primitives(), &mut out);
         out
+    }
+
+    /// **A loop that ends in failure still keeps the window's place** (T-23): the window
+    /// system went away, so there is no window to ask, and `exiting` is not called; what was
+    /// last noted is written for the next run.
+    #[cfg(desktop)]
+    #[test]
+    fn a_failed_loop_keeps_the_window_as_last_noted() {
+        use crate::window_memory::{load, Placement, Tracker};
+        let dir = std::env::temp_dir().join(format!("frus-t23-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window.json");
+        let _ = std::fs::remove_file(&path);
+        let first = Placement {
+            position: Some((100, 100)),
+            size: (800.0, 600.0),
+            scale: 1.0,
+            frame: (16, 39),
+            maximized: false,
+        };
+        let moved = Placement {
+            position: Some((240, 160)),
+            size: (900.0, 640.0),
+            ..first
+        };
+        let mut tracker = Tracker::new(first);
+        tracker.note(false, false, || Some(moved));
+
+        let mut shell = App::detached(FrusApp::from_fn(page));
+        assert!(shell.win.window.is_none(), "no window to ask");
+        shell.win.window_memory = Some((path.clone(), tracker));
+        shell.keep_last_placement();
+        assert_eq!(load(&path), Some(moved));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

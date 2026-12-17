@@ -1162,7 +1162,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for AnimatedFractionallySizedBox<Msg> {
 /// moves mid-flight is continuous rather than a jump. `build` is called every frame while it
 /// moves, with the interpolated value.
 ///
-/// Any [`Lerp`] value works — an `f32`, a [`Color`], anything that interpolates — so the common
+/// Any [`Lerp`](frus_core::Lerp) value works — an `f32`, a [`Color`], anything that interpolates — so the common
 /// case ("animate this number and draw from it") needs no bespoke widget.
 ///
 /// ```
