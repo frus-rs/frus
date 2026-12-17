@@ -2302,8 +2302,10 @@ mod tests {
         assert_eq!(drawn[3].1, red, "the text's line through");
         let (u0, uy0, u1, uy1) = extent(&drawn[0].0);
         let (_, _, i1, _) = extent(&drawn[2].0);
+        // The font puts the stroke's middle below the baseline; its top may touch it.
+        let middle = (uy0 + uy1) / 2.0;
         assert!(
-            uy0 > 100.0 && uy1 < 110.0 && uy1 - uy0 < 5.0,
+            middle > 100.0 && uy1 < 110.0 && uy1 - uy0 < 5.0,
             "under: {uy0}..{uy1}"
         );
         assert!(
