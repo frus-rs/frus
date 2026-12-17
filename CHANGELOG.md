@@ -509,6 +509,12 @@ any release may break.
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
   `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **Obfuscated build values** (J967, audit T-102). `#[obfuscate]` on a `#[frus::env]` text
+  field, or `#[frus::env(obfuscate)]` for every one, stores the value encrypted with a per-build
+  key (`obfuscated!`'s, pinned by `FRUS_OBFUSCATION_SEED`) and decrypts it on first access, so
+  `strings` on the binary does not find it; such a field has no associated constant. Obfuscation,
+  not secrecy: the key ships in the binary. `scripts/strings-hardening-check.sh` checks a define
+  is absent from the release executable and `.wasm`.
 - **`frus env init` and `frus env check`** (J966, audit T-103 and T-104). `init` reads the
   `#[frus::env]` structs in `src/` and writes `.env.example`, every key with no value (those
   with a default or an `Option` commented out), and adds `.env`, `.env.*` and `!.env.example`

@@ -232,6 +232,12 @@ pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - The values are constants of the build: a build given another value compiles again by
 ///   itself. `#[frus::env(prefix = "…")]` reads `<prefix><KEY>` in place of
 ///   `FRUS_DEFINE_<KEY>`, for another variable of the build.
+/// - `#[obfuscate]` on a text field (`&'static str`, `String`, or an `Option` of one), or
+///   `#[frus::env(obfuscate)]` for every text field, stores the value encrypted and decrypts it
+///   on first access (milestone 967), so `strings` or `grep` on the binary does not find it.
+///   Such a field is not an associated constant. **This is obfuscation, not secrecy:** the key
+///   ships in the same binary, so a real secret belongs on a server. `FRUS_OBFUSCATION_SEED`
+///   makes the encryption reproducible, as for [`obfuscated!`].
 #[proc_macro_attribute]
 pub fn env(attr: TokenStream, item: TokenStream) -> TokenStream {
     env::env(attr.into(), item.into()).into()

@@ -263,7 +263,8 @@ pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification
 /// **The build's defines, typed** (milestone 964): `#[frus::env] struct Env { api_url: &'static
 /// str, retries: u16 }` reads each field from `frus run --define KEY=VALUE` (a flavor's
 /// `defines`, `--define-from-file`), checks it at compile time, and gives `Env::get()` and
-/// constants (`Env::RETRIES`). See the build variants guide.
+/// constants (`Env::RETRIES`). `#[obfuscate]` on a text field stores it encrypted, so `strings`
+/// on the binary does not find it: obfuscation, not secrecy. See the build variants guide.
 pub use frus_macros::env;
 /// **A plugin declared once** (milestone 864): `#[frus::plugin] pub trait BatteryApi { async fn
 /// battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an

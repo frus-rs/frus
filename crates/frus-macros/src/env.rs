@@ -18,6 +18,11 @@
 //!   (`Env::API_URL`, `Env::RETRIES`);
 //! - `Env::get()`, the whole struct, made once.
 //!
+//! A text field marked `#[obfuscate]` (or every one, with `#[frus::env(obfuscate)]`; milestone
+//! 967) is read by the macro itself and written as encrypted bytes that decrypt on first access,
+//! with `obfuscated!`'s keystream; it is no constant, since a constant is plain bytes wherever it
+//! is used. Obfuscation, not secrecy: the key is in the binary too.
+//!
 //! The parsing is a handful of `const fn`s in a hidden module beside the struct, used by the
 //! checks and the values alike, so what compiles is what reads.
 
@@ -30,31 +35,40 @@ use syn::{Attribute, Fields, GenericArgument, ItemStruct, LitStr, PathArguments,
 /// The variable a key is read from, unless the struct says otherwise.
 const PREFIX: &str = "FRUS_DEFINE_";
 
-/// `#[frus::env]` or `#[frus::env(prefix = "…")]`.
+/// `#[frus::env]`, `#[frus::env(prefix = "…")]`, `#[frus::env(obfuscate)]`.
 struct Args {
     prefix: String,
+    /// `obfuscate` or `obfuscate = true` (milestone 967): every text field is obfuscated.
+    obfuscate: bool,
 }
 
 impl Parse for Args {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut prefix = PREFIX.to_string();
+        let mut obfuscate = false;
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
-            let value: LitStr = input.parse()?;
             if name == "prefix" {
-                prefix = value.value();
+                input.parse::<Token![=]>()?;
+                prefix = input.parse::<LitStr>()?.value();
+            } else if name == "obfuscate" {
+                obfuscate = if input.peek(Token![=]) {
+                    input.parse::<Token![=]>()?;
+                    input.parse::<syn::LitBool>()?.value
+                } else {
+                    true
+                };
             } else {
                 return Err(syn::Error::new(
                     name.span(),
-                    "frus::env takes `prefix = \"…\"` only",
+                    "frus::env takes `prefix = \"…\"` and `obfuscate`",
                 ));
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
-        Ok(Args { prefix })
+        Ok(Args { prefix, obfuscate })
     }
 }
 
@@ -82,6 +96,12 @@ impl Kind {
         !matches!(self, Kind::Owned | Kind::Float(_))
     }
 
+    /// Whether the value is text, the one kind obfuscation hides: `strings` and `grep` find
+    /// text, not the bytes of a number.
+    fn text(self) -> bool {
+        matches!(self, Kind::Str | Kind::Owned)
+    }
+
     /// What the field holds, in the words of an error.
     fn wants(self) -> String {
         match self {
@@ -102,6 +122,16 @@ struct Field {
     key: String,
     default: Option<LitStr>,
     vis: syn::Visibility,
+    /// Stored encrypted, decrypted on first access (milestone 967).
+    obfuscate: bool,
+}
+
+impl Field {
+    /// Whether the field is an associated constant: one that is obfuscated is not, since a
+    /// constant is written out as plain bytes wherever it is used.
+    fn constant(&self) -> bool {
+        self.kind.constant() && !self.obfuscate
+    }
 }
 
 /// The kind of a type the macro reads, and whether it was an `Option` of it.
@@ -165,6 +195,29 @@ fn take(attrs: &mut Vec<Attribute>, name: &str) -> syn::Result<Option<LitStr>> {
                 ))
             }
         }
+        false
+    });
+    match error {
+        Some(error) => Err(error),
+        None => Ok(found),
+    }
+}
+
+/// Takes a bare `#[name]` off a field and answers whether it was there.
+fn take_flag(attrs: &mut Vec<Attribute>, name: &str) -> syn::Result<bool> {
+    let mut found = false;
+    let mut error = None;
+    attrs.retain(|attr| {
+        if !attr.path().is_ident(name) {
+            return true;
+        }
+        if attr.meta.require_path_only().is_err() {
+            error = Some(syn::Error::new(
+                attr.span(),
+                format!("write it `#[{name}]`"),
+            ));
+        }
+        found = true;
         false
     });
     match error {
@@ -267,6 +320,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     for field in named.named.iter_mut() {
         let ident = field.ident.clone().expect("named field");
         let default = take(&mut field.attrs, "default")?;
+        let marked = take_flag(&mut field.attrs, "obfuscate")?;
         let key = match take(&mut field.attrs, "key")? {
             Some(key) => key.value(),
             None => ident.to_string().trim_start_matches("r#").to_uppercase(),
@@ -305,6 +359,13 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
                 ));
             }
         }
+        if marked && !kind.text() {
+            return Err(syn::Error::new(
+                ident.span(),
+                "only text is obfuscated (`&'static str`, `String`): `strings` and `grep` find \
+                 text in a binary, not the bytes of a number or a boolean",
+            ));
+        }
         fields.push(Field {
             ident,
             ty: field.ty.clone(),
@@ -313,6 +374,8 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
             key,
             default,
             vis: field.vis.clone(),
+            // `obfuscate` on the struct covers its text fields; its numbers stay constants.
+            obfuscate: marked || (args.obfuscate && kind.text()),
         });
     }
 
@@ -323,7 +386,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let checks = fields.iter().map(|f| check(f, prefix, &helpers));
     let constants = fields
         .iter()
-        .filter(|f| f.kind.constant())
+        .filter(|f| f.constant())
         .map(|f| constant(f, prefix, &helpers));
     let values = fields.iter().map(|f| {
         let ident = &f.ident;
@@ -574,7 +637,10 @@ fn constant(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
 
 /// The field's value at run time, for `get`.
 fn runtime(field: &Field, prefix: &str) -> TokenStream {
-    if field.kind.constant() {
+    if field.obfuscate {
+        return obfuscated(field, prefix);
+    }
+    if field.constant() {
         let key = format_ident!("{}", field.key);
         return quote! { Self::#key };
     }
@@ -608,9 +674,104 @@ fn runtime(field: &Field, prefix: &str) -> TokenStream {
     }
 }
 
+/// The value of an obfuscated field (milestone 967): read here, while the crate compiles, and
+/// written as encrypted bytes that decrypt on first access (`obfuscated!`'s keystream).
+///
+/// `option_env!` would hand the plain text to the generated code, which writes it into the
+/// binary; the macro reads the variable itself instead. The field's `const` check still names
+/// the variable with `option_env!`, so cargo builds again when it changes, and a missing key
+/// still stops the build; the check is evaluated at compile time and leaves no bytes behind.
+fn obfuscated(field: &Field, prefix: &str) -> TokenStream {
+    let given = std::env::var(variable(field, prefix).value()).ok();
+    let value = match given {
+        Some(value) => Some(value),
+        None if field.optional => None,
+        // No value and no default: the check stops the build, this only keeps it quiet.
+        None => Some(
+            field
+                .default
+                .as_ref()
+                .map(LitStr::value)
+                .unwrap_or_default(),
+        ),
+    };
+    let reveal = |value: &str| {
+        let block = crate::obfuscate::reveal_block(value);
+        match field.kind {
+            Kind::Owned => quote! { ::std::string::String::from(#block) },
+            _ => block,
+        }
+    };
+    match (value, field.optional) {
+        (Some(value), true) => {
+            let block = reveal(&value);
+            quote! { ::core::option::Option::Some(#block) }
+        }
+        (None, _) => quote! { ::core::option::Option::None },
+        (Some(value), false) => reveal(&value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obfuscated_fields_carry_no_plain_text() {
+        let item: TokenStream = quote! {
+            pub struct Env {
+                #[obfuscate]
+                #[default("https://plain-default.example")]
+                pub api_url: &'static str,
+                #[obfuscate]
+                pub token: Option<String>,
+                pub retries: u16,
+            }
+        };
+        let out = env(TokenStream::new(), item).to_string();
+        assert!(!out.contains("plain-default"), "{out}");
+        assert!(
+            !out.contains("const API_URL"),
+            "an obfuscated field is no constant"
+        );
+        assert!(out.contains("const RETRIES"));
+        assert!(
+            !out.contains("obfuscate"),
+            "the helper attribute is taken off"
+        );
+
+        // On the struct: its text, not its numbers.
+        let item: TokenStream = quote! {
+            struct Env {
+                #[default("https://plain-default.example")]
+                api_url: &'static str,
+                #[default("3")]
+                retries: u16,
+            }
+        };
+        let out = env(quote! { obfuscate }, item).to_string();
+        assert!(!out.contains("plain-default"), "{out}");
+        assert!(out.contains("const RETRIES"));
+        let out = env(
+            quote! { obfuscate = false },
+            quote! { struct Env { #[default("https://plain-default.example")] api_url: &'static str } },
+        )
+        .to_string();
+        assert!(out.contains("plain-default"));
+
+        let error = env(
+            TokenStream::new(),
+            quote! { struct Env { #[obfuscate] retries: u16 } },
+        )
+        .to_string();
+        assert!(error.contains("only text is obfuscated"), "{error}");
+        let error = env(
+            TokenStream::new(),
+            quote! { struct Env { #[obfuscate(yes)] url: String } },
+        )
+        .to_string();
+        assert!(error.contains("write it `#[obfuscate]`"), "{error}");
+    }
 
     #[test]
     fn defaults_follow_the_generated_rules() {

@@ -118,6 +118,31 @@ error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it wi
 constant named by its key (`Env::API_URL`), usable where a constant is. Read anything else, a
 list or an address, as a `String` and parse it.
 
+### Obfuscated values
+
+A value read this way is written into the binary in plain text, where `strings` or `grep`
+finds it. `#[obfuscate]` on a text field (`&'static str`, `String`, or an `Option` of one), or
+`#[frus::env(obfuscate)]` for every text field, stores it encrypted with a key made for each
+build, and decrypts it the first time it is read:
+
+```rust,ignore
+#[frus::env(obfuscate)]
+pub struct Env {
+    pub api_url: &'static str, // hidden
+    pub maps_key: String,      // hidden
+    pub retries: u16,          // a number: still the constant Env::RETRIES
+}
+```
+
+An obfuscated field is read from `Env::get()`: it has no constant, which would be plain bytes
+wherever it is used. `FRUS_OBFUSCATION_SEED` makes the encryption the same from build to build,
+for a reproducible build (see the hardening guide).
+
+**This is obfuscation, not secrecy.** The key ships in the same binary as the value, because
+the application must decrypt it to use it: anyone who runs the program with a debugger, reads
+its memory or watches its connections sees the value. It keeps a key or an address from a
+passive look at the package. A real secret belongs on a server, never in the application.
+
 ### The keys, listed and checked
 
 ```sh

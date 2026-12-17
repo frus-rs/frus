@@ -78,6 +78,44 @@ fn a_key_not_given_takes_its_default() {
     assert!(std::ptr::eq(env, Defaults::get()), "made once");
 }
 
+/// The same values, obfuscated (milestone 967): stored encrypted, the same once read.
+#[frus_macros::env(prefix = "CARGO_PKG_", obfuscate)]
+struct Hidden {
+    name: &'static str,
+    #[key("VERSION")]
+    version: String,
+    description: Option<&'static str>,
+    /// A number stays a constant under the struct's `obfuscate`.
+    version_major: u16,
+}
+
+/// One field marked, the rest as before; a default is obfuscated too.
+#[frus_macros::env]
+struct Marked {
+    #[obfuscate]
+    #[default("https://hidden-default.example")]
+    api_url: &'static str,
+    #[obfuscate]
+    #[key("FRUS_TEST_ENV_NEVER_SET")]
+    token: Option<String>,
+    #[default("plain")]
+    label: &'static str,
+}
+
+#[test]
+fn obfuscated_values_read_back_as_given() {
+    let hidden = Hidden::get();
+    assert_eq!(hidden.name, env!("CARGO_PKG_NAME"));
+    assert_eq!(hidden.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(hidden.description, Some(env!("CARGO_PKG_DESCRIPTION")));
+    assert_eq!(Hidden::VERSION_MAJOR, hidden.version_major);
+
+    let marked = Marked::get();
+    assert_eq!(marked.api_url, "https://hidden-default.example");
+    assert_eq!(marked.token, None);
+    assert_eq!(Marked::LABEL, marked.label);
+}
+
 #[test]
 fn what_does_not_read_does_not_compile() {
     let cases = trybuild::TestCases::new();

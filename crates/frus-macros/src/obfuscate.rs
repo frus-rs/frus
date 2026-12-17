@@ -116,7 +116,7 @@ fn pinned_seed(pin: &str, plaintext: &[u8]) -> u64 {
 /// is exactly what this is meant to prevent (seen with fat LTO on a native release; the `.wasm`
 /// did not fold it, but must not be relied on to). `black_box` makes the two opaque to the
 /// optimiser, so the plaintext is only ever computed at runtime.
-fn reveal_block(value: &str) -> TokenStream {
+pub(crate) fn reveal_block(value: &str) -> TokenStream {
     let plaintext = value.as_bytes();
     let seed = seed_for(plaintext);
     let cipher = xor_stream(plaintext, seed);
