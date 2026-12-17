@@ -108,6 +108,11 @@ pub(crate) fn info_plist_for(
         if key == "NSLocationWhenInUseUsageDescription" {
             entries.push(("NSLocationUsageDescription", Entry::Text(reason)));
         }
+        // iOS 17 and macOS 14 read the calendar's reason from a key of their own when the
+        // application asks for full access.
+        if key == "NSCalendarsUsageDescription" {
+            entries.push(("NSCalendarsFullAccessUsageDescription", Entry::Text(reason)));
+        }
     }
     // What the plugins declare, after frus's own keys: the application's usage strings win.
     let from_plugins: Vec<(&str, String)> = plugins

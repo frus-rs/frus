@@ -232,6 +232,11 @@ fn copy_instead(share: &Share) -> Result<ShareOutcome, ShareError> {
     Ok(ShareOutcome::CopiedToClipboard)
 }
 
+/// The application's own top-level window: what a system dialog is attached to (also
+/// Windows Hello's, milestone 900).
+#[cfg(windows)]
+pub(crate) use platform::own_window;
+
 #[cfg(windows)]
 mod platform {
     //! The share window of Windows 10 and later, reached from a desktop application through
@@ -340,8 +345,8 @@ mod platform {
     }
 
     /// The application's window: the one in front if it is this process's, else its first
-    /// visible top-level window.
-    fn own_window() -> Option<*mut core::ffi::c_void> {
+    /// visible top-level window. Also the print dialog's owner (milestone 937).
+    pub(crate) fn own_window() -> Option<*mut core::ffi::c_void> {
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
         use windows_sys::Win32::System::Threading::GetCurrentProcessId;
         use windows_sys::Win32::UI::WindowsAndMessaging::{

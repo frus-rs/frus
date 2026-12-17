@@ -13,6 +13,7 @@ pub(crate) const GUIDES: &[(&str, &str)] = &[
     ("README", include_str!("../guides/README.md")),
     ("accessibility", include_str!("../guides/accessibility.md")),
     ("animation", include_str!("../guides/animation.md")),
+    ("audio", include_str!("../guides/audio.md")),
     (
         "build-variants",
         include_str!("../guides/build-variants.md"),

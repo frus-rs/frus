@@ -13,17 +13,263 @@ any release may break.
 
 ## [Unreleased]
 
-- **Fix: a shrink-wrapped scroll view clipped its wrapping content** (J888). A
-  `SingleChildScrollView` that sizes its scroll axis to its content — one whose content is
-  shorter than the room it is given, such as a `Scaffold` body — measured that content with its
-  cross axis left free, so a paragraph that wraps was measured at its unwrapped, one-line height.
-  The viewport was then sized a line or more too short, and the paragraph's lower lines, and any
-  child the layout placed after it, fell outside the content clip and were never drawn — with no
-  way to scroll to them, because the view believed its content ended higher up. The measure now
-  holds the content to the width it is drawn at, exactly as the paint does, so a wrapping `Text`
-  reports its true height and the viewport grows to hold all of it. Found on an Android device (a
-  cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
-  off); the underlying layout was wrong on every platform, and a desktop test now guards it.
+- **Hot patches see the same web state as the rest of frus** (J955). Twelve functions of the
+  web's Bluetooth, NFC and game controllers, and of the background jobs, touched a
+  thread-local without `#[inline(never)]`, so a hot-patched application could have carried its
+  own copy of that state. They are now kept out of the application's code, as the guard test
+  `thread_locals` asks.
+- **Recording in the browser no longer panics** (J952). `AudioRecorder` kept its time with
+  `std`'s clock, which panics in the browser, so `start` stopped a web application as soon as
+  the microphone was granted. It now uses a clock that reads `performance.now()` there.
+  Recording, pausing, playing the recording back and cancelling were checked in a phone's
+  Chrome.
+- **The pedometer** (J951, audit T-32): `Sensor::StepCounter` reads the steps taken since the
+  device last started, `reading.steps()`, a reading each time the count changes and none
+  dropped for the pace. On Android it is the system's step counter, behind
+  `Permission::ActivityRecognition` from Android 10; without it the watch ends with
+  `PermissionDenied` instead of waiting for ever. Windows and the web answer `Unsupported`.
+  The motion sensors (J901) and the wider permissions (J904) now sit on the same line as the
+  rest; NFC and Bluetooth keep their permission keys beside the new ones.
+- **The camera on Linux** (J950): with the `camera` feature, `available_cameras` lists the
+  webcams (the `/dev/video*` nodes that capture video) and `CameraController` opens them
+  through Video4Linux2, the kernel's own interface, with nothing to install. The preview, the
+  pictures, the image stream and the `Scanner` work as on Windows; the size closest to the
+  preset is read uncompressed unless the webcam gives it much faster as MJPEG. A busy webcam
+  says so; one the person may not open answers `PermissionDenied(Blocked)`.
+- **The 3D cube runs on the desktop, a phone and a browser** (J949): the shaders example's
+  "3D in a list" page, run on Windows, on an Android phone (Vulkan) and in Edge (WebGPU and
+  WebGL 2), turns lit and depth-tested and is clipped by its list, with no readback. The
+  example's home page no longer pushes its buttons out of an 800 × 600 window, and its pages
+  keep clear of a phone's system bars.
+
+- **Background jobs on the web** (J948): `schedule_job`, `is_job_scheduled` and `cancel_job`
+  work in a browser, where they answered `Unsupported`. A job runs on a timer of the page
+  while it is open, with the desktop's delay, period and retries, and its notification goes
+  through the browser's. A closed page runs nothing. The background example's job no longer
+  panics there (`SystemTime::now` in a browser).
+
+- **The Windows title bar follows the application** (J947): it is drawn dark or light as the
+  top of the content is (a region's `SystemUiOverlayStyle`, else the colour painted there, else
+  the theme), the rule the phone's status bar and the browser's toolbar already follow. Before,
+  it followed the desktop's own light or dark mode, so a light application on a dark desktop sat
+  under a black caption. The choice survives the desktop's settings changes.
+
+- **`PopScope`** (J945): a screen that decides whether the system's Back may leave it. While
+  `can_pop` is `false`, Back sends `on_pop_invoked`'s message instead of popping the screen
+  or, at the root, leaving the application, and the edge swipe back does not start. Escape is
+  not Back and never asks it. Widgets gain a `pop_scope` hook, which wrappers forward.
+
+- **An example with more windows than one** (J944). `frus-examples/notes` opens each note in
+  a window of its own on the desktop, and in place of the list on a phone or in a browser.
+  `frus::Window` is now exported by the facade: an application depending on `frus` alone could
+  not declare the windows `FrusApp::windows` takes.
+
+- **Key attestation** (J943). With the `attestation` feature, `frus::attestation::DeviceKey`
+  makes a signing key in the device's secure hardware with a server's challenge sealed into its
+  certificate, answers the chain for the server to check, and signs requests with it. Android
+  7 and later through the Android Keystore, StrongBox on request; `Unsupported` elsewhere for
+  now.
+
+- **The whole autofill vocabulary** (J942). `AutofillHint` grows from 19 to 66 hints (a date
+  of birth, the parts of a name, a telephone number and an address, a payment card's name and
+  type, a payment's amount and currency), listed in `AutofillHint::ALL` and now
+  `#[non_exhaustive]`. **Breaking:** `web()` and `ios()` answer `Option<&str>`, `None` where
+  the platform has no name for the hint; on the web a field takes the first hint the browser
+  knows.
+
+- **Bluetooth Low Energy on Android** (J941). `frus::ble` scans, connects, reads, writes and
+  subscribes through the system's Bluetooth stack, asking for "Nearby devices" (or, before
+  Android 12, the precise location) on first use. `bluetooth = "why"` in
+  `[package.metadata.frus.permissions]` declares what it needs; the packaging step marks
+  scanning as never used to locate the person.
+
+- **Bluetooth Low Energy** (J940, feature `ble`). `frus::ble::scan(filter)` reports the
+  devices around with their advertisements, `connect(&device)` opens a GATT connection whose
+  `Peripheral` lists services, reads, writes and subscribes to characteristics, the
+  notifications ending with `Disconnected` when the link is lost. Through the system's stack on
+  Windows and Web Bluetooth on the web, where each scan step opens the browser's chooser.
+
+- **Every SVG filter** (J939). `feMorphology` is drawn as a dilate or an erode layer; with the
+  new `svg-filters` feature (off by default, about 470 KB), lighting, turbulence, convolution,
+  displacement maps, arithmetic compositing and colour operations in linear light are drawn by
+  rendering their group once as a bitmap when the picture is parsed, the rest staying vectors.
+  `ImageFiltered`'s dilate and erode now read whole pixels and keep their edges hard.
+
+- **Passkeys** (J938, feature `passkeys`). `frus::passkeys::create(&options)` and
+  `get(&options)` create a passkey or sign in with one through the system's sheet: Windows
+  Hello and security keys through `webauthn.dll` on Windows, the credential manager on
+  Android 14 and later, `navigator.credentials` on the web. Both take the server's standard
+  WebAuthn JSON options and answer the JSON response it checks. On Windows the sheet stays up
+  until the person closes it.
+
+- **Printing** (J937). `frus::printing::print_pdf(name, &pdf)` opens the system's print dialog
+  for a PDF document and answers `Sent`, `Cancelled` or, where the platform does not say,
+  `Opened`: `PrintManager` on Android, the print dialog on Windows with each page rendered by
+  Windows' own PDF renderer, the browser's print on the web, the default PDF viewer on macOS
+  and Linux. No permission is needed.
+
+- **Adding an event to the calendar** (J936). `frus::calendar::add_event(&event)` opens the
+  event filled in (title, time or whole days, location, notes, address) for the person to save:
+  the calendar's editor on Android, an `.ics` file opened with the calendar application on the
+  desktop and downloaded on the web. `Event::to_ics()` gives the iCalendar text. No permission
+  is needed.
+
+- **Picking a contact** (J935). `frus::contacts::pick(&fields)` opens the system's contact
+  picker and answers the contact the person picked (name, phone numbers, email and postal
+  addresses, only the fields asked for), or `None`. No permission is needed. Android through
+  the contacts application, the web through the Contact Picker API.
+
+- **NFC tags** (J934). `frus::nfc`: `scan()` reads the tags held to the device (identifier,
+  technologies, NDEF message), `write(&message)` writes to the next one (formatting a blank
+  tag), `availability()` and `open_settings()`. `NdefMessage` and `NdefRecord` read and write
+  NDEF, with text, address, media and external records. Android through the adapter's reader
+  mode, the web through Web NFC; `nfc` joins the permissions an application declares.
+
+- **Game controllers** (J933). `frus::gamepad`: `gamepads()`, `state(id)` and `watch()` for
+  events (connected, disconnected, pressed, released, a trigger changed, a stick moved), one
+  layout for every pad (face buttons named by position, sticks right and up positive, a round
+  dead zone). Windows through `Windows.Gaming.Input`, Linux through the kernel's event devices,
+  the web through the Gamepad API; Android, iOS and macOS answer `Unsupported` for now. Read
+  only while a watch lives.
+
+- **SVG blend modes and component transfers** (J932). A group's `mix-blend-mode` is drawn, the
+  picture then painted in a layer of its own so it blends with nothing outside it; `feBlend` in
+  every mode when the filter works in sRGB; `feComponentTransfer` when its functions are
+  straight lines (identity, linear, a two-value table), which covers the usual alpha fade in
+  any colour space.
+
+- **Lottie text animators** (J931). A text layer's animators are drawn: each character takes
+  the share a range selector gives it (start, end and offset, in percent or by index, over
+  characters, words or lines, square or ramped, eased) of a position, an anchor, a scale, a
+  rotation, an opacity and a fill colour, sampled every frame. Expression and random selectors
+  and the other properties are named by `Animation::unsupported`. `OutlinedLine` gains its
+  outlines glyph by glyph (`glyphs`). A Lottie file has no sweep gradient; the documentation no
+  longer lists it as missing.
+
+- **SVG patterns** (J930). A shape filled or stroked with a `<pattern>` is drawn: the tile's
+  shapes repeated as vectors wherever the tile meets the shape, in any units, with a `viewBox`
+  and a `patternTransform`, cut to the shape and, where the content overflows, to each tile.
+  Sharp at any size. A pattern of thousands of tiles per shape is still left out and named
+  `"pattern"`.
+
+- **Complex scripts checked as Android draws them** (J928). Devanagari and Thai in the faces
+  Android ships, loaded by frus's Android font loader from a stand-in `/system/fonts`, and
+  Arabic in the bundled Naskh face: tests for conjuncts, the reordered vowel sign, the reph,
+  stacked Thai marks, joined Arabic letters and the lam-alef ligature, and shaping goldens of
+  each script's glyphs and positions.
+- **Emoji where the platform has no emoji face** (J927). A new cargo feature,
+  `bundled-emoji` (off by default, about 1.9 MB), carries the monochrome Noto Emoji as the last
+  resort for an emoji: on the web, and on a Linux desktop with no emoji package, emoji were
+  empty boxes; with it they are drawn in the text's colour. A platform's colour face, or one
+  the application registers, still wins wherever there is one. The text guide now says where
+  emoji come from on each platform.
+- **`TwoDimensionalScrollView`** (J926). A grid of `rows` × `columns` cells that scrolls
+  both ways and builds only the cells in view, each at its row's height and its column's
+  width: one extent for all (`row_extent`, `column_extent`; 48 and 96 by default) or one per
+  index (`row_extents`, `column_extents`). A drag (diagonal too), the wheel and the keyboard
+  move it along both axes, with a scrollbar on each axis that scrolls. A grid of ten thousand
+  by ten thousand costs the cells on the screen. Widgets gain the `virtual_grid` hook.
+- **`Flow`** (J925). Children laid out once and painted where a function says, at paint
+  time: `FlowContext::paint_child(i, FlowTransform)` moves a child, scales and turns it about
+  a pivot (its top left by default) and fades it; a child never painted is not shown and
+  takes no presses. Moving them every frame lays nothing out again, for a fan of buttons or a
+  menu unfolding. The flow takes the room it is given (or `width`/`height`), cuts what is
+  painted past its edges unless `clip(false)`, and lays its children out at most its size
+  unless `child_constraints` says otherwise. Children stack in their order.
+- **The Apple-style context menu, `CupertinoContextMenu`** (J924). Held, the widget it
+  wraps is shown up to 1.15 times larger with rounded corners over a dimmed screen, with a
+  250-point sheet of `CupertinoContextMenuAction`s under it (beside it in landscape), placed
+  against the widget's start, middle or end after where it is on the screen and held inside
+  what the screen shows. A tap on the dimmed screen, Back or Escape closes it; the sheet
+  scrolls where the screen is too short. An action has a 16-point label, an optional 21-point
+  icon at its end, a semibold `default_action` and a red `destructive` look, and greys while
+  held. `preview` shows something else in the widget's stead. The open state lives in the
+  application, as a `CupertinoContextMenuState`.
+- **The Apple-style scrollbar, `CupertinoScrollbar`** (J923). Under an iOS or macOS theme
+  every scrollbar now takes the Apple style: a thumb 3 points thick and 3 clear of the edge
+  and of either end, corners of 1.5, at least 36 long, black at 35 % (white at 50 % in the
+  dark) whatever the pointer does, growing to 8 thick with corners of 4 in a tenth of a second
+  while it is held, and going 1.2 seconds after the area stops rather than 0.6.
+  `CupertinoScrollbar` asks for that style for a subtree on any platform, and shows the bars
+  even on a phone. `ScrollbarTheme` gains `cupertino`, `shown`, `main_axis_margin`,
+  `thickness_while_dragging`, `radius_while_dragging`, `time_to_fade` and `fade_duration`;
+  `Scrollable` carries the area's `scrollbar_timing`.
+- **`CupertinoFormSection` and `CupertinoFormRow`** (J922). The iOS form. A form section is a
+  `CupertinoListSection` for fields: edge to edge with no room under its rows, or
+  `inset_grouped` on a card 20 points in, its hairlines starting at the text and its header
+  and footer in 13-point grey. A form row puts a `prefix` label in front, its control at the
+  end of the line, and a `helper` line and a red `error` line under them; it has 20 points of
+  room before its content and 6 elsewhere, and turns round right to left. A section's card now
+  always spans the width its margin leaves, whatever its rows are.
+- **`CupertinoListSection` and `CupertinoListTile`** (J921). The iOS grouped list. A section is
+  edge to edge as in the Settings app (22 points of room above, a 13-point grey header,
+  hairlines across the width above and below the rows) or `inset_grouped` as in Notes and
+  Reminders (the rows on a card with 10-point corners, 20 points in from either side, under a
+  20-point bold header). Between rows a one-device-pixel hairline starts where a tile's text
+  does, past its leading icon unless `has_leading(false)`. A tile carries a leading widget in a
+  28-point box (30 `notched`), a title, a grey subtitle, grey additional information and a
+  trailing widget, each on one line, at least 44 points tall; one that can be tapped turns a
+  light grey while held, takes the focus and is announced as a button.
+  `CupertinoListTileChevron` is the grey chevron that ends a row which opens a page. Margins,
+  colours, corners, clipping and the hairlines' start are all overridable, and both follow the
+  dark theme and a right-to-left reading direction.
+- **Motion sensors** (J901, audit T-32). `frus::sensors::watch(sensor)` reads the
+  accelerometer (with or without gravity), the gyroscope, the magnetometer or the barometer as
+  it reports: `.interval()` caps the pace (`NORMAL`, `UI`, `GAME`), `next().await` answers a
+  `Reading` with `x`, `y`, `z` and a timestamp, and dropping the watch lets the sensor go.
+  Axes and units are the same everywhere (the device's own axes, m/s², rad/s, µT, hPa). Android
+  uses the `SensorManager` through the bundled dex, its readings pushed to Rust as they come;
+  Windows uses `Windows.Devices.Sensors`, converted from g and degrees; the web uses
+  `devicemotion` and the browser's `Magnetometer`, asking Safari's permission. macOS, iOS and
+  Linux answer `Unsupported` for now. `is_available(sensor)` says whether the device has one.
+- **Wider permissions** (J904). `Permission` gains `Bluetooth`, `Contacts`, `Calendar`,
+  `Photos`, `ActivityRecognition` and `LocationAlways`, and becomes `#[non_exhaustive]`;
+  `Permission::ALL` lists the ten. Android asks for the names its version knows
+  (`BLUETOOTH_SCAN` from 12, `READ_MEDIA_IMAGES` from 13, `ACTIVITY_RECOGNITION` from 10, …) and
+  reads `Granted` where a version has nothing to ask; the background location is asked after the
+  location. The web, Windows and Linux say honestly what they can give. The `frus` tool's
+  permissions table takes `bluetooth`, `contacts`, `calendar`, `photos`, `activity` and
+  `location_always`, writing the `Info.plist` reasons and the Android permissions of every
+  version. A `match` on `Permission` outside frus now needs a `_` arm.
+- **Recording sound** (J903, audit T-33). `AudioRecorder` (feature `audio`) records from the
+  microphone into an `.m4a` (AAC): `start(path).await`, `pause`, `resume`, `stop` → a
+  `Recording` with its `path`, `duration`, `player()` and `bytes()`, `cancel`, `elapsed()`
+  and an `amplitude()` level for a meter. Android uses `MediaRecorder` from the video's dex,
+  Windows `MediaCapture`, the web the browser's `MediaRecorder` (its own format, kept in
+  memory). macOS, iOS and Linux answer `Unsupported` for now. The guide becomes "Playing and
+  recording sound".
+
+- **Playing sound** (J902, audit T-33). `AudioPlayer` (feature `audio`) plays a sound from the
+  application's bytes, a file or the network: `play()` opens it if needed and plays, with
+  `pause`, `stop`, `seek_to`, `set_volume`, `set_looping`, `set_playback_speed`,
+  `initialize().await` to open ahead, and a `Listenable` value (`position`, `duration`,
+  `is_playing`, `progress()`...). It is the video's platform player with no picture (Android's
+  `MediaPlayer`, Windows's media engine, the page's media element), so it streams, seeks and
+  plays the platform's formats; macOS, iOS and Linux answer `Unsupported` for now. A new guide,
+  "Playing sound".
+- **Picking files and photos on every platform** (J907). `FilePicker` (feature `file-picker`)
+  shows the platform's own picker, and `pick().await` answers `PickedFile`s, each with a name, a
+  size, a type, `read()` and `save_to(path)`.
+  - Builders: `images()`, `videos()`, `media()`, `extensions(..)`, `multiple()`.
+  - **Android**: the document picker, or the photo picker for media from Android 13. It needs
+    no permission and runs through an 8.6 KB dex compiled in with the feature.
+  - **The web**: a file input.
+  - **The desktops**: the open dialog, from a waiting thread.
+
+  Cancelling is an empty list. Checked on a phone: two images picked, read and copied, and a
+  cancelled picker.
+- **Tooltip timing** (J911). `Tooltip` gains `wait_duration` (how long a mouse rests before the
+  bubble shows; none by default), `exit_duration` (how long it lingers after the mouse leaves;
+  0.1 s), `show_duration` (how long it stays after a finger lifts; 1.5 s) and `trigger_mode`:
+  `TooltipTriggerMode::LongPress` (the default), `Tap` for a child that does nothing else when
+  tapped, or `Manual`, with `Tooltip::open` showing it from the application. A touch anywhere
+  else hides a shown tooltip at once. All four have `TooltipTheme` fields. The runtime keeps one
+  small clock per tooltip, so an application needs no timer, and forgets it once the tooltip is
+  at rest. A tooltip round a child that is no press target (a bare icon, a
+  label) now shows at all, under a mouse and under a finger, and a hold inside a scroll view
+  now earns a tooltip. The test driver's frames now move the runtime's animation clock as the
+  window's frames do.
+
 - **Touch tooltips wait for a hold, not a tap** (J887). An icon-only control carries its label
   as a tooltip — a `BackButton`, a `CloseButton`, a `DrawerButton`, or anything wrapped in
   `Tooltip`. On a touch screen a finger hovers its target *while it is pressed*, so the tooltip
@@ -32,11 +278,7 @@ any release may break.
   hold and not on a tap; the press highlight is unaffected and shows at once, and a mouse still
   shows the tooltip the moment it hovers. The screen reader reads the label regardless. Verified
   on a device.
-- **`ListView::separated`** (J890). A virtualised list with a separator between each pair of
-  items — a divider, a gap, a date header — and none before the first or after the last, as the
-  reference's `ListView.separated`. `ListView::separated(count, item, separator)` builds item `i`
-  and the separator that follows it on demand, both of any extent, through the same virtualisation
-  as `ListView::builder` (only what is in view is built).
+
 - **Dio cookies: a persisted cookie keeps its creation time, and two-label public suffixes are
   guarded** (J889). A `PersistCookieJar` reloaded from its file now keeps each cookie's creation
   time instead of stamping it with the load time. The creation time orders cookies of equal path
@@ -46,6 +288,283 @@ any release may break.
   registry and have it sent to an unrelated `bank.co.uk`. The guarded set is a curated subset of
   the Public Suffix List (bundling the whole list, which is large and changes, would weigh on every
   app); a suffix outside it keeps the previous bare-label guard.
+- **`ListView::separated`** (J890). A virtualised list with a separator between each pair of
+  items — a divider, a gap, a date header — and none before the first or after the last, as the
+  reference's `ListView.separated`. `ListView::separated(count, item, separator)` builds item `i`
+  and the separator that follows it on demand, both of any extent, through the same virtualisation
+  as `ListView::builder` (only what is in view is built).
+- **`PresenceList::separated`** (J892). The animated keyed list (`PresenceList`, which already does
+  animated insert and remove — a removed item folds away where it was, the survivors close the gap,
+  new items arrive) gains a separator between each pair of items that animates with them: removing an
+  item folds the separator that followed it away too, and there is no separator after the last. The
+  animated counterpart of `ListView::separated`.
+- **`TweenAnimationBuilder`** (J893). The generic implicit animation: animate any `Lerp` value — an
+  `f32`, a `Color`, anything that interpolates — from `begin` to `end` and rebuild a child from the
+  current value, for a quantity none of the named `Animated*` widgets covers (a count, a custom
+  blend, a gauge's needle). A change of target rebases from the value shown now, so a moving target
+  is continuous rather than a jump. The reference's `TweenAnimationBuilder`.
+- **Form autovalidate** (J894). `form::AutovalidateMode` (`OnSubmit` by default, `Always`,
+  `OnInteraction`) decides when a field's error is **shown**, so a blank form no longer lights up
+  before the reader has done anything. `Form::autovalidate(mode)`, `submitted(bool)` and
+  `interacted(keys)` configure it, and `visible_error`, `visible_errors` and
+  `first_visible_invalid` are the gated counterparts to feed the UI. `is_valid`, `error`, `errors`
+  and `first_invalid` are unchanged: they still report the true validity.
+- **Preferred orientations** (J895). `PreferredOrientations::new(orientations, child)` says which
+  ways up the screen may be held while a subtree is shown: lock an app to portrait, or let a video
+  page go landscape. `DeviceOrientation` names the four ways a device is held. The innermost one
+  shown wins, so a page can override the app, and when it leaves the next one out applies again.
+  On Android it becomes `Activity.setRequestedOrientation`, using the same mapping as the
+  reference. Until a preference is declared nothing is sent, so a manifest orientation is left
+  alone. Desktop and web have no orientation to hold. Verified on a device.
+- **Geolocation** (J896). `frus::geolocation::current_position()` reads where the device is,
+  and `watch_position()` gives each new position as it changes until the watch is dropped:
+  latitude, longitude, accuracy, and the altitude, speed and heading when the platform knows
+  them. Reading does not ask for the permission: ask with `Permission::Location.request()`
+  first, or the read answers `LocationError::PermissionDenied`. A location the person turned
+  off answers `ServiceDisabled`. On Android the satellite and the network providers are
+  listened to together, and a read that hears nothing fresh within 15 seconds settles for the
+  newest fix a provider still holds. The web uses the browser's `navigator.geolocation`. The
+  desktops and iOS answer `Unsupported` for now. Checked on an Android phone: a network fix and
+  then a satellite fix, location turned off, permission refused, and the providers let go of
+  once the watch is dropped. Closes T-30 of the audit.
+- **The scaffold's body keeps clear of the side bars** (J897). On a phone turned to landscape
+  the navigation bar sits on one side, and a page's body used to run under it, hiding the end
+  of its lines and the edges of its cards behind the navigation buttons. The body is now placed
+  inside the side insets, as the app bar and the bottom bar already were, and is told there is
+  nothing left to avoid there. The background still runs edge to edge.
+  `Scaffold::extend_body_sides(true)` runs the body under the side bars as before, for a map or
+  a full-bleed image. Found on an Android device in landscape.
+- **Fix: a shrink-wrapped scroll view clipped its wrapping content** (J888). A
+  `SingleChildScrollView` that sizes its scroll axis to its content — one whose content is
+  shorter than the room it is given, such as a `Scaffold` body — measured that content with its
+  cross axis left free, so a paragraph that wraps was measured at its unwrapped, one-line height.
+  The viewport was then sized a line or more too short, and the paragraph's lower lines, and any
+  child the layout placed after it, fell outside the content clip and were never drawn — with no
+  way to scroll to them, because the view believed its content ended higher up. The measure now
+  holds the content to the width it is drawn at, exactly as the paint does, so a wrapping `Text`
+  reports its true height and the viewport grows to hold all of it. That width is what the
+  view's own padding leaves, not the whole box, so a padded page no longer loses its last line
+  either. Found on an Android device (a
+  cancelled-request detail line that simply never appeared, and a list card's subtitle clipped
+  off); the underlying layout was wrong on every platform, and a desktop test now guards it.
+- **System bars: hidden, divided, scrimmed, and painted for real** (J898).
+  `frus::system_chrome::set_enabled_system_ui_mode(SystemUiMode)` hides and shows the system bars:
+  `EdgeToEdge` (the default), `Immersive`, `ImmersiveSticky`, `LeanBack`, or
+  `Manual { status_bar, navigation_bar }`. The mode is set again whenever the window gets the
+  focus back. A hidden bar gives its room back: the insets drop to zero on that side at once, and
+  a bar that comes back is not mistaken for a keyboard. `SystemUiOverlayStyle` gains
+  `navigation_bar_divider_color`, `navigation_bar_contrast_enforced` and
+  `status_bar_contrast_enforced`, all left to the platform unless stated. **Fixed: no bar colour
+  had ever shown on Android.** The window's own views paint bar colours, and a `NativeActivity`
+  never draws them, so the shell now paints a stated colour, the divider and the contrast scrim
+  over its frame in each bar's strip. With nothing stated, nothing changes. Android only; the
+  other platforms accept the calls and do nothing. `SystemBars` has three new fields.
+- **Dio checks certificates against Android's trust store** (J899). On Android, `dio` now
+  asks the platform's trust manager about a server's chain, through a bridge of frus's own,
+  instead of a bundled copy of the Mozilla roots. That means the system's certificates, plus
+  the person's where the network security configuration accepts them, and that configuration's
+  per-domain rules. The host name and signatures stay with rustls. **Fixed:** with a
+  bad-certificate hook and no pin, the hook was asked about every certificate on Android, even
+  trusted ones, and a refusing hook failed every request. Where the platform cannot be asked (a
+  run without an activity), the bundled roots still judge. No Kotlin, no Gradle step, no second
+  `jni`.
+- **Local authentication** (J900, audit T-31). `frus::local_auth` asks the system to check that
+  the person holding the device is its owner, a fingerprint, a face or the screen lock, before
+  something sensitive: `LocalAuth::new(reason).authenticate().await` (with `title`, `subtitle`,
+  `cancel_label`, `biometric_only`, `confirmation_required`), `availability()`,
+  `is_device_supported()`, `available_biometrics()` and `stop_authentication()`, answering a
+  `LocalAuthError` (`Cancelled`, `NotEnrolled`, `LockedOut`, `Timeout`, `Busy`...). On Android 9
+  and later it is the platform's `BiometricPrompt` through the bundled dex, no support library,
+  with the screen lock standing in from Android 10; on Windows it is Windows Hello, its dialog
+  attached to the application's window. Other platforms answer `Unsupported` for now. The CLI's
+  permission table gains `biometrics = "…"`, which adds `USE_BIOMETRIC` to the Android manifest
+  and writes `NSFaceIDUsageDescription` on Apple platforms.
+- **The text magnifier** (J910). While a finger drags a selection handle — a text field's or a
+  `SelectionArea`'s — on Android and iOS, a lens above it shows the text under the finger
+  enlarged, placed by the platform's rule (centred on the finger but not past the text, above the
+  line, kept on screen). Android's look is a pill enlarging by a quarter with a soft shadow;
+  iOS's a ringed lens. `theme.widgets.text_selection.magnifier` (`MagnifierTheme`) turns it off
+  or changes it through a `MagnifierStyle`; `place_magnifier` and `paint_magnifier` are public
+  for a custom selection gesture.
+
+- **`AnimatedImage`** (J909) plays an animated GIF, WebP or PNG: `AnimatedImage::memory(bytes)`
+  or `::network(url)`, each frame shown for the file's own delay, looping by default
+  (`repeat(false)`, `speed`, `animate(false)`), sized and fitted like `Image`. The frames are
+  decoded once per process for a source and a size, at the size shown, off the interface's
+  thread. `Image` still shows the first frame, and says once in the console that
+  `AnimatedImage` plays it.
+
+- **GIF and WebP pictures, and the frames of an animation** (J908). The new `gif` and `webp`
+  features (off by default, on `frus`, `frus-widgets` and `frus-image`) let `Image` show those
+  formats; without them, a GIF or WebP is refused with a console message naming the feature to
+  turn on, and AVIF/HEIC are refused by name. `frus_image::decode_frames_at` gives every frame
+  of an animated GIF, WebP or PNG (APNG), each composed and downsampled as it is decoded, with
+  its delay (10 ms or less read as 100 ms, as browsers do), within a 192 MiB memory limit;
+  `is_animated` says whether a picture has more than one frame. SVG pictures draw embedded GIF
+  and WebP bitmaps when the build has the decoder.
+- **NestedScrollView** (J912). Collapsing headers over a body that scrolls on its own — a
+  profile whose banner folds away as its tabs of posts scroll. `NestedScrollView::new()
+  .header(sliver).body(widget)`; the body gets the viewport less what the pinned headers keep.
+  Every scroll area in the body shares its gestures with the view: pushing the content on
+  collapses the headers before the list moves, pulling it back brings the list to its start
+  before the headers come out, by finger, wheel and fling alike. `split_nested_scroll` is the
+  rule, public for anyone coordinating scrolls of their own.
+
+- **`CupertinoSlider`** (J913). The Apple-style slider: a 2-pixel track, covered up to the
+  thumb in the theme's primary colour, and a white 28-pixel thumb with the platform's shadows.
+  Only a press on the thumb starts a drag, which moves the value by its own length; with
+  `divisions` the value snaps and the thumb eases to it. `range`, `on_change`,
+  `on_change_start`, `on_change_end`, colours and width can all be set; arrows move it a step.
+- **`CupertinoSearchTextField`** (J915). The Apple-style search field: a `CupertinoTextField` in
+  a grey pill (the tertiary system fill) with 9-pixel corners and no border, a magnifier before
+  the query, a filled clear circle after it while there is one, the localized "Search" as its
+  placeholder and *Search* on the keyboard's action key. The circle sends the empty query, or
+  `on_suffix_tap`'s message. The icons grow with the text scale; each icon, its insets, colour
+  and size, the fill, corners and padding can be changed. `CupertinoTextField` gains
+  `padding_symmetric`.
+- **`TextFieldStyle::hint_color`** (J915). The placeholder's colour. `TextField` used to paint
+  its placeholder in the theme's muted colour whatever the style said, so
+  `CupertinoTextField`'s placeholder style and the `SearchBar`'s hint style had no effect on
+  the colour; both now take. Unset, the hint stays muted.
+- **`CupertinoTextField`** (J914). The Apple-style text field: a white box (black in the dark)
+  with 5-pixel corners and a hairline border, the text padded by 7 in the theme's 17-pixel type,
+  a grey placeholder and a caret in the primary colour. A prefix, a suffix and a clear button
+  each show always, never, only with text or only without (`OverlayVisibilityMode`); the clear
+  button sends the empty text. `borderless`, the fill, border, corners, padding and type can be
+  set, and `field(|f| ...)` reaches everything else a `TextField` does. `TextFieldStyle` gains
+  `padding_y`.
+- **Tap regions, and a keyboard told of outside changes** (J959). A widget can be a tap
+  region (`Widget::tap_region`): while a field inside it holds the focus, a tap anywhere in its
+  box is not a tap outside the field. `CupertinoTextField` is one, so its clear button empties
+  the field and leaves it focused, its keyboard up. On Android, a focused field whose text the
+  application changes starts the keyboard again on the new text, so a predicting keyboard no
+  longer types its stale copy of the field back in.
+- **`CupertinoTimerPicker`** (J919). The iOS wheels for a duration: hours, minutes and seconds
+  (`CupertinoTimerPickerMode::Hms`), or hours and minutes, or minutes and seconds. Hours stop at
+  0 and 23, minutes and seconds go round in steps of `minute_interval` and `second_interval`,
+  and each wheel's unit ("hours", "min.", "sec.", in the reader's language and number) is
+  written beside its middle row. Controlled by the `Duration` it shows; `on_changed` sends each
+  duration a wheel reaches. It shares narrower room between its wheels and sits where
+  `alignment` puts it in wider room. `Localizations` gains `timer_picker_hour_label`,
+  `timer_picker_minute_label` and `timer_picker_second_label`.
+- **`CupertinoDatePicker` tells the time** (J918). `CupertinoDatePickerMode::Time` shows an
+  hour, a minute and AM/PM; `DateAndTime` adds a date column ("Fri Aug 31", or "Today") before
+  them, in the order the language puts them (`Localizations::date_picker_date_time_order`, the
+  new `DatePickerDateTimeOrder`). On the twelve-hour clock the hour wheel turns AM into PM past
+  11, as the platform's does; `use_24h_format(true)` drops the AM/PM column. `time(hour,
+  minute)` sets the time shown, `minute_interval` the minute wheel's step, and
+  `minimum_date_time`/`maximum_date_time` bound it to the minute, greying and never resting on
+  what is outside. The new `DateAndTime` is what `on_date_time_changed` sends, in every mode.
+  `Localizations` gains `date_picker_hour`, `date_picker_minute` and
+  `date_picker_medium_date`.
+- **`CupertinoDatePicker`** (J917). The iOS date wheels: day, month and year columns in the
+  locale's order (`Localizations::date_picker_date_order`, overridable with `date_order`), or a
+  month and a year (`CupertinoDatePickerMode::MonthYear`). Each column is as wide as its widest
+  row, the outer ones sharing what is left, tilted off the picker's axis like the platform's, its
+  middle row magnified under one grey band shared by all. A date outside
+  `minimum_date`/`maximum_date` is drawn grey and never rested on: the wheel settles on the
+  nearest valid row, and February brings the 31st back to the 28th. Optional weekday on the
+  day (`show_day_of_week`), a year range, a background and the row height and picker height can
+  be changed. The time modes follow.
+- **A date picker's day wheel has the month's days only** (J961). February's ends at the 28th,
+  or the 29th in a leap year, and goes round to the 1st; the 29th to the 31st are no longer on
+  the wheel in grey. A month of another length opens a day wheel of its own on the day, so the
+  31st of January turned to February shows the 28th at once. Dates outside the bounds stay grey.
+- **Wheel rows can be tilted, magnified and kept to a range** (J917). `ListWheel` and
+  `CupertinoPicker` gain `off_axis_fraction`, `magnification` (the band's rows drawn larger,
+  flat) and `rest_rows(first, last)` (a wheel that never comes to rest outside those rows, a
+  looping one on every turn). `PagedView::rest` and the new `RestRows` carry that range to the
+  runtime, and `ScrollPhysics::item_ballistic_resting` settles a fling on the nearest row it
+  allows. A struct literal of `PageSnap` needs a `rest` field.
+- **`Localizations` names a date picker's parts** (J917): `date_picker_date_order` (the new
+  `DatePickerDateOrder`), `date_picker_day_of_month`, `date_picker_month` and
+  `date_picker_year`, with English defaults and the seven built-in languages filled in.
+- **A wheel a `LayoutBuilder` built reports its changes** (J917). The shell looked up the
+  widget behind a page change or a scroll in the retained tree only, so a wheel, paged view or
+  list built at layout time turned under the finger but never sent `on_selected`,
+  `on_page_changed` or `on_scroll`. It now also looks among what the frame built, and so do the
+  dismissal reports (`on_dismissed`, `on_sheet_dismissed`).
+- **`CupertinoPicker`** (J916). The iOS wheel of choices: rows built by index in the theme's
+  picker type, packed 1.45 times tighter round a cylinder 1.07 times the picker's height, dimmed
+  to 44.7 % outside the middle row's band, and a grey band with rounded ends across the middle
+  (`CupertinoPickerDefaultSelectionOverlay`, its ends uncapped for pickers side by side). It is
+  controlled like `ListWheel`; a tapped row is chosen too. The band can be replaced or left out,
+  and the fill, curve, packing, dimming, height and haptic ticks can be changed.
+- **`ListWheel` turns its rows as the reference's wheel does** (J916). A row at the viewport's
+  edge now turns to where the cylinder meets that edge, so the drawn wheel fills its window;
+  before, the turn followed the arc length and the cylinder fell short of the edges. Unsqueezed
+  wheels therefore spread their middle rows a little and show fewer rows. `WheelGeometry` gains
+  `squeeze` and `off_centre_opacity` (and `ListWheel` the builders of the same names), and
+  `horizon`; a struct literal of `WheelGeometry` needs `..Default::default()`.
+- **A page or a kept item asked for in a build glides at once** (J960). A wheel, a page view
+  or a tab bar told of a new choice by the build of the frame was only given its glide at the
+  next frame, whose start reads the regions the build made; with nothing else moving, a phone
+  draws no next frame, so a tapped picker row was chosen and the wheel stood still. The frame
+  now honours the request after its walk too and asks for the frames of the glide.
+  `Runtime::sync_pages` and `Runtime::sync_visible` answer whether a glide started.
+- **`CupertinoSlidingSegmentedControl`** (J920). The iOS segmented control: segments side by
+  side on a grey rounded track, equally wide, a white thumb under the chosen one that slides on
+  a spring to the next. A tap chooses a segment; a drag carries the thumb from segment to
+  segment, shrunk a little while held, and letting go chooses where it rests. The hairlines
+  between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
+  `disabled_segments` greys some out. Every label is measured semibold, chosen or not, so
+  choosing a segment never changes the control's width (J969, found on a phone). `momentary(true)` keeps no thumb, for segments that are
+  actions. Thumb and track colours and the padding are overridable.
+- **A window whose display server went away keeps its place** (audit T-23). When the Wayland
+  compositor or the X server ends, `run` keeps the placement it last noted for the next launch,
+  as a normal close does, and the platform guide says what happens: the window goes with the
+  connection, and `run` returns an error that says so.
+- **`Widget::paint_theme_override`** (J969). The theme a subtree is painted under, given the
+  one it was laid out under: a box sized for one look and drawn in another, as a label
+  measured in its boldest weight and painted in the weight it has now. Layout, hit testing and
+  the relayout cache never see it; transparent wrappers forward it.
+- **`frus::embed_asset!`** (J968, audit T-105). A file of the application, named from the
+  crate's root, compiled in as the `&'static [u8]` `Image::memory`, `SvgPicture::memory`,
+  `Lottie::memory` and `VideoPlayerController::asset` take; `embed_asset!("…", obfuscate)`
+  stores it encrypted with `obfuscated!`'s per-build key and decrypts it once, on first use.
+  Obfuscation, not secrecy; a video player still writes its clip to the cache folder. The
+  hardening check embeds an SVG holding a sentinel: absent from the obfuscated release
+  executable and `.wasm`.
+- **Obfuscated build values** (J967, audit T-102). `#[obfuscate]` on a `#[frus::env]` text
+  field, or `#[frus::env(obfuscate)]` for every one, stores the value encrypted with a per-build
+  key (`obfuscated!`'s, pinned by `FRUS_OBFUSCATION_SEED`) and decrypts it on first access, so
+  `strings` on the binary does not find it; such a field has no associated constant. Obfuscation,
+  not secrecy: the key ships in the binary. `scripts/strings-hardening-check.sh` checks a define
+  is absent from the release executable and `.wasm`.
+- **`frus env init` and `frus env check`** (J966, audit T-103 and T-104). `init` reads the
+  `#[frus::env]` structs in `src/` and writes `.env.example`, every key with no value (those
+  with a default or an `Option` commented out), and adds `.env`, `.env.*` and `!.env.example`
+  to `.gitignore`, as `frus create` now does. `check` gives every flavor (or `--flavor`'s, with
+  `--define` and `--define-from-file` for what CI holds) the values its build would get, names
+  each required key none gives and each value the build would refuse, and fails if there is one.
+- **The project's `.env` files** (J965, audit T-101). `frus run` and `frus build` read a `.env`
+  beside `Cargo.toml` for every build, then `.env.<flavor>` for `--flavor <flavor>` (`.env.dev`
+  or `.env.development`, `.env.prod` or `.env.production`), with no flag, and say which files
+  they read. A key given twice: a flavor's `defines`, then `.env`, then `.env.<flavor>`, then
+  `--define-from-file`, then `--define`, the later winning.
+- **`#[frus::env]`: the build's defines, typed** (J964, audit T-100). A struct whose fields are
+  read from `frus run --define KEY=VALUE` (a flavor's `defines`, `--define-from-file`), each from
+  the key of its name in capitals (`#[key("…")]` otherwise): a `&'static str`, a `String`, a
+  `bool`, an integer, a float, or an `Option` of one, with `#[default("…")]`. A key that is not
+  given, or a value that is not of the field's type, is a compile error naming the key.
+  `Env::get()` is the whole struct; every field but a `String` or a float is also a constant
+  (`Env::API_URL`).
+- **The body sensors and the heart rate** (J963, audit T-38). `Permission::BodySensors` asks for
+  Android's `BODY_SENSORS` (`Unavailable` on Windows, Linux and the web), and
+  `Sensor::HeartRate` reads a heart rate monitor in beats per minute
+  (`Reading::beats_per_minute`), a reading on each change, none taken with no contact with the
+  skin. Without the permission the watch ends with `PermissionDenied`; Windows and the web
+  answer `Unsupported`. `body_sensors` in the permissions table writes `BODY_SENSORS` and
+  `NSHealthShareUsageDescription`.
+- **The missing-glyph test holds where Unifont is installed** (J962). `frus-text`'s test that a
+  character no font has is named once used U+0378, unassigned but drawn as a placeholder by
+  Unifont's sample fonts, so it failed on a Linux machine with them. It uses the noncharacter
+  U+1FFFE, which no font has.
+- **The text fork's guard reads its README and counts its marks** (J929). A test lists each
+  change `frus-cosmic-text` makes to cosmic-text, where it is made and the tests that catch its
+  loss, and checks the README describes exactly those and the lines marked `frus` per file add
+  up. It found a change the README did not list, the CR LF fix, now listed.
+
 - **Dio: cookies, certificate pinning and the finale** (J875). A `CookieJar` and a
   `cookie_manager(jar)` interceptor send a request's cookies and store a response's, following
   the RFC 6265 domain, path, `Secure` and expiry rules a browser does; `DefaultCookieJar` keeps
@@ -114,11 +633,6 @@ any release may break.
   connection step, redirects hidden, no certificate hook) are documented. Paths are
   percent-encoded as needed. `close(force)`. `Request` and `fetch` are unchanged.
 
-- **`PresenceList::separated`** (J892). The animated keyed list (`PresenceList`, which already does
-  animated insert and remove — a removed item folds away where it was, the survivors close the gap,
-  new items arrive) gains a separator between each pair of items that animates with them: removing an
-  item folds the separator that followed it away too, and there is no separator after the last. The
-  animated counterpart of `ListView::separated`.
 - **What `frus create` makes starts at version 1.0.0** (J869). An application, a package
   (`--template package`) and a plugin (`--template plugin`) were made at `0.1.0`; they now
   start at `1.0.0`, and the application's README gives its release commands and file names

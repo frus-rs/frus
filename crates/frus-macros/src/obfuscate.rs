@@ -116,11 +116,49 @@ fn pinned_seed(pin: &str, plaintext: &[u8]) -> u64 {
 /// is exactly what this is meant to prevent (seen with fat LTO on a native release; the `.wasm`
 /// did not fold it, but must not be relied on to). `black_box` makes the two opaque to the
 /// optimiser, so the plaintext is only ever computed at runtime.
-fn reveal_block(value: &str) -> TokenStream {
-    let plaintext = value.as_bytes();
+pub(crate) fn reveal_block(value: &str) -> TokenStream {
+    let decode = decode(value.as_bytes());
+    quote! {
+        {
+            #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+            fn frus_reveal() -> &'static str {
+                static CELL: ::std::sync::OnceLock<::std::string::String> =
+                    ::std::sync::OnceLock::new();
+                CELL.get_or_init(|| {
+                    let plain: ::std::vec::Vec<u8> = #decode;
+                    ::std::string::String::from_utf8(plain).unwrap_or_default()
+                })
+                .as_str()
+            }
+            frus_reveal()
+        }
+    }
+}
+
+/// The same for bytes (milestone 968, `embed_asset!`): a block that decrypts once and evaluates
+/// to a `&'static [u8]`. `tracked` is put in front of it: what makes cargo build again when the
+/// source changes, and nothing the binary keeps.
+pub(crate) fn reveal_bytes_block(plaintext: &[u8], tracked: TokenStream) -> TokenStream {
+    let decode = decode(plaintext);
+    quote! {
+        {
+            #tracked
+            #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+            fn frus_reveal() -> &'static [u8] {
+                static CELL: ::std::sync::OnceLock<::std::vec::Vec<u8>> =
+                    ::std::sync::OnceLock::new();
+                CELL.get_or_init(|| #decode).as_slice()
+            }
+            frus_reveal()
+        }
+    }
+}
+
+/// An expression that decrypts `plaintext`'s cipher into a `Vec<u8>` at run time: the cipher as a
+/// byte string, the key in four parts, both through `black_box` (see [`reveal_block`]).
+fn decode(plaintext: &[u8]) -> TokenStream {
     let seed = seed_for(plaintext);
-    let cipher = xor_stream(plaintext, seed);
-    let bytes = cipher.iter().map(|byte| Literal::u8_suffixed(*byte));
+    let cipher = Literal::byte_string(&xor_stream(plaintext, seed));
 
     let part0 = Literal::u64_suffixed(seed & 0xffff);
     let part1 = Literal::u64_suffixed((seed >> 16) & 0xffff);
@@ -129,40 +167,28 @@ fn reveal_block(value: &str) -> TokenStream {
 
     quote! {
         {
-            #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
-            fn frus_reveal() -> &'static str {
-                static CELL: ::std::sync::OnceLock<::std::string::String> =
-                    ::std::sync::OnceLock::new();
-                CELL.get_or_init(|| {
-                    const CIPHER: &[u8] = &[#(#bytes),*];
-                    let part0: u64 = #part0;
-                    let part1: u64 = #part1;
-                    let part2: u64 = #part2;
-                    let part3: u64 = #part3;
-                    // `black_box` on both the key and the cipher stops the optimiser from
-                    // evaluating the decode at compile time and baking the plaintext back into
-                    // the binary.
-                    let seed: u64 = ::std::hint::black_box(
-                        part0 | (part1 << 16) | (part2 << 32) | (part3 << 48),
-                    );
-                    let cipher: &[u8] = ::std::hint::black_box(CIPHER);
-                    let mut state: u64 = seed;
-                    let plain: ::std::vec::Vec<u8> = cipher
-                        .iter()
-                        .map(|&byte| {
-                            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15_u64);
-                            let mut z: u64 = state;
-                            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9_u64);
-                            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB_u64);
-                            z ^= z >> 31;
-                            byte ^ (z as u8)
-                        })
-                        .collect();
-                    ::std::string::String::from_utf8(plain).unwrap_or_default()
+            const CIPHER: &[u8] = #cipher;
+            let part0: u64 = #part0;
+            let part1: u64 = #part1;
+            let part2: u64 = #part2;
+            let part3: u64 = #part3;
+            // `black_box` on both the key and the cipher stops the optimiser from evaluating the
+            // decode at compile time and baking the plaintext back into the binary.
+            let seed: u64 =
+                ::std::hint::black_box(part0 | (part1 << 16) | (part2 << 32) | (part3 << 48));
+            let cipher: &[u8] = ::std::hint::black_box(CIPHER);
+            let mut state: u64 = seed;
+            cipher
+                .iter()
+                .map(|&byte| {
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15_u64);
+                    let mut z: u64 = state;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9_u64);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB_u64);
+                    z ^= z >> 31;
+                    byte ^ (z as u8)
                 })
-                .as_str()
-            }
-            frus_reveal()
+                .collect::<::std::vec::Vec<u8>>()
         }
     }
 }

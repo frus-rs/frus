@@ -805,6 +805,7 @@ impl Walk<'_> {
         // Only *whether*, never *what*: this asks if the widget windows its
         // children at all, and a size it will not read is the honest argument.
         || widget.virtual_list(frus_core::Size::ZERO).is_some()
+        || widget.virtual_grid().is_some()
         || widget.sliver_view().is_some()
         || widget.page_view().is_some()
         || widget.overflow_box().is_some()

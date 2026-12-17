@@ -40,9 +40,14 @@ fn reference(source: &str) -> Snapshot {
 /// renderers would otherwise differ by the space they mix in (milestone 437), not by what
 /// they drew.
 fn reference_in_linear_light(source: &str) -> Snapshot {
+    reference_in_linear_light_at(source, SIZE)
+}
+
+/// As [`reference_in_linear_light`], `size` pixels a side.
+fn reference_in_linear_light_at(source: &str, size: u32) -> Snapshot {
     let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default()).unwrap();
-    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).unwrap();
-    let scale = SIZE as f32 / tree.size().width();
+    let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
+    let scale = size as f32 / tree.size().width();
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
@@ -77,27 +82,32 @@ fn reference_in_linear_light(source: &str) -> Snapshot {
         rgba.push(255);
     }
     Snapshot {
-        width: SIZE,
-        height: SIZE,
+        width: size,
+        height: size,
         rgba,
     }
 }
 
 /// frus's picture of `source` on white, or `None` without a GPU.
 fn painted(source: &str) -> Option<Snapshot> {
+    painted_at(source, SIZE)
+}
+
+/// As [`painted`], `size` pixels a side.
+fn painted_at(source: &str, size: u32) -> Option<Snapshot> {
     let svg = Svg::parse(source.as_bytes()).unwrap();
     assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
     let mut scene = Scene::new();
-    scene.set_clip(Rect::new(0.0, 0.0, SIZE as f32, SIZE as f32));
+    scene.set_clip(Rect::new(0.0, 0.0, size as f32, size as f32));
     svg.paint(
         &mut scene,
-        Rect::new(0.0, 0.0, SIZE as f32, SIZE as f32),
+        Rect::new(0.0, 0.0, size as f32, size as f32),
         BoxFit::Contain,
         AlignmentGeometry::Physical(Alignment::CENTER),
         None,
         1.0,
     );
-    render_scene(&scene, SIZE, SIZE, Color::WHITE)
+    render_scene(&scene, size, size, Color::WHITE)
 }
 
 /// Fewer than 2 % of the pixels may differ by more than 40 levels on a channel: the
@@ -112,11 +122,15 @@ fn matches_the_reference_in_linear_light(name: &str, source: &str) {
 }
 
 fn agrees(name: &str, source: &str, theirs: Snapshot) {
-    let Some(ours) = painted(source) else {
+    agrees_at(name, source, SIZE, theirs);
+}
+
+fn agrees_at(name: &str, source: &str, size: u32, theirs: Snapshot) {
+    let Some(ours) = painted_at(source, size) else {
         return;
     };
     let off = ours.diff_count(&theirs, 40);
-    let limit = (SIZE * SIZE) as usize / 50;
+    let limit = (size * size) as usize / 50;
     if off > limit {
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("svg");
         ours.write_png(dir.join(format!("{name}.frus.png")));
@@ -533,4 +547,175 @@ fn text_matches_the_reference_in_the_same_font() {
           </g>
         </svg>"##;
     agrees("text", source, reference_with_dejavu(source));
+}
+
+/// **Patterns** (milestone 930): a tile drawn again wherever it repeats over the shape, cut to
+/// the shape.
+///
+/// The reference draws a tile once into a bitmap of whole pixels and repeats the bitmap, so a
+/// tile 25.6 pixels wide repeats every 26 and drifts from where it belongs; frus repeats the
+/// vectors at the exact period. Every tile here is a whole number of pixels on the canvas
+/// (the picture is drawn 1.6 times its units) so the two agree. A checkerboard in the picture's units over a rectangle, and the same tile turned
+/// by `patternTransform` over a circle.
+#[test]
+fn patterns_in_user_space_straight_and_turned() {
+    matches_the_reference(
+        "pattern_user_space",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="checks" width="10" height="10" patternUnits="userSpaceOnUse">
+              <rect width="5" height="5" fill="#3949ab"/>
+              <rect x="5" y="5" width="5" height="5" fill="#e53935"/></pattern>
+            <pattern id="turned" href="#checks" patternTransform="translate(3 2) rotate(30)"/>
+          </defs>
+          <rect x="5" y="5" width="50" height="40" fill="url(#checks)"/>
+          <circle cx="65" cy="68" r="28" fill="url(#turned)"/>
+        </svg>"##,
+    );
+}
+
+/// **A pattern sized by its shape**: `patternUnits="objectBoundingBox"` (the default) gives the
+/// tile as fractions of the shape's box, and `patternContentUnits="objectBoundingBox"` the
+/// content too, which the parser fits after the fact; and a `viewBox` that scales the content
+/// into the tile.
+#[test]
+fn patterns_sized_by_their_shape_and_by_a_view_box() {
+    matches_the_reference(
+        "pattern_bounding_box",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="stripes" width="0.25" height="0.5" patternContentUnits="objectBoundingBox">
+              <rect width="0.125" height="0.5" fill="#00897b"/></pattern>
+            <pattern id="dots" width="12.5" height="12.5" patternUnits="userSpaceOnUse" viewBox="0 0 4 4">
+              <circle cx="2" cy="2" r="1.5" fill="#8e24aa"/></pattern>
+          </defs>
+          <rect x="5" y="5" width="60" height="40" fill="url(#stripes)"/>
+          <rect x="10" y="52" width="85" height="43" fill="url(#dots)"/>
+        </svg>"##,
+    );
+}
+
+/// **A tile's content past its rectangle is cut off**, and a pattern paints a stroke too.
+#[test]
+fn a_pattern_cuts_its_tile_and_paints_a_stroke() {
+    matches_the_reference(
+        "pattern_overflow_stroke",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <pattern id="big" width="15" height="15" patternUnits="userSpaceOnUse">
+              <circle cx="7.5" cy="7.5" r="10.5" fill="#fb8c00"/>
+              <rect x="3.75" y="3.75" width="7.5" height="7.5" fill="#1e88e5"/></pattern>
+          </defs>
+          <rect x="4" y="4" width="56" height="56" fill="url(#big)"/>
+          <circle cx="70" cy="72" r="20" fill="none" stroke="url(#big)" stroke-width="10"/>
+        </svg>"##,
+    );
+}
+
+/// **Groups blending with what is under them** (milestone 932): `mix-blend-mode` on four
+/// groups over a gradient, each blending only with the picture.
+#[test]
+fn groups_blend_with_what_is_under_them() {
+    matches_the_reference(
+        "group_blend_modes",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs><linearGradient id="g"><stop offset="0" stop-color="#1e88e5"/>
+            <stop offset="1" stop-color="#fdd835"/></linearGradient></defs>
+          <rect width="100" height="100" fill="url(#g)"/>
+          <g style="mix-blend-mode:multiply"><circle cx="28" cy="28" r="20" fill="#e53935"/></g>
+          <g style="mix-blend-mode:screen"><circle cx="72" cy="28" r="20" fill="#43a047"/></g>
+          <g style="mix-blend-mode:difference"><circle cx="28" cy="72" r="20" fill="#ffffff"/></g>
+          <g style="mix-blend-mode:darken"><circle cx="72" cy="72" r="20" fill="#8e24aa"/></g>
+        </svg>"##,
+    );
+}
+
+/// **`feBlend` and `feComponentTransfer` in sRGB**: a square multiplied with a flood, and one
+/// whose channels are scaled and shifted, and faded by its alpha function.
+#[test]
+fn blend_and_component_transfer_filters() {
+    matches_the_reference(
+        "blend_transfer",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="mul" color-interpolation-filters="sRGB">
+              <feFlood flood-color="#fdd835" result="f"/>
+              <feBlend in="SourceGraphic" in2="f" mode="multiply"/></filter>
+            <filter id="ct" color-interpolation-filters="sRGB">
+              <feComponentTransfer>
+                <feFuncR type="linear" slope="0.5" intercept="0.25"/>
+                <feFuncG type="table" tableValues="1 0"/>
+                <feFuncB type="identity"/>
+                <feFuncA type="linear" slope="0.6"/></feComponentTransfer></filter>
+          </defs>
+          <rect x="10" y="10" width="35" height="80" fill="#1e88e5" filter="url(#mul)"/>
+          <rect x="55" y="10" width="35" height="80" fill="#e53935" filter="url(#ct)"/>
+        </svg>"##,
+    );
+}
+
+/// **Filters that work on pixels, drawn as bitmaps** (milestone 939): turbulence, lighting,
+/// a convolution, a displacement map, arithmetic compositing and a blend in linear light,
+/// one of them in a turned group, among shapes that stay vectors.
+#[test]
+fn pixel_filters_drawn_as_bitmaps() {
+    // At the bitmap's own fineness, 5.12 pixels a unit: lighting and displacement work on
+    // pixels, and come out otherwise at another one, in the reference renderer as in browsers.
+    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="noise" x="0" y="0" width="1" height="1">
+              <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="3"/>
+              <feComposite in2="SourceGraphic" operator="in"/></filter>
+            <filter id="light" x="0" y="0" width="1" height="1">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="3" result="b"/>
+              <feDiffuseLighting in="b" surfaceScale="4" lighting-color="#fdd835">
+                <feDistantLight azimuth="225" elevation="40"/></feDiffuseLighting>
+              <feComposite in2="SourceGraphic" operator="in"/></filter>
+            <filter id="sharp" x="0" y="0" width="1" height="1">
+              <feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1"/></filter>
+            <filter id="wave" x="-0.2" y="-0.2" width="1.4" height="1.4">
+              <feTurbulence baseFrequency="0.05" seed="1" result="t"/>
+              <feDisplacementMap in="SourceGraphic" in2="t" scale="6"
+                xChannelSelector="R" yChannelSelector="G"/></filter>
+            <filter id="mix" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#43a047" result="f"/>
+              <feComposite in="SourceGraphic" in2="f" operator="arithmetic" k2="0.5" k3="0.5"/></filter>
+            <filter id="mul" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#fdd835" result="f"/>
+              <feBlend in="SourceGraphic" in2="f" mode="multiply"/></filter>
+          </defs>
+          <rect width="100" height="100" fill="#eceff1"/>
+          <rect x="5" y="5" width="28" height="40" fill="#1e88e5" filter="url(#noise)"/>
+          <circle cx="52" cy="25" r="16" fill="#e53935" filter="url(#light)"/>
+          <rect x="72" y="8" width="24" height="34" fill="#8e24aa" filter="url(#sharp)"/>
+          <g transform="rotate(15 22 75)">
+            <rect x="8" y="60" width="28" height="28" fill="#00897b" filter="url(#wave)"/></g>
+          <rect x="44" y="58" width="22" height="34" fill="#e53935" filter="url(#mix)"/>
+          <rect x="72" y="58" width="22" height="34" fill="#1e88e5" filter="url(#mul)"/>
+          <path d="M0 50 H100" stroke="#263238" stroke-width="1.5"/>
+        </svg>"##;
+    agrees_at(
+        "pixel_filters",
+        source,
+        512,
+        reference_in_linear_light_at(source, 512),
+    );
+}
+
+/// **`feMorphology` as frus's dilate and erode layers** (milestone 939): a ring grown and a
+/// bar shrunk, unequal radii included.
+#[test]
+fn morphology_dilates_and_erodes() {
+    matches_the_reference(
+        "morphology",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <defs>
+            <filter id="grow"><feMorphology operator="dilate" radius="3 1"/></filter>
+            <filter id="shrink"><feMorphology operator="erode" radius="4"/></filter>
+          </defs>
+          <circle cx="30" cy="50" r="16" fill="none" stroke="#1e88e5" stroke-width="3"
+            filter="url(#grow)"/>
+          <rect x="60" y="15" width="30" height="70" fill="#e53935" filter="url(#shrink)"/>
+        </svg>"##,
+    );
 }

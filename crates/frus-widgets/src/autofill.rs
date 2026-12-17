@@ -51,6 +51,7 @@ use crate::widget::Widget;
 /// sign-up, an address and a card payment need. A hint the list does not carry is a hint
 /// to add here, with its platform name and a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AutofillHint {
     /// The account's name — an email address often plays this part as well.
     Username,
@@ -67,40 +68,206 @@ pub enum AutofillHint {
     OneTimeCode,
     /// An email address.
     Email,
+    /// A web address.
+    Url,
+    /// An instant-messaging address (a URL such as `xmpp:` or `sip:`).
+    Impp,
     /// A person's whole name.
     Name,
+    /// What comes before the name: "Dr", "Mrs".
+    NamePrefix,
     /// The given (first) name alone.
     GivenName,
+    /// The middle name or names.
+    MiddleName,
+    /// The middle name's initial.
+    MiddleInitial,
     /// The family (last) name alone.
     FamilyName,
-    /// A telephone number.
+    /// What comes after the name: "Jr", "III".
+    NameSuffix,
+    /// A nickname or handle.
+    Nickname,
+    /// Gender identity, as free text.
+    Gender,
+    /// A whole date of birth.
+    Birthday,
+    /// The day of the month of the date of birth.
+    BirthdayDay,
+    /// The month of the date of birth.
+    BirthdayMonth,
+    /// The year of the date of birth.
+    BirthdayYear,
+    /// A preferred language, as a language tag (`fr`, `pt-BR`).
+    Language,
+    /// The address of a picture of the person.
+    Photo,
+    /// A job title.
+    JobTitle,
+    /// A company or organisation.
+    OrganizationName,
+    /// A whole telephone number, with its country code.
     TelephoneNumber,
+    /// The country code of a telephone number (`+33` without the `+`).
+    TelephoneNumberCountryCode,
+    /// A telephone number without its country code.
+    TelephoneNumberNational,
+    /// The area code of a telephone number.
+    TelephoneNumberAreaCode,
+    /// A telephone number without its country and area codes.
+    TelephoneNumberLocal,
+    /// The first part of a local telephone number.
+    TelephoneNumberLocalPrefix,
+    /// The second part of a local telephone number.
+    TelephoneNumberLocalSuffix,
+    /// A telephone extension.
+    TelephoneNumberExtension,
+    /// This device's own telephone number.
+    TelephoneNumberDevice,
     /// The street part of an address — the lines above the town.
     StreetAddress,
     /// A whole postal address in one field.
     PostalAddress,
+    /// The first line of the street part of an address.
+    StreetAddressLine1,
+    /// The second line of the street part of an address.
+    StreetAddressLine2,
+    /// The third line of the street part of an address.
+    StreetAddressLine3,
+    /// The broadest part of an address under the country: a state, a province, a region.
+    StreetAddressLevel1,
+    /// The second part of an address under the country: a town or a city.
+    StreetAddressLevel2,
+    /// The third part of an address under the country, where an address has one.
+    StreetAddressLevel3,
+    /// The narrowest part of an address under the country, where an address has one.
+    StreetAddressLevel4,
+    /// A part of a town: a district, a neighbourhood.
+    Sublocality,
+    /// What extends an address beyond its street: an apartment, a suite, a floor.
+    PostalAddressExtended,
+    /// The extension of a postal code (the four digits after a US ZIP code).
+    PostalAddressExtendedPostalCode,
     /// The postal code.
     PostalCode,
     /// The town or city.
     AddressCity,
     /// The state, region or county.
     AddressState,
-    /// The country.
+    /// The town and the state together, in one field.
+    AddressCityAndState,
+    /// The country, by its name.
     CountryName,
+    /// The country, by its ISO 3166 code (`FR`, `TG`).
+    CountryCode,
+    /// A place, as free text: a meeting place, a venue.
+    Location,
     /// A payment card's number.
     CreditCardNumber,
+    /// The whole name on a payment card.
+    CreditCardName,
+    /// The given name on a payment card.
+    CreditCardGivenName,
+    /// The middle name on a payment card.
+    CreditCardMiddleName,
+    /// The family name on a payment card.
+    CreditCardFamilyName,
     /// Its expiry date, as one field.
     CreditCardExpirationDate,
+    /// The day of its expiry date.
+    CreditCardExpirationDay,
+    /// The month of its expiry date.
+    CreditCardExpirationMonth,
+    /// The year of its expiry date.
+    CreditCardExpirationYear,
     /// Its security code (CVC).
     CreditCardSecurityCode,
+    /// Its kind: Visa, Mastercard...
+    CreditCardType,
+    /// The amount of a payment.
+    TransactionAmount,
+    /// The currency of a payment, as its ISO 4217 code (`EUR`, `XOF`).
+    TransactionCurrency,
 }
 
 impl AutofillHint {
+    /// Every hint, in the order they are declared: for a form builder offering them, and for
+    /// the tests that must cover all of them.
+    pub const ALL: [AutofillHint; 66] = [
+        Self::Username,
+        Self::NewUsername,
+        Self::Password,
+        Self::NewPassword,
+        Self::OneTimeCode,
+        Self::Email,
+        Self::Url,
+        Self::Impp,
+        Self::Name,
+        Self::NamePrefix,
+        Self::GivenName,
+        Self::MiddleName,
+        Self::MiddleInitial,
+        Self::FamilyName,
+        Self::NameSuffix,
+        Self::Nickname,
+        Self::Gender,
+        Self::Birthday,
+        Self::BirthdayDay,
+        Self::BirthdayMonth,
+        Self::BirthdayYear,
+        Self::Language,
+        Self::Photo,
+        Self::JobTitle,
+        Self::OrganizationName,
+        Self::TelephoneNumber,
+        Self::TelephoneNumberCountryCode,
+        Self::TelephoneNumberNational,
+        Self::TelephoneNumberAreaCode,
+        Self::TelephoneNumberLocal,
+        Self::TelephoneNumberLocalPrefix,
+        Self::TelephoneNumberLocalSuffix,
+        Self::TelephoneNumberExtension,
+        Self::TelephoneNumberDevice,
+        Self::StreetAddress,
+        Self::PostalAddress,
+        Self::StreetAddressLine1,
+        Self::StreetAddressLine2,
+        Self::StreetAddressLine3,
+        Self::StreetAddressLevel1,
+        Self::StreetAddressLevel2,
+        Self::StreetAddressLevel3,
+        Self::StreetAddressLevel4,
+        Self::Sublocality,
+        Self::PostalAddressExtended,
+        Self::PostalAddressExtendedPostalCode,
+        Self::PostalCode,
+        Self::AddressCity,
+        Self::AddressState,
+        Self::AddressCityAndState,
+        Self::CountryName,
+        Self::CountryCode,
+        Self::Location,
+        Self::CreditCardNumber,
+        Self::CreditCardName,
+        Self::CreditCardGivenName,
+        Self::CreditCardMiddleName,
+        Self::CreditCardFamilyName,
+        Self::CreditCardExpirationDate,
+        Self::CreditCardExpirationDay,
+        Self::CreditCardExpirationMonth,
+        Self::CreditCardExpirationYear,
+        Self::CreditCardSecurityCode,
+        Self::CreditCardType,
+        Self::TransactionAmount,
+        Self::TransactionCurrency,
+    ];
+
     /// The string Android's autofill services expect for this hint.
     ///
     /// Several are not what the hint is called: `personName`, `emailAddress`,
     /// `phoneNumber`, `addressLocality` for a town, `addressRegion` for a state,
-    /// `addressCountry` for a country, `smsOTPCode` for a one-time code.
+    /// `addressCountry` for a country, `smsOTPCode` for a one-time code. A hint Android names
+    /// no constant for is handed over under its own name, which services match as text.
     pub const fn android(self) -> &'static str {
         match self {
             Self::Username => "username",
@@ -109,57 +276,156 @@ impl AutofillHint {
             Self::NewPassword => "newPassword",
             Self::OneTimeCode => "smsOTPCode",
             Self::Email => "emailAddress",
+            Self::Url => "url",
+            Self::Impp => "impp",
             Self::Name => "personName",
+            Self::NamePrefix => "personNamePrefix",
             Self::GivenName => "personGivenName",
+            Self::MiddleName => "personMiddleName",
+            Self::MiddleInitial => "personMiddleInitial",
             Self::FamilyName => "personFamilyName",
+            Self::NameSuffix => "personNameSuffix",
+            Self::Nickname => "nickname",
+            Self::Gender => "gender",
+            Self::Birthday => "birthDateFull",
+            Self::BirthdayDay => "birthDateDay",
+            Self::BirthdayMonth => "birthDateMonth",
+            Self::BirthdayYear => "birthDateYear",
+            Self::Language => "language",
+            Self::Photo => "photo",
+            Self::JobTitle => "jobTitle",
+            Self::OrganizationName => "organizationName",
             Self::TelephoneNumber => "phoneNumber",
+            Self::TelephoneNumberCountryCode => "phoneCountryCode",
+            Self::TelephoneNumberNational => "phoneNational",
+            Self::TelephoneNumberAreaCode => "telephoneNumberAreaCode",
+            Self::TelephoneNumberLocal => "telephoneNumberLocal",
+            Self::TelephoneNumberLocalPrefix => "telephoneNumberLocalPrefix",
+            Self::TelephoneNumberLocalSuffix => "telephoneNumberLocalSuffix",
+            Self::TelephoneNumberExtension => "telephoneNumberExtension",
+            Self::TelephoneNumberDevice => "phoneNumberDevice",
             Self::StreetAddress => "streetAddress",
             Self::PostalAddress => "postalAddress",
+            Self::StreetAddressLine1 => "streetAddressLine1",
+            Self::StreetAddressLine2 => "streetAddressLine2",
+            Self::StreetAddressLine3 => "streetAddressLine3",
+            Self::StreetAddressLevel1 => "streetAddressLevel1",
+            Self::StreetAddressLevel2 => "streetAddressLevel2",
+            Self::StreetAddressLevel3 => "streetAddressLevel3",
+            Self::StreetAddressLevel4 => "streetAddressLevel4",
+            Self::Sublocality => "sublocality",
+            Self::PostalAddressExtended => "extendedAddress",
+            Self::PostalAddressExtendedPostalCode => "extendedPostalCode",
             Self::PostalCode => "postalCode",
             Self::AddressCity => "addressLocality",
             Self::AddressState => "addressRegion",
+            Self::AddressCityAndState => "addressCityAndState",
             Self::CountryName => "addressCountry",
+            Self::CountryCode => "countryCode",
+            Self::Location => "location",
             Self::CreditCardNumber => "creditCardNumber",
+            Self::CreditCardName => "creditCardName",
+            Self::CreditCardGivenName => "creditCardGivenName",
+            Self::CreditCardMiddleName => "creditCardMiddleName",
+            Self::CreditCardFamilyName => "creditCardFamilyName",
             Self::CreditCardExpirationDate => "creditCardExpirationDate",
+            Self::CreditCardExpirationDay => "creditCardExpirationDay",
+            Self::CreditCardExpirationMonth => "creditCardExpirationMonth",
+            Self::CreditCardExpirationYear => "creditCardExpirationYear",
             Self::CreditCardSecurityCode => "creditCardSecurityCode",
+            Self::CreditCardType => "creditCardType",
+            Self::TransactionAmount => "transactionAmount",
+            Self::TransactionCurrency => "transactionCurrency",
         }
     }
 
     /// The `autocomplete` token a browser expects for this hint (milestone 810): the web
     /// editing element carries it, which is what makes a browser offer a saved address, a
-    /// password, or a code that arrived by SMS.
+    /// password, or a code that arrived by SMS. `None` where the HTML standard has no token
+    /// for it; the field then takes its next hint's.
     ///
     /// ```
     /// use frus_widgets::AutofillHint;
     ///
-    /// assert_eq!(AutofillHint::OneTimeCode.web(), "one-time-code");
-    /// assert_eq!(AutofillHint::Password.web(), "current-password");
+    /// assert_eq!(AutofillHint::OneTimeCode.web(), Some("one-time-code"));
+    /// assert_eq!(AutofillHint::Password.web(), Some("current-password"));
+    /// assert_eq!(AutofillHint::Location.web(), None);
     /// ```
-    pub const fn web(self) -> &'static str {
+    pub const fn web(self) -> Option<&'static str> {
         match self {
-            Self::Username | Self::NewUsername => "username",
-            Self::Password => "current-password",
-            Self::NewPassword => "new-password",
-            Self::OneTimeCode => "one-time-code",
-            Self::Email => "email",
-            Self::Name => "name",
-            Self::GivenName => "given-name",
-            Self::FamilyName => "family-name",
-            Self::TelephoneNumber => "tel",
-            Self::StreetAddress | Self::PostalAddress => "street-address",
-            Self::PostalCode => "postal-code",
-            Self::AddressCity => "address-level2",
-            Self::AddressState => "address-level1",
-            Self::CountryName => "country-name",
-            Self::CreditCardNumber => "cc-number",
-            Self::CreditCardExpirationDate => "cc-exp",
-            Self::CreditCardSecurityCode => "cc-csc",
+            Self::Username => Some("username"),
+            Self::NewUsername => Some("username"),
+            Self::Password => Some("current-password"),
+            Self::NewPassword => Some("new-password"),
+            Self::OneTimeCode => Some("one-time-code"),
+            Self::Email => Some("email"),
+            Self::Url => Some("url"),
+            Self::Impp => Some("impp"),
+            Self::Name => Some("name"),
+            Self::NamePrefix => Some("honorific-prefix"),
+            Self::GivenName => Some("given-name"),
+            Self::MiddleName => Some("additional-name"),
+            Self::MiddleInitial => None,
+            Self::FamilyName => Some("family-name"),
+            Self::NameSuffix => Some("honorific-suffix"),
+            Self::Nickname => Some("nickname"),
+            Self::Gender => Some("sex"),
+            Self::Birthday => Some("bday"),
+            Self::BirthdayDay => Some("bday-day"),
+            Self::BirthdayMonth => Some("bday-month"),
+            Self::BirthdayYear => Some("bday-year"),
+            Self::Language => Some("language"),
+            Self::Photo => Some("photo"),
+            Self::JobTitle => Some("organization-title"),
+            Self::OrganizationName => Some("organization"),
+            Self::TelephoneNumber => Some("tel"),
+            Self::TelephoneNumberCountryCode => Some("tel-country-code"),
+            Self::TelephoneNumberNational => Some("tel-national"),
+            Self::TelephoneNumberAreaCode => Some("tel-area-code"),
+            Self::TelephoneNumberLocal => Some("tel-local"),
+            Self::TelephoneNumberLocalPrefix => Some("tel-local-prefix"),
+            Self::TelephoneNumberLocalSuffix => Some("tel-local-suffix"),
+            Self::TelephoneNumberExtension => Some("tel-extension"),
+            Self::TelephoneNumberDevice => Some("tel"),
+            Self::StreetAddress => Some("street-address"),
+            Self::PostalAddress => Some("street-address"),
+            Self::StreetAddressLine1 => Some("address-line1"),
+            Self::StreetAddressLine2 => Some("address-line2"),
+            Self::StreetAddressLine3 => Some("address-line3"),
+            Self::StreetAddressLevel1 => Some("address-level1"),
+            Self::StreetAddressLevel2 => Some("address-level2"),
+            Self::StreetAddressLevel3 => Some("address-level3"),
+            Self::StreetAddressLevel4 => Some("address-level4"),
+            Self::Sublocality => None,
+            Self::PostalAddressExtended => None,
+            Self::PostalAddressExtendedPostalCode => None,
+            Self::PostalCode => Some("postal-code"),
+            Self::AddressCity => Some("address-level2"),
+            Self::AddressState => Some("address-level1"),
+            Self::AddressCityAndState => None,
+            Self::CountryName => Some("country-name"),
+            Self::CountryCode => Some("country"),
+            Self::Location => None,
+            Self::CreditCardNumber => Some("cc-number"),
+            Self::CreditCardName => Some("cc-name"),
+            Self::CreditCardGivenName => Some("cc-given-name"),
+            Self::CreditCardMiddleName => Some("cc-additional-name"),
+            Self::CreditCardFamilyName => Some("cc-family-name"),
+            Self::CreditCardExpirationDate => Some("cc-exp"),
+            Self::CreditCardExpirationDay => None,
+            Self::CreditCardExpirationMonth => Some("cc-exp-month"),
+            Self::CreditCardExpirationYear => Some("cc-exp-year"),
+            Self::CreditCardSecurityCode => Some("cc-csc"),
+            Self::CreditCardType => Some("cc-type"),
+            Self::TransactionAmount => Some("transaction-amount"),
+            Self::TransactionCurrency => Some("transaction-currency"),
         }
     }
 
     /// The name of the `UITextContentType` an iOS text field is given for this hint
     /// (milestone 810): `oneTimeCode` for a code that arrived by SMS, which is what puts the
-    /// code above the keyboard.
+    /// code above the keyboard. The payment card's parts and the date of birth are iOS 17's.
+    /// `None` where iOS has no content type for it.
     ///
     /// The table is here so that it is written, read and tested once; frus has no iOS
     /// editing bridge yet to hand it to.
@@ -167,28 +433,77 @@ impl AutofillHint {
     /// ```
     /// use frus_widgets::AutofillHint;
     ///
-    /// assert_eq!(AutofillHint::OneTimeCode.ios(), "oneTimeCode");
+    /// assert_eq!(AutofillHint::OneTimeCode.ios(), Some("oneTimeCode"));
+    /// assert_eq!(AutofillHint::Gender.ios(), None);
     /// ```
-    pub const fn ios(self) -> &'static str {
+    pub const fn ios(self) -> Option<&'static str> {
         match self {
-            Self::Username | Self::NewUsername => "username",
-            Self::Password => "password",
-            Self::NewPassword => "newPassword",
-            Self::OneTimeCode => "oneTimeCode",
-            Self::Email => "emailAddress",
-            Self::Name => "name",
-            Self::GivenName => "givenName",
-            Self::FamilyName => "familyName",
-            Self::TelephoneNumber => "telephoneNumber",
-            Self::StreetAddress => "streetAddressLine1",
-            Self::PostalAddress => "fullStreetAddress",
-            Self::PostalCode => "postalCode",
-            Self::AddressCity => "addressCity",
-            Self::AddressState => "addressState",
-            Self::CountryName => "countryName",
-            Self::CreditCardNumber => "creditCardNumber",
-            Self::CreditCardExpirationDate => "creditCardExpiration",
-            Self::CreditCardSecurityCode => "creditCardSecurityCode",
+            Self::Username => Some("username"),
+            Self::NewUsername => Some("username"),
+            Self::Password => Some("password"),
+            Self::NewPassword => Some("newPassword"),
+            Self::OneTimeCode => Some("oneTimeCode"),
+            Self::Email => Some("emailAddress"),
+            Self::Url => Some("URL"),
+            Self::Impp => None,
+            Self::Name => Some("name"),
+            Self::NamePrefix => Some("namePrefix"),
+            Self::GivenName => Some("givenName"),
+            Self::MiddleName => Some("middleName"),
+            Self::MiddleInitial => None,
+            Self::FamilyName => Some("familyName"),
+            Self::NameSuffix => Some("nameSuffix"),
+            Self::Nickname => Some("nickname"),
+            Self::Gender => None,
+            Self::Birthday => Some("birthdate"),
+            Self::BirthdayDay => Some("birthdateDay"),
+            Self::BirthdayMonth => Some("birthdateMonth"),
+            Self::BirthdayYear => Some("birthdateYear"),
+            Self::Language => None,
+            Self::Photo => None,
+            Self::JobTitle => Some("jobTitle"),
+            Self::OrganizationName => Some("organizationName"),
+            Self::TelephoneNumber => Some("telephoneNumber"),
+            Self::TelephoneNumberCountryCode => None,
+            Self::TelephoneNumberNational => None,
+            Self::TelephoneNumberAreaCode => None,
+            Self::TelephoneNumberLocal => None,
+            Self::TelephoneNumberLocalPrefix => None,
+            Self::TelephoneNumberLocalSuffix => None,
+            Self::TelephoneNumberExtension => None,
+            Self::TelephoneNumberDevice => Some("telephoneNumber"),
+            Self::StreetAddress => Some("streetAddressLine1"),
+            Self::PostalAddress => Some("fullStreetAddress"),
+            Self::StreetAddressLine1 => Some("streetAddressLine1"),
+            Self::StreetAddressLine2 => Some("streetAddressLine2"),
+            Self::StreetAddressLine3 => None,
+            Self::StreetAddressLevel1 => Some("addressState"),
+            Self::StreetAddressLevel2 => Some("addressCity"),
+            Self::StreetAddressLevel3 => None,
+            Self::StreetAddressLevel4 => None,
+            Self::Sublocality => Some("sublocality"),
+            Self::PostalAddressExtended => None,
+            Self::PostalAddressExtendedPostalCode => None,
+            Self::PostalCode => Some("postalCode"),
+            Self::AddressCity => Some("addressCity"),
+            Self::AddressState => Some("addressState"),
+            Self::AddressCityAndState => Some("addressCityAndState"),
+            Self::CountryName => Some("countryName"),
+            Self::CountryCode => None,
+            Self::Location => Some("location"),
+            Self::CreditCardNumber => Some("creditCardNumber"),
+            Self::CreditCardName => Some("creditCardName"),
+            Self::CreditCardGivenName => Some("creditCardGivenName"),
+            Self::CreditCardMiddleName => Some("creditCardMiddleName"),
+            Self::CreditCardFamilyName => Some("creditCardFamilyName"),
+            Self::CreditCardExpirationDate => Some("creditCardExpiration"),
+            Self::CreditCardExpirationDay => None,
+            Self::CreditCardExpirationMonth => Some("creditCardExpirationMonth"),
+            Self::CreditCardExpirationYear => Some("creditCardExpirationYear"),
+            Self::CreditCardSecurityCode => Some("creditCardSecurityCode"),
+            Self::CreditCardType => Some("creditCardType"),
+            Self::TransactionAmount => None,
+            Self::TransactionCurrency => None,
         }
     }
 
@@ -274,28 +589,7 @@ mod tests {
     use super::*;
     use crate::{Container, TextField};
 
-    /// Every hint this crate offers, for the tests that must cover all of them.
-    const EVERY: [AutofillHint; 19] = [
-        AutofillHint::Username,
-        AutofillHint::NewUsername,
-        AutofillHint::Password,
-        AutofillHint::NewPassword,
-        AutofillHint::OneTimeCode,
-        AutofillHint::Email,
-        AutofillHint::Name,
-        AutofillHint::GivenName,
-        AutofillHint::FamilyName,
-        AutofillHint::TelephoneNumber,
-        AutofillHint::StreetAddress,
-        AutofillHint::PostalAddress,
-        AutofillHint::PostalCode,
-        AutofillHint::AddressCity,
-        AutofillHint::AddressState,
-        AutofillHint::CountryName,
-        AutofillHint::CreditCardNumber,
-        AutofillHint::CreditCardExpirationDate,
-        AutofillHint::CreditCardSecurityCode,
-    ];
+    const EVERY: [AutofillHint; 66] = AutofillHint::ALL;
 
     /// A hint whose platform name is wrong is a field the service silently declines to
     /// fill, so each one is written down and checked. The names that are **not** the
@@ -328,6 +622,143 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), count, "a name is used twice");
         assert!(EVERY.iter().all(|h| !h.android().is_empty()));
+    }
+
+    /// The HTML standard's autofill field names, and the iOS content types, as their
+    /// documentation lists them: a token outside these is one the platform ignores.
+    #[test]
+    fn web_and_ios_names_are_the_platforms_own() {
+        const HTML: &[&str] = &[
+            "name",
+            "honorific-prefix",
+            "given-name",
+            "additional-name",
+            "family-name",
+            "honorific-suffix",
+            "nickname",
+            "username",
+            "new-password",
+            "current-password",
+            "one-time-code",
+            "organization-title",
+            "organization",
+            "street-address",
+            "address-line1",
+            "address-line2",
+            "address-line3",
+            "address-level4",
+            "address-level3",
+            "address-level2",
+            "address-level1",
+            "country",
+            "country-name",
+            "postal-code",
+            "cc-name",
+            "cc-given-name",
+            "cc-additional-name",
+            "cc-family-name",
+            "cc-number",
+            "cc-exp",
+            "cc-exp-month",
+            "cc-exp-year",
+            "cc-csc",
+            "cc-type",
+            "transaction-currency",
+            "transaction-amount",
+            "language",
+            "bday",
+            "bday-day",
+            "bday-month",
+            "bday-year",
+            "sex",
+            "url",
+            "photo",
+            "tel",
+            "tel-country-code",
+            "tel-national",
+            "tel-area-code",
+            "tel-local",
+            "tel-local-prefix",
+            "tel-local-suffix",
+            "tel-extension",
+            "email",
+            "impp",
+        ];
+        const IOS: &[&str] = &[
+            "name",
+            "namePrefix",
+            "givenName",
+            "middleName",
+            "familyName",
+            "nameSuffix",
+            "nickname",
+            "jobTitle",
+            "organizationName",
+            "location",
+            "fullStreetAddress",
+            "streetAddressLine1",
+            "streetAddressLine2",
+            "addressCity",
+            "addressState",
+            "addressCityAndState",
+            "sublocality",
+            "countryName",
+            "postalCode",
+            "telephoneNumber",
+            "emailAddress",
+            "URL",
+            "creditCardNumber",
+            "username",
+            "password",
+            "newPassword",
+            "oneTimeCode",
+            "creditCardExpiration",
+            "creditCardExpirationMonth",
+            "creditCardExpirationYear",
+            "creditCardSecurityCode",
+            "creditCardType",
+            "creditCardName",
+            "creditCardGivenName",
+            "creditCardMiddleName",
+            "creditCardFamilyName",
+            "birthdate",
+            "birthdateDay",
+            "birthdateMonth",
+            "birthdateYear",
+        ];
+        for hint in EVERY {
+            if let Some(token) = hint.web() {
+                assert!(HTML.contains(&token), "{hint:?}: {token}");
+            }
+            if let Some(name) = hint.ios() {
+                assert!(IOS.contains(&name), "{hint:?}: {name}");
+            }
+        }
+        // The ones whose names differ most between the platforms.
+        assert_eq!(AutofillHint::Gender.web(), Some("sex"));
+        assert_eq!(AutofillHint::JobTitle.web(), Some("organization-title"));
+        assert_eq!(AutofillHint::Birthday.android(), "birthDateFull");
+        assert_eq!(AutofillHint::Birthday.ios(), Some("birthdate"));
+        assert_eq!(AutofillHint::CountryCode.web(), Some("country"));
+        assert_eq!(
+            AutofillHint::TelephoneNumberNational.android(),
+            "phoneNational"
+        );
+        assert_eq!(
+            AutofillHint::PostalAddressExtended.android(),
+            "extendedAddress"
+        );
+        assert_eq!(AutofillHint::Url.ios(), Some("URL"));
+        // Most hints reach the browser; the ones that cannot are few.
+        let without = EVERY.iter().filter(|h| h.web().is_none()).count();
+        assert_eq!(without, 7);
+    }
+
+    /// Every hint is listed once in `ALL`.
+    #[test]
+    fn all_lists_every_hint_once() {
+        let mut seen = std::collections::HashSet::new();
+        assert!(EVERY.iter().all(|h| seen.insert(*h)));
     }
 
     /// What must never be reported in the clear, nor learned: the passwords and the

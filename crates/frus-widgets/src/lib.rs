@@ -23,6 +23,8 @@ mod actionbutton;
 mod alert;
 mod align;
 mod animated;
+#[cfg(feature = "images")]
+mod animated_image;
 mod animatedsize;
 mod appbar;
 mod aspectratio;
@@ -60,11 +62,23 @@ mod crossfade;
 mod cupertinoactivity;
 mod cupertinobutton;
 mod cupertinocolors;
+mod cupertinocontextmenu;
+mod cupertinocontextmenuaction;
+mod cupertinodatepicker;
 mod cupertinodialog;
+mod cupertinoformsection;
+mod cupertinolistsection;
 mod cupertinonavbar;
+mod cupertinopicker;
+mod cupertinoscrollbar;
+mod cupertinosearchfield;
+mod cupertinoslider;
+mod cupertinoslidingsegmented;
 mod cupertinoswitch;
 mod cupertinotabbar;
+mod cupertinotextfield;
 mod cupertinotheme;
+mod cupertinotimerpicker;
 mod customlayout;
 mod custompaint;
 mod datatable;
@@ -92,12 +106,16 @@ mod filetree;
 mod filters;
 mod fittedbox;
 mod flex;
+mod flow;
 mod focus;
 mod focushighlight;
 /// Form validation, pure and application-side: [`form::Rule`] and [`form::Form`].
 pub mod form;
+mod popscope;
 mod shaderview;
 mod sliver;
+// Milestone 912: headers that collapse over a body that scrolls on its own.
+mod nestedscroll;
 mod sticky;
 mod switcher;
 mod system_ui;
@@ -155,6 +173,7 @@ pub mod locale;
 pub mod localizations;
 #[cfg(feature = "lottie")]
 mod lottie;
+mod magnifier;
 mod marquee;
 mod media;
 mod mediascope;
@@ -194,6 +213,7 @@ mod rebuilds;
 pub mod refresh;
 mod region;
 mod relayout;
+// The fetch store is svg's and lottie's; `Remote` alone is also `AnimatedImage`'s.
 #[cfg_attr(not(any(feature = "svg", feature = "lottie")), allow(dead_code))]
 mod remote;
 mod reorder;
@@ -271,6 +291,7 @@ mod transform;
 mod transitions;
 pub(crate) mod transparent;
 mod tree;
+mod twodimensional;
 mod twopane;
 mod ui;
 mod undo;
@@ -328,7 +349,7 @@ pub use align::{Aligned, Center};
 pub use animated::{
     AnimatedAlign, AnimatedContainer, AnimatedDefaultTextStyle, AnimatedFractionallySizedBox,
     AnimatedOpacity, AnimatedPadding, AnimatedPositioned, AnimatedRotation, AnimatedScale,
-    AnimatedSlide, Opacity,
+    AnimatedSlide, Opacity, TweenAnimationBuilder,
 };
 pub use animatedsize::{AnimatedSize, SizeAnimation};
 pub use animationhandle::{decorative_animations_moving, tick_animations, AnimationHandle};
@@ -417,21 +438,40 @@ pub use cupertinobutton::{
 pub use cupertinocolors::{
     CupertinoColors, CupertinoDynamicColor, CupertinoUserInterfaceLevelData,
 };
+pub use cupertinocontextmenu::{CupertinoContextMenu, CupertinoContextMenuState};
+pub use cupertinocontextmenuaction::CupertinoContextMenuAction;
+pub use cupertinodatepicker::{
+    CupertinoDatePicker, CupertinoDatePickerMode, DateAndTime, CUPERTINO_DATE_PICKER_HEIGHT,
+    CUPERTINO_DATE_PICKER_ITEM_EXTENT, CUPERTINO_DATE_PICKER_MAGNIFICATION,
+    CUPERTINO_DATE_PICKER_SQUEEZE, CUPERTINO_DATE_PICKER_WIDTH,
+};
 pub use cupertinodialog::{
     CupertinoActionSheet, CupertinoActionSheetAction, CupertinoAlertDialog, CupertinoDialogAction,
     CUPERTINO_ALERT_WIDTH, CUPERTINO_MODAL_BARRIER,
 };
+pub use cupertinoformsection::{CupertinoFormRow, CupertinoFormSection};
+pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, CupertinoListTileChevron};
 pub use cupertinonavbar::{
     CupertinoNavigationBar, CUPERTINO_NAV_BAR_BORDER, CUPERTINO_NAV_BAR_HEIGHT,
     CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
 };
+pub use cupertinopicker::{
+    CupertinoPicker, CupertinoPickerDefaultSelectionOverlay, CUPERTINO_PICKER_DIAMETER_RATIO,
+    CUPERTINO_PICKER_HEIGHT, CUPERTINO_PICKER_OFF_CENTRE_OPACITY, CUPERTINO_PICKER_SQUEEZE,
+};
+pub use cupertinoscrollbar::CupertinoScrollbar;
+pub use cupertinosearchfield::CupertinoSearchTextField;
+pub use cupertinoslider::CupertinoSlider;
+pub use cupertinoslidingsegmented::CupertinoSlidingSegmentedControl;
 pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
 pub use cupertinotabbar::{
     CupertinoTabBar, CupertinoTabBarItem, CUPERTINO_TAB_BAR_BORDER, CUPERTINO_TAB_BAR_HEIGHT,
 };
+pub use cupertinotextfield::{CupertinoTextField, OverlayVisibilityMode};
 pub use cupertinotheme::{
     CupertinoTextTheme, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
 };
+pub use cupertinotimerpicker::{CupertinoTimerPicker, CupertinoTimerPickerMode};
 pub use customlayout::{
     ChildAxis, ChildConstraints, ChildLayout, CustomLayout, CustomMultiChildLayout, LayoutFn,
 };
@@ -483,6 +523,7 @@ pub use filetree::{
 pub use filters::{BackdropFilter, BackdropGroup, ColorFiltered, ImageFiltered, ShaderMask};
 pub use fittedbox::FittedBox;
 pub use flex::{Flex, ListBody, Wrap};
+pub use flow::{Flow, FlowContext, FlowTransform};
 pub use focus::{
     ExcludeFocus, ExcludeFocusTraversal, Focus, FocusTraversalGroup, FocusTraversalOrder,
 };
@@ -505,6 +546,7 @@ pub use frus_macros::Routes;
 /// first use (milestone 876). Obfuscation, not secrecy — the key is in the binary. Pair with
 /// `plain!`, the opt-out, to keep a literal visible.
 pub use frus_macros::{obfuscate_strings, obfuscated};
+pub use popscope::PopScope;
 
 /// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
 ///
@@ -517,6 +559,10 @@ macro_rules! plain {
         $literal
     };
 }
+/// Animated GIF, WebP and PNG pictures, played (the `images` feature; GIF and WebP need
+/// `gif` and `webp`).
+#[cfg(feature = "images")]
+pub use animated_image::AnimatedImage;
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};
@@ -569,7 +615,8 @@ pub use local_task::{
 };
 pub use locale::Locale;
 pub use localizations::{
-    English, French, German, Japanese, Localizations, Spanish, Thai, Vietnamese,
+    DatePickerDateOrder, DatePickerDateTimeOrder, English, French, German, Japanese, Localizations,
+    Spanish, Thai, Vietnamese,
 };
 #[cfg(feature = "lottie")]
 pub use lottie::Lottie;
@@ -594,6 +641,7 @@ pub use navdrawer::NavigationDrawer;
 pub use navigator::Navigator;
 pub use navrail::{BottomBar, DestinationIcon, NavigationDestination, NavigationRail, RailLabels};
 pub use navscaffold::NavScaffold;
+pub use nestedscroll::{split_nested_scroll, NestedScrollView};
 pub use notifier::{ChangeNotifier, Listenable, Subscription, ValueNotifier};
 pub use opencontainer::{OpenContainer, OpenContainerTheme};
 pub use otpinput::{
@@ -609,7 +657,7 @@ pub use pagetransitions::{
     PagePose, PageTransitionsBuilder, PageTransitionsTheme, TransitionFrame,
     CUPERTINO_BARRIER_OPACITY,
 };
-pub use pageview::{PageSnap, PageView, PagedView};
+pub use pageview::{PageSnap, PageView, PagedView, RestRows};
 pub use pagination::Pagination;
 pub use paintcache::PaintCache;
 pub use physics::{
@@ -738,7 +786,10 @@ pub use swipeactions::{
 };
 pub use switch::Switch;
 pub use switcher::AnimatedSwitcher;
-pub use system_ui::{AnnotatedRegion, SystemBars, SystemUiOverlayStyle};
+pub use system_ui::{
+    AnnotatedRegion, DeviceOrientation, DeviceOrientations, PreferredOrientations, SystemBars,
+    SystemUiOverlayStyle,
+};
 pub use table::Table;
 pub use tabs::{
     TabAlignment, TabBar, TabBarVariant, TabItem, TAB_DIVIDER_HEIGHT, TAB_HEIGHT, TAB_ICON_GAP,
@@ -774,19 +825,23 @@ pub use toasthost::{ScaffoldMessenger, SnackBarPosition};
 pub use togglebuttons::{
     ToggleAxis, ToggleButtons, TOGGLE_BUTTONS_BORDER_WIDTH, TOGGLE_BUTTON_MIN_SIZE,
 };
-pub use tooltip::Tooltip;
+pub use tooltip::{
+    Tooltip, TooltipTiming, TooltipTriggerMode, TOOLTIP_EXIT_DURATION, TOOLTIP_SHOW_DURATION,
+    TOOLTIP_WAIT_DURATION,
+};
 pub use transform::{FractionalTranslation, Transform};
 pub use transitions::{
     eased, DecoratedBoxTransition, DecorationPosition, DefaultTextStyleTransition, FadeTransition,
     ScaleTransition, SizeTransition, SlideFrom, SlideTransition,
 };
 pub use tree::Tree;
+pub use twodimensional::{TwoDimensionalScrollView, VirtualGrid};
 pub use twopane::TwoPane;
 pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
     find_sheet_by_key, find_widget, focus_changes, reorder_siblings, reorderable_owners,
     subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, Scrollable,
-    Scrollbar, Ui,
+    Scrollbar, ScrollbarTiming, Ui,
 };
 pub use undo::{EditKind, EditSnapshot, UndoHistory, RUN_PAUSE};
 pub use visualdensity::VisualDensity;
@@ -817,6 +872,11 @@ pub use widgetstate::{StateFilter, WidgetState, WidgetStateProperty, WidgetState
 // they cannot name the type — so `AppBar::icon_theme` took an `IconTheme` no caller
 // could build from milestone 396 until now. A property that ships unusable is a property
 // that did not ship.
+/// The text magnifier shown while a selection handle is dragged (milestone 910).
+pub use magnifier::{
+    paint_magnifier, place_magnifier, MagnifierPlacement, MagnifierStyle, MagnifierTarget,
+    MagnifierTheme,
+};
 pub use widgettheme::resolve_shape;
 pub use widgettheme::{
     AppBarTheme, BadgeTheme, ButtonTheme, CaptionButtonsTheme, CardTheme, CheckboxTheme, ChipTheme,

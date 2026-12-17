@@ -34,8 +34,16 @@
 //!   runs (an application that must keep running with no window keeps its tray icon). The
 //!   program runs one entry point and ends when started with `--frus-job <name>`: what the
 //!   system's own scheduler (Task Scheduler, cron, launchd) is given.
-//! - **The web and iOS**: [`schedule_job`] answers [`JobError::Unsupported`];
-//!   [`run_headless`] runs an entry point in the page or the application.
+//! - **The web**: a schedule runs on a timer of the page while it is open, on the page's
+//!   thread between frames, as the desktop's does on a thread (milestone 948). A browser
+//!   slows the timers of a tab in the background, to once a minute at most in some, so a
+//!   job runs late there rather than not at all. A closed page runs nothing: a service
+//!   worker cannot read the page's `localStorage`, where the preferences live.
+//! - **iOS**: [`schedule_job`] answers [`JobError::Unsupported`]; [`run_headless`] runs an
+//!   entry point in the application.
+//!
+//! The network, charging, idle and battery constraints are the system scheduler's: Android
+//! honours them; the desktop and the web run the job whatever they say.
 
 use std::collections::HashMap;
 #[cfg(not(web))]
@@ -192,12 +200,27 @@ impl HeadlessContext {
                 .post_desktop()
                 .map_err(|err| JobError::Platform(err.to_string()))
         }
-        #[cfg(not(any(android, all(desktop, feature = "notifications"))))]
+        // The browser's, without waiting for the person's answer (milestone 948).
+        #[cfg(all(web, feature = "notifications"))]
+        {
+            let notification = crate::SystemNotification::new(title).body(body);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(err) = notification.show_async().await {
+                    log::warn!("a background job's notification: {err}");
+                }
+            });
+            Ok(())
+        }
+        #[cfg(not(any(
+            android,
+            all(desktop, feature = "notifications"),
+            all(web, feature = "notifications")
+        )))]
         {
             let _ = (title, body);
             Err(JobError::Unsupported(
-                "notifications from a job need the `notifications` feature on the desktop, \
-                 and Android",
+                "notifications from a job need the `notifications` feature on the desktop and \
+                 the web, and Android",
             ))
         }
     }
@@ -314,8 +337,8 @@ impl BackgroundJob {
 ///
 /// Android hands it to the system's job scheduler, which runs it with the application closed
 /// (the package must come from `frus build` or `frus run`, which add the job service). The
-/// desktop runs it on a thread while the application runs. The web and iOS answer
-/// [`JobError::Unsupported`].
+/// desktop runs it on a thread while the application runs, and the web on a timer while the
+/// page is open. iOS answers [`JobError::Unsupported`].
 pub fn schedule_job(job: BackgroundJob) -> Result<(), JobError> {
     if ENTRIES.get().is_some() && entry(&job.name).is_none() {
         return Err(JobError::NoSuchEntry(job.name));
@@ -324,7 +347,9 @@ pub fn schedule_job(job: BackgroundJob) -> Result<(), JobError> {
     return android::schedule(&job);
     #[cfg(desktop)]
     return desktop::schedule(job);
-    #[cfg(not(any(android, desktop)))]
+    #[cfg(web)]
+    return web::schedule(job);
+    #[cfg(not(any(android, desktop, web)))]
     {
         let _ = job;
         Err(JobError::Unsupported(
@@ -341,7 +366,9 @@ pub fn is_job_scheduled(name: &str) -> Result<bool, JobError> {
     return android::scheduled(name);
     #[cfg(desktop)]
     return Ok(desktop::is_scheduled(name));
-    #[cfg(not(any(android, desktop)))]
+    #[cfg(web)]
+    return Ok(web::is_scheduled(name));
+    #[cfg(not(any(android, desktop, web)))]
     {
         let _ = name;
         Err(JobError::Unsupported(
@@ -352,7 +379,8 @@ pub fn is_job_scheduled(name: &str) -> Result<bool, JobError> {
 
 /// Cancels the job of the entry point `name`; none scheduled is not an error. A run already
 /// started is asked to stop ([`HeadlessContext::is_stopped`]) on the desktop, and finishes on
-/// Android.
+/// Android. On the web no run can be in progress while this is called: both are on the page's
+/// thread.
 pub fn cancel_job(name: &str) -> Result<(), JobError> {
     #[cfg(android)]
     return android::cancel(name);
@@ -361,7 +389,12 @@ pub fn cancel_job(name: &str) -> Result<(), JobError> {
         desktop::cancel(name);
         Ok(())
     }
-    #[cfg(not(any(android, desktop)))]
+    #[cfg(web)]
+    {
+        web::cancel(name);
+        Ok(())
+    }
+    #[cfg(not(any(android, desktop, web)))]
     {
         let _ = name;
         Err(JobError::Unsupported(
@@ -475,6 +508,157 @@ fn job_in_args(args: impl Iterator<Item = String>) -> Option<(String, Option<Str
     name.map(|name| (name, input))
 }
 
+/// The first retry of a failed run waits this long, and each next one twice as long.
+#[cfg_attr(not(any(desktop, web, test)), allow(dead_code))]
+const RETRY: Duration = Duration::from_secs(30);
+/// A failed run is tried this many times again.
+#[cfg_attr(not(any(desktop, web, test)), allow(dead_code))]
+const RETRIES: u32 = 5;
+
+/// After a run on the desktop or the web: how long until the next one, and the failures
+/// counted so far — or `None`, the job being done. A failure is tried again after a growing
+/// delay, [`RETRIES`] times; then, or after a success, a periodic job waits its period and a
+/// job run once is done.
+#[cfg_attr(not(any(desktop, web, test)), allow(dead_code))]
+fn next_run(failed: bool, failures: u32, period: Option<Duration>) -> Option<(Duration, u32)> {
+    match (failed, period) {
+        (true, _) if failures < RETRIES => Some((RETRY * 2u32.pow(failures), failures + 1)),
+        (_, Some(period)) => Some((period, 0)),
+        (_, None) => None,
+    }
+}
+
+/// The web (milestone 948): a timer per scheduled job, while the page is open — what the
+/// desktop does with a thread. A job runs on the page's thread, between frames.
+///
+/// A page that is closed runs nothing. A service worker could, but it cannot read the
+/// page's `localStorage`, where the preferences a job shares with the interface live.
+#[cfg(web)]
+mod web {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use wasm_bindgen::JsCast;
+
+    /// A scheduled job: which scheduling it is, its pending timer, and its stop flag.
+    struct Scheduled {
+        generation: u64,
+        timer: Option<i32>,
+        stop: Arc<AtomicBool>,
+    }
+
+    thread_local! {
+        static SCHEDULED: RefCell<HashMap<String, Scheduled>> = RefCell::new(HashMap::new());
+        static GENERATION: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[inline(never)]
+    pub(super) fn schedule(job: BackgroundJob) -> Result<(), JobError> {
+        cancel(&job.name);
+        let generation = GENERATION.with(|next| {
+            next.set(next.get() + 1);
+            next.get()
+        });
+        SCHEDULED.with(|scheduled| {
+            scheduled.borrow_mut().insert(
+                job.name.clone(),
+                Scheduled {
+                    generation,
+                    timer: None,
+                    stop: Arc::default(),
+                },
+            )
+        });
+        let delay = job.delay;
+        let name = job.name.clone();
+        arm(job, generation, delay, 0).inspect_err(|_| {
+            forget(&name, generation);
+        })
+    }
+
+    /// Runs the job after `wait`, unless it is cancelled or scheduled again first.
+    #[inline(never)]
+    fn arm(
+        job: BackgroundJob,
+        generation: u64,
+        wait: Duration,
+        failures: u32,
+    ) -> Result<(), JobError> {
+        let window = web_sys::window().ok_or(JobError::Unsupported("the page has no window"))?;
+        let name = job.name.clone();
+        let fire =
+            wasm_bindgen::closure::Closure::once_into_js(move || fire(job, generation, failures));
+        // A browser's timer waits at most 2³¹ − 1 ms, about 24 days.
+        let millis = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
+        let timer = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(fire.unchecked_ref(), millis)
+            .map_err(|err| JobError::Platform(format!("{err:?}")))?;
+        SCHEDULED.with(|scheduled| {
+            if let Some(entry) = scheduled.borrow_mut().get_mut(&name) {
+                if entry.generation == generation {
+                    entry.timer = Some(timer);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn fire(job: BackgroundJob, generation: u64, failures: u32) {
+        let stop = SCHEDULED.with(|scheduled| {
+            scheduled
+                .borrow()
+                .get(&job.name)
+                .filter(|entry| entry.generation == generation)
+                .map(|entry| entry.stop.clone())
+        });
+        // Cancelled, or scheduled again, while the timer ran.
+        let Some(stop) = stop else {
+            return;
+        };
+        let context = HeadlessContext::new(&job.name, job.input.clone(), stop);
+        let failed = run(context).is_err();
+        let name = job.name.clone();
+        match next_run(failed, failures, job.period) {
+            Some((wait, counted)) => {
+                if arm(job, generation, wait, counted).is_err() {
+                    forget(&name, generation);
+                }
+            }
+            None => forget(&name, generation),
+        }
+    }
+
+    /// Forgets the job of `name` if it is still the scheduling `generation`.
+    #[inline(never)]
+    fn forget(name: &str, generation: u64) {
+        SCHEDULED.with(|scheduled| {
+            let mut scheduled = scheduled.borrow_mut();
+            if scheduled
+                .get(name)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                scheduled.remove(name);
+            }
+        });
+    }
+
+    #[inline(never)]
+    pub(super) fn cancel(name: &str) {
+        let Some(entry) = SCHEDULED.with(|scheduled| scheduled.borrow_mut().remove(name)) else {
+            return;
+        };
+        entry.stop.store(true, Ordering::Release);
+        if let (Some(timer), Some(window)) = (entry.timer, web_sys::window()) {
+            window.clear_timeout_with_handle(timer);
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn is_scheduled(name: &str) -> bool {
+        SCHEDULED.with(|scheduled| scheduled.borrow().contains_key(name))
+    }
+}
+
 /// The desktop: a thread per scheduled job, while the process runs.
 #[cfg(desktop)]
 mod desktop {
@@ -522,11 +706,6 @@ mod desktop {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The first retry of a failed run waits this long, and each next one twice as long.
-    const RETRY: Duration = Duration::from_secs(30);
-    /// A failed run is tried this many times again.
-    const RETRIES: u32 = 5;
-
     pub(super) fn schedule(job: BackgroundJob) -> Result<(), JobError> {
         let cancel = Arc::new(Cancel::default());
         if let Some(previous) = scheduled().insert(job.name.clone(), cancel.clone()) {
@@ -552,17 +731,10 @@ mod desktop {
             };
             let context = HeadlessContext::new(&job.name, job.input.clone(), cancel.stop.clone());
             let failed = run_counted(context, running).is_err();
-            wait = match (failed, job.period) {
-                (true, _) if failures < RETRIES => {
-                    failures += 1;
-                    RETRY * 2u32.pow(failures - 1)
-                }
-                (_, Some(period)) => {
-                    failures = 0;
-                    period
-                }
-                (_, None) => break,
-            };
+            match next_run(failed, failures, job.period) {
+                Some((next, counted)) => (wait, failures) = (next, counted),
+                None => break,
+            }
         }
         let mut scheduled = scheduled();
         if scheduled
@@ -1042,6 +1214,30 @@ mod tests {
             after,
             "nothing runs once cancelled"
         );
+    }
+
+    #[test]
+    fn a_failure_is_tried_again_sooner_then_the_period_resumes() {
+        let hour = Some(Duration::from_secs(3600));
+        // A success waits the period, or ends a job run once.
+        assert_eq!(
+            next_run(false, 0, hour),
+            Some((Duration::from_secs(3600), 0))
+        );
+        assert_eq!(next_run(false, 0, None), None);
+        // A failure waits 30 s, then twice as long each time, RETRIES times.
+        assert_eq!(next_run(true, 0, hour), Some((RETRY, 1)));
+        assert_eq!(next_run(true, 1, None), Some((RETRY * 2, 2)));
+        assert_eq!(
+            next_run(true, RETRIES - 1, hour),
+            Some((RETRY * 16, RETRIES))
+        );
+        // Out of retries: back to the period, its count cleared; a job run once gives up.
+        assert_eq!(
+            next_run(true, RETRIES, hour),
+            Some((Duration::from_secs(3600), 0))
+        );
+        assert_eq!(next_run(true, RETRIES, None), None);
     }
 
     #[test]

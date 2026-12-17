@@ -4,10 +4,16 @@
 //! **The platform's own bars** — the status bar across the top of a phone, the navigation
 //! bar along its bottom — and what colour they are and how their icons are drawn.
 //!
-//! They are not this framework's to paint: the platform draws them, beside or over the
-//! window. What it has to be told is their colour and whether their icons are dark or
-//! light, and the cost of never telling it is the bug #46 opened on — a light screen under
-//! the platform's light icons, and the clock, the battery and the signal simply gone.
+//! Their icons are not this framework's to paint: the platform draws them, over the window.
+//! What it has to be told is whether they are dark or light, and the cost of never telling
+//! it is the bug #46 opened on — a light screen under the platform's light icons, and the
+//! clock, the battery and the signal simply gone.
+//!
+//! What lies **under** the icons is the application's frame, drawn edge to edge. A colour a
+//! region states for a bar, the line above the navigation bar and the scrim that keeps a
+//! transparent bar's icons readable are painted over the frame in the bar's strip, as the
+//! platform would lay them over a window it drew itself (milestone 898). With nothing
+//! stated, the frame shows there as it is.
 //!
 //! ## Who decides
 //!
@@ -16,10 +22,15 @@
 //! to it wants dark ones. So a subtree says what it wants with an [`AnnotatedRegion`], and
 //! each frame asks which regions lie under each bar — the one drawn last first, **field by
 //! field**, so a region that only states its icons still takes its colour from the one
-//! beneath it. What no region states comes from the theme: bars in its background colour,
-//! with icons that can be read on it.
+//! beneath it. What no region states comes from the theme: icons that can be read on its
+//! background colour.
 //!
-//! On a desktop and on the web there are no such bars, and nothing is sent anywhere.
+//! Whether the bars show at all is the shell's `system_chrome` module.
+//!
+//! On the web, the browser's toolbar takes the status bar's colour (`theme-color`) and the
+//! page under the canvas the navigation bar's. On Windows, a window's title bar is its
+//! status bar: it is drawn dark where the status bar would have light icons, light
+//! otherwise. macOS and Linux windows keep the system's title bar.
 
 use frus_core::{Color, Point, Rect, Scene};
 use frus_layout::Style;
@@ -48,6 +59,16 @@ pub struct SystemUiOverlayStyle {
     pub navigation_bar_color: Option<Color>,
     /// The navigation bar's icons, or its gesture handle.
     pub navigation_bar_icons: Option<Brightness>,
+    /// The thin line between the navigation bar and the content above it (Android 9 and
+    /// up). Left unstated, the platform keeps its own: none, in most themes.
+    pub navigation_bar_divider_color: Option<Color>,
+    /// Whether the platform may lay a scrim of its own behind the navigation bar's buttons
+    /// when it judges the bar's colour too faint to read them on (Android 10 and up). The
+    /// platform does so by default with a translucent bar; `false` lets a design that keeps
+    /// the buttons readable some other way draw right up to the edge.
+    pub navigation_bar_contrast_enforced: Option<bool>,
+    /// The same question for the status bar. The platform's default is not to.
+    pub status_bar_contrast_enforced: Option<bool>,
 }
 
 impl SystemUiOverlayStyle {
@@ -57,6 +78,9 @@ impl SystemUiOverlayStyle {
         status_bar_icons: None,
         navigation_bar_color: None,
         navigation_bar_icons: None,
+        navigation_bar_divider_color: None,
+        navigation_bar_contrast_enforced: None,
+        status_bar_contrast_enforced: None,
     };
 
     /// Both bars in `color`, with icons that can be read on it.
@@ -67,6 +91,7 @@ impl SystemUiOverlayStyle {
             status_bar_icons: Some(icons),
             navigation_bar_color: Some(color),
             navigation_bar_icons: Some(icons),
+            ..Self::NONE
         }
     }
 
@@ -95,6 +120,24 @@ impl SystemUiOverlayStyle {
         self
     }
 
+    /// The line between the navigation bar and the content.
+    pub fn navigation_bar_divider_color(mut self, color: Color) -> Self {
+        self.navigation_bar_divider_color = Some(color);
+        self
+    }
+
+    /// Whether the platform may lay its own scrim behind the navigation bar's buttons.
+    pub fn navigation_bar_contrast_enforced(mut self, enforced: bool) -> Self {
+        self.navigation_bar_contrast_enforced = Some(enforced);
+        self
+    }
+
+    /// Whether the platform may lay its own scrim behind the status bar's icons.
+    pub fn status_bar_contrast_enforced(mut self, enforced: bool) -> Self {
+        self.status_bar_contrast_enforced = Some(enforced);
+        self
+    }
+
     /// This, with whatever it does not state filled in from `under`.
     pub fn over(self, under: Self) -> Self {
         Self {
@@ -102,6 +145,15 @@ impl SystemUiOverlayStyle {
             status_bar_icons: self.status_bar_icons.or(under.status_bar_icons),
             navigation_bar_color: self.navigation_bar_color.or(under.navigation_bar_color),
             navigation_bar_icons: self.navigation_bar_icons.or(under.navigation_bar_icons),
+            navigation_bar_divider_color: self
+                .navigation_bar_divider_color
+                .or(under.navigation_bar_divider_color),
+            navigation_bar_contrast_enforced: self
+                .navigation_bar_contrast_enforced
+                .or(under.navigation_bar_contrast_enforced),
+            status_bar_contrast_enforced: self
+                .status_bar_contrast_enforced
+                .or(under.status_bar_contrast_enforced),
         }
     }
 
@@ -121,11 +173,18 @@ impl SystemUiOverlayStyle {
             navigation_bar_icons: self
                 .navigation_bar_icons
                 .unwrap_or_else(|| icons_on(navigation_bar_color)),
+            navigation_bar_divider_color: self.navigation_bar_divider_color,
+            navigation_bar_contrast_enforced: self.navigation_bar_contrast_enforced,
+            status_bar_contrast_enforced: self.status_bar_contrast_enforced,
         }
     }
 }
 
 /// Both system bars with every question answered — what the shell hands the platform.
+///
+/// The colours and icons always have an answer. The divider and the two contrast switches
+/// do not: `None` there means **leave the platform's own setting alone**, which is what an
+/// application that never names them expects to see.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemBars {
     /// The status bar's background.
@@ -136,6 +195,12 @@ pub struct SystemBars {
     pub navigation_bar_color: Color,
     /// The navigation bar's icons: `Brightness::Dark` for dark icons.
     pub navigation_bar_icons: Brightness,
+    /// The line above the navigation bar, or the platform's own.
+    pub navigation_bar_divider_color: Option<Color>,
+    /// The platform's scrim behind the navigation bar's buttons, or its own default.
+    pub navigation_bar_contrast_enforced: Option<bool>,
+    /// The platform's scrim behind the status bar's icons, or its own default.
+    pub status_bar_contrast_enforced: Option<bool>,
 }
 
 /// Icons that can be read on `color`: dark on a light colour, light on a dark one.
@@ -211,6 +276,172 @@ impl<Msg: Clone> Widget<Msg> for AnnotatedRegion<Msg> {
     }
 }
 
+// --- Orientation: which ways up the screen may be held ---
+
+/// One of the four ways a device can be held, named by where its top edge points — the
+/// reference's `DeviceOrientation`.
+///
+/// `LandscapeLeft` is the device turned a quarter-turn **anticlockwise** from upright (its top
+/// to the left), `LandscapeRight` a quarter-turn clockwise; `PortraitDown` is upside down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceOrientation {
+    /// Upright, the way a phone is usually held.
+    PortraitUp,
+    /// A quarter-turn anticlockwise from upright.
+    LandscapeLeft,
+    /// Upside down.
+    PortraitDown,
+    /// A quarter-turn clockwise from upright.
+    LandscapeRight,
+}
+
+impl DeviceOrientation {
+    /// The bit this orientation takes in a [`DeviceOrientations`] set.
+    const fn bit(self) -> u8 {
+        match self {
+            Self::PortraitUp => 0x01,
+            Self::LandscapeLeft => 0x02,
+            Self::PortraitDown => 0x04,
+            Self::LandscapeRight => 0x08,
+        }
+    }
+}
+
+/// The orientations allowed, **in order of preference** — what a [`PreferredOrientations`]
+/// asks for. Empty means no preference: the platform's own rule (rotate with the device, or
+/// what the application's manifest says).
+///
+/// The order matters only where the platform cannot express the exact set: Android has no
+/// "upright or quarter-turn-left, but not the others", and takes the **first** one listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceOrientations {
+    bits: u8,
+    /// The bit of the first orientation listed, `0` when there is none.
+    first: u8,
+}
+
+impl DeviceOrientations {
+    /// The set of `orientations`, the first listed being the one preferred.
+    pub fn new(orientations: impl IntoIterator<Item = DeviceOrientation>) -> Self {
+        let mut set = Self::default();
+        for orientation in orientations {
+            if set.first == 0 {
+                set.first = orientation.bit();
+            }
+            set.bits |= orientation.bit();
+        }
+        set
+    }
+
+    /// Whether `orientation` is allowed.
+    pub fn contains(self, orientation: DeviceOrientation) -> bool {
+        self.bits & orientation.bit() != 0
+    }
+
+    /// Whether nothing is asked for (the platform's own rule applies).
+    pub fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+
+    /// The `ActivityInfo` screen-orientation constant Android takes for this set — the
+    /// reference's own mapping, where an exact pair or triple has one (both portraits are
+    /// `USER_PORTRAIT`, both landscapes `USER_LANDSCAPE`, all four `FULL_USER`) and the first
+    /// orientation listed stands in for a combination Android cannot describe.
+    pub fn android_screen_orientation(self) -> i32 {
+        // android.content.pm.ActivityInfo.SCREEN_ORIENTATION_*
+        const UNSPECIFIED: i32 = -1;
+        const LANDSCAPE: i32 = 0;
+        const PORTRAIT: i32 = 1;
+        const USER: i32 = 2;
+        const REVERSE_LANDSCAPE: i32 = 8;
+        const REVERSE_PORTRAIT: i32 = 9;
+        const USER_LANDSCAPE: i32 = 11;
+        const USER_PORTRAIT: i32 = 12;
+        const FULL_USER: i32 = 13;
+        let single = |bit: u8| match bit {
+            0x01 => PORTRAIT,
+            0x02 => LANDSCAPE,
+            0x04 => REVERSE_PORTRAIT,
+            0x08 => REVERSE_LANDSCAPE,
+            _ => PORTRAIT,
+        };
+        match self.bits {
+            0x00 => UNSPECIFIED,
+            0x01 | 0x02 | 0x04 | 0x08 => single(self.bits),
+            0x05 => USER_PORTRAIT,
+            0x0a => USER_LANDSCAPE,
+            0x0b => USER,
+            0x0f => FULL_USER,
+            // Two or three orientations Android has no single constant for: the first listed.
+            _ => single(self.first),
+        }
+    }
+}
+
+/// Asks for the screen to be held only in some orientations while this subtree is shown — a
+/// video player that wants landscape, an app that only makes sense upright. The reference's
+/// `SystemChrome.setPreferredOrientations`, said by the part of the tree that wants it.
+///
+/// ```
+/// use frus_widgets::{DeviceOrientation, PreferredOrientations, Text};
+///
+/// // A page that is only ever shown in landscape.
+/// let _player = PreferredOrientations::<()>::new(
+///     [DeviceOrientation::LandscapeLeft, DeviceOrientation::LandscapeRight],
+///     Text::new("Now playing"),
+/// );
+/// ```
+///
+/// The innermost one shown wins, so a page can ask for landscape over an application that is
+/// otherwise upright; when it is no longer shown, the next one out applies again, and with none
+/// left the platform's own rule does. It takes effect on Android; a desktop window and the web
+/// have no orientation to hold, and nothing is sent there.
+///
+/// An application that also fixes an orientation in its Android manifest should declare it with
+/// this widget instead: once a preference has been asked for, leaving it lets the screen rotate
+/// freely again rather than restoring the manifest's.
+pub struct PreferredOrientations<Msg = crate::callback::Callback> {
+    orientations: DeviceOrientations,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg> PreferredOrientations<Msg> {
+    /// Allows `orientations` (the first listed preferred) while `child` is shown.
+    pub fn new(
+        orientations: impl IntoIterator<Item = DeviceOrientation>,
+        child: impl Widget<Msg> + 'static,
+    ) -> Self {
+        Self {
+            orientations: DeviceOrientations::new(orientations),
+            children: vec![Box::new(child)],
+        }
+    }
+}
+
+impl<Msg: Clone> Widget<Msg> for PreferredOrientations<Msg> {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn preferred_orientations(&self) -> Option<DeviceOrientations> {
+        Some(self.orientations)
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "PreferredOrientations"
+    }
+}
+
 /// The style the regions under two points ask for, the region drawn last first and field
 /// by field: `status_bar` answers for the status bar, `navigation_bar` for the other.
 pub(crate) fn style_under(
@@ -232,8 +463,11 @@ pub(crate) fn style_under(
     SystemUiOverlayStyle {
         status_bar_color: top.status_bar_color,
         status_bar_icons: top.status_bar_icons,
+        status_bar_contrast_enforced: top.status_bar_contrast_enforced,
         navigation_bar_color: bottom.navigation_bar_color,
         navigation_bar_icons: bottom.navigation_bar_icons,
+        navigation_bar_divider_color: bottom.navigation_bar_divider_color,
+        navigation_bar_contrast_enforced: bottom.navigation_bar_contrast_enforced,
     }
 }
 
@@ -405,10 +639,152 @@ mod tests {
         );
     }
 
+    /// **The divider and the contrast switches are left to the platform unless stated.**
+    /// An application that never names them must not find the platform's own divider
+    /// removed, or its scrim switched off, because a default was sent on its behalf.
+    #[test]
+    fn the_divider_and_contrast_are_the_platforms_unless_stated() {
+        let bars = SystemUiOverlayStyle::for_background(photo()).resolve(&Theme::light());
+        assert_eq!(bars.navigation_bar_divider_color, None);
+        assert_eq!(bars.navigation_bar_contrast_enforced, None);
+        assert_eq!(bars.status_bar_contrast_enforced, None);
+
+        let stated = SystemUiOverlayStyle::NONE
+            .navigation_bar_divider_color(Color::WHITE)
+            .navigation_bar_contrast_enforced(false)
+            .status_bar_contrast_enforced(true)
+            .resolve(&Theme::light());
+        assert_eq!(stated.navigation_bar_divider_color, Some(Color::WHITE));
+        assert_eq!(stated.navigation_bar_contrast_enforced, Some(false));
+        assert_eq!(stated.status_bar_contrast_enforced, Some(true));
+    }
+
+    /// **Each switch answers for its own bar.** The navigation bar's divider and scrim come
+    /// from the region along the bottom, the status bar's scrim from the one along the top:
+    /// a header that turns its scrim off says nothing about the bottom.
+    #[test]
+    fn each_bar_takes_its_switches_from_the_region_against_it() {
+        let screen = Flex::<()>::column()
+            .child(AnnotatedRegion::new(
+                SystemUiOverlayStyle::NONE
+                    .status_bar_contrast_enforced(false)
+                    .navigation_bar_contrast_enforced(false),
+                header(),
+            ))
+            .child(AnnotatedRegion::new(
+                SystemUiOverlayStyle::NONE
+                    .navigation_bar_divider_color(photo())
+                    .status_bar_contrast_enforced(true),
+                body(),
+            ));
+        let style = style_of(&screen);
+        assert_eq!(
+            style.status_bar_contrast_enforced,
+            Some(false),
+            "the header"
+        );
+        assert_eq!(
+            style.navigation_bar_contrast_enforced, None,
+            "the header is not against the navigation bar"
+        );
+        assert_eq!(
+            style.navigation_bar_divider_color,
+            Some(photo()),
+            "the body"
+        );
+    }
+
     /// The contrast rule at its ends.
     #[test]
     fn icons_are_read_on_their_bar() {
         assert_eq!(icons_on(Color::WHITE), Brightness::Dark);
         assert_eq!(icons_on(Color::BLACK), Brightness::Light);
+    }
+
+    // --- Preferred orientations ---
+
+    use DeviceOrientation::{LandscapeLeft, LandscapeRight, PortraitDown, PortraitUp};
+
+    fn android(orientations: &[DeviceOrientation]) -> i32 {
+        DeviceOrientations::new(orientations.iter().copied()).android_screen_orientation()
+    }
+
+    /// **The reference's table**, case by case: a single orientation, the pairs and the
+    /// triple Android has a constant for, and nothing at all.
+    #[test]
+    fn orientations_map_to_android_s_constants_as_the_reference_does() {
+        assert_eq!(android(&[]), -1, "no preference: UNSPECIFIED");
+        assert_eq!(android(&[PortraitUp]), 1, "PORTRAIT");
+        assert_eq!(android(&[LandscapeLeft]), 0, "LANDSCAPE");
+        assert_eq!(android(&[PortraitDown]), 9, "REVERSE_PORTRAIT");
+        assert_eq!(android(&[LandscapeRight]), 8, "REVERSE_LANDSCAPE");
+        assert_eq!(android(&[PortraitUp, PortraitDown]), 12, "USER_PORTRAIT");
+        assert_eq!(
+            android(&[LandscapeLeft, LandscapeRight]),
+            11,
+            "USER_LANDSCAPE"
+        );
+        assert_eq!(
+            android(&[PortraitUp, LandscapeLeft, LandscapeRight]),
+            2,
+            "USER"
+        );
+        assert_eq!(
+            android(&[PortraitUp, LandscapeLeft, PortraitDown, LandscapeRight]),
+            13,
+            "FULL_USER"
+        );
+    }
+
+    /// **A combination Android has no constant for takes the first one listed**, so the order
+    /// the application wrote is the tie-break.
+    #[test]
+    fn an_inexpressible_combination_takes_the_first_listed() {
+        assert_eq!(android(&[LandscapeLeft, PortraitUp]), 0, "landscape first");
+        assert_eq!(android(&[PortraitUp, LandscapeLeft]), 1, "portrait first");
+        assert_eq!(android(&[PortraitDown, LandscapeRight]), 9);
+    }
+
+    #[test]
+    fn a_set_answers_what_it_holds() {
+        let set = DeviceOrientations::new([LandscapeLeft, LandscapeRight]);
+        assert!(set.contains(LandscapeLeft) && set.contains(LandscapeRight));
+        assert!(!set.contains(PortraitUp));
+        assert!(!set.is_empty());
+        assert!(DeviceOrientations::new([]).is_empty());
+    }
+
+    fn orientations_of(root: &dyn Widget<()>) -> Option<DeviceOrientations> {
+        build_ui(root, SCREEN, &Runtime::default(), &Theme::light()).preferred_orientations()
+    }
+
+    /// **The innermost one shown wins** — a page asking for landscape inside an application
+    /// that is otherwise upright — and with none there is no preference at all.
+    #[test]
+    fn the_innermost_preference_shown_wins() {
+        assert_eq!(orientations_of(&header()), None, "nothing declared");
+
+        let app = PreferredOrientations::<()>::new(
+            [PortraitUp],
+            PreferredOrientations::new([LandscapeLeft, LandscapeRight], header()),
+        );
+        assert_eq!(
+            orientations_of(&app),
+            Some(DeviceOrientations::new([LandscapeLeft, LandscapeRight])),
+            "the page's landscape, not the application's portrait"
+        );
+    }
+
+    /// **A transparent wrapper passes it on**: a keyed page still says what it wants.
+    #[test]
+    fn a_keyed_page_still_declares_its_orientations() {
+        let page = Keyed::new(
+            7u64,
+            PreferredOrientations::<()>::new([PortraitUp], header()),
+        );
+        assert_eq!(
+            orientations_of(&page),
+            Some(DeviceOrientations::new([PortraitUp]))
+        );
     }
 }

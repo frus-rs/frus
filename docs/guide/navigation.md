@@ -230,6 +230,33 @@ The answer is `None` when the screen went any other way: Back, the edge swipe, t
 arrow, a `go` elsewhere. Without `async`, `push_then("/pick", |picked: Option<String>| ..)`
 takes a closure instead.
 
+## A screen that will not be left: `PopScope`
+
+The system's Back (Android's button or gesture, the browser's back key) pops the screen, and on
+the first screen leaves the application. A screen with something to lose, such as a form with
+unsaved changes, wraps itself in a `PopScope`. While `can_pop` is `false`, Back stays on the
+screen and sends the scope's message instead, and the edge swipe does not start:
+
+```rust
+use frus::{BuildContext, Callback, PopScope, Text, Widget};
+
+fn editor(cx: &BuildContext, unsaved: bool) -> Box<dyn Widget> {
+    let router = cx.router();
+    let scope: PopScope = PopScope::new(Text::new("The form"))
+        .can_pop(!unsaved)
+        .on_pop_invoked(Callback::new(move || {
+            // Ask "Discard your changes?" here; this one discards them and leaves.
+            router.pop();
+        }));
+    Box::new(scope)
+}
+```
+
+Back still closes an open dialog, sheet or menu first, and leaves a page's mode, such as a
+list in multi-select, before the scope is asked. Escape on a desktop is not Back and never asks
+a scope. An application with no router uses it the same way: at the root, a refusing scope keeps
+the application open.
+
 ## Watching the screens
 
 `router.observe(|change| ..)` is told of every move — a push, a pop, a swap, a `go`, a tab

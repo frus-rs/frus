@@ -10,7 +10,11 @@ application — could not be drawn where frus has to use OpenGL ES (the Android 
 without Vulkan). The copy gives the fragment shader an input struct of its own, without the
 position (it never reads it); the vertex output keeps its `@invariant`.
 
-The same change is proposed to glyphon (grovesNL/glyphon#183), and the translator's side is
+One addition is frus's too: `TextAtlas::sizes`, the side of the mask atlas and of the colour
+atlas, from which the renderer counts the GPU memory its text holds. It changes nothing glyphon
+does; going back to glyphon means counting that memory another way.
+
+The shader change is proposed to glyphon (grovesNL/glyphon#183), and the translator's side is
 gfx-rs/wgpu#10229. When either is released, frus goes back to the original crate and this one is
 retired.
 

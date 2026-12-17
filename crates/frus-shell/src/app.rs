@@ -664,8 +664,19 @@ fn frame_widget<'f, Msg: Clone>(
     ui: &'f Option<Ui<Msg>>,
     id: WidgetId,
 ) -> Option<&'f dyn Widget<Msg>> {
-    let tree = tree.as_deref()?;
-    find_widget(tree, id).or_else(|| ui.as_ref()?.built_widget(id))
+    widget_in(tree.as_deref()?, ui.as_ref(), id)
+}
+
+/// [`frame_widget`] for a tree already borrowed: the widget with identity `id` in `tree`, or
+/// among what `ui` built as it walked. A wheel or a list a `LayoutBuilder` made, or a row of
+/// a virtualised list, is only there (milestone 917): looked up in the tree alone, its page
+/// changes, scrolls and dismissals were never reported.
+fn widget_in<'f, Msg: Clone>(
+    tree: &'f dyn Widget<Msg>,
+    ui: Option<&'f Ui<Msg>>,
+    id: WidgetId,
+) -> Option<&'f dyn Widget<Msg>> {
+    find_widget(tree, id).or_else(|| ui?.built_widget(id))
 }
 
 /// Gives the focus to the row a key sent it to, once the frame just built has built it
@@ -1256,6 +1267,11 @@ pub struct App<A: Application> {
     /// Is the software keyboard being asked for? It follows the text fields' focus.
     #[cfg(android)]
     soft_input_shown: bool,
+    /// The field and the text the keyboard was last told of (milestone 959) — the
+    /// reference's last known remote value. A focused field whose text has moved away from
+    /// it was changed by the application, not typed, and the keyboard is started again.
+    #[cfg(android)]
+    ime_known: std::cell::RefCell<Option<(WidgetId, String)>>,
     /// The screen reader's view of the window (milestone 782): the virtual view ids, the
     /// tree last published, and the announcement last read out.
     #[cfg(android)]
@@ -1276,6 +1292,11 @@ pub struct App<A: Application> {
     /// change (#46).
     #[cfg(android)]
     system_bars: Option<frus_widgets::SystemBars>,
+    /// The `ActivityInfo` orientation the platform was last asked for, or `None` while none ever
+    /// was — so that an application which never declares a preference leaves its manifest's
+    /// orientation alone (audit T-21).
+    #[cfg(android)]
+    screen_orientation: Option<i32>,
     /// What was last handed to the platform to keep for restoration (milestone 753).
     restoration_published: Option<Vec<u8>>,
     /// The page's background as it was last painted, on the Web (milestone 749).
@@ -1543,6 +1564,10 @@ struct WindowState<A: Application> {
     /// is told about it (milestone 640).
     #[cfg_attr(not(windows), allow(dead_code))]
     title_bar_on: bool,
+    /// Whether the window's caption was last made dark, as the content at its top asks
+    /// (milestone 947); `None` until it was told, when it is the system's.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    caption_dark: Option<bool>,
     title_bar: Option<frus_widgets::TitleBar>,
     /// The soft keyboard has just grown, so the focused widget is brought back into view
     /// once the frame that lays out the shortened window is built: the keyboard covers
@@ -1660,6 +1685,7 @@ impl<A: Application> WindowState<A> {
             decoration_due: None,
             decoration_period: None,
             title_bar_on: false,
+            caption_dark: None,
             title_bar: None,
             reveal_after_keyboard: false,
             keyboard_settle: None,
@@ -1804,6 +1830,8 @@ impl<A: Application> App<A> {
             #[cfg(android)]
             soft_input_shown: false,
             #[cfg(android)]
+            ime_known: Default::default(),
+            #[cfg(android)]
             a11y_ids: Default::default(),
             #[cfg(android)]
             a11y_tree: None,
@@ -1817,6 +1845,8 @@ impl<A: Application> App<A> {
             native_focus: None,
             #[cfg(android)]
             system_bars: None,
+            #[cfg(android)]
+            screen_orientation: None,
             restoration_published: None,
             #[cfg(web)]
             page_background: None,
@@ -1998,8 +2028,10 @@ impl<A: Application> App<A> {
                 },
                 web: {
                     let mut web = widget.ime().web();
-                    if let Some(hint) = widget.autofill_hints().first() {
-                        web.autocomplete = hint.web();
+                    // The first hint a browser has a token for: a field that is a town and a
+                    // place offers the town.
+                    if let Some(token) = widget.autofill_hints().iter().find_map(|h| h.web()) {
+                        web.autocomplete = token;
                     }
                     web
                 },
@@ -2921,7 +2953,12 @@ impl<A: Application> App<A> {
     /// there stand against the page's own edges, and where no region states a colour they
     /// take the one the frame paints at that edge, not the theme's, which a scaffold may
     /// paint over in a colour of its own.
+    ///
+    /// On Windows a window's caption is its status bar: light or dark as the top of the
+    /// content asks, by the same rule (milestone 947).
     fn sync_system_bars(&mut self, theme: &Theme) {
+        #[cfg(windows)]
+        self.sync_caption(theme);
         #[cfg(any(android, web))]
         {
             let Some(ui) = self.win.ui.as_ref() else {
@@ -2944,6 +2981,21 @@ impl<A: Application> App<A> {
                     .resolve(theme);
                 if self.system_bars != Some(bars) && crate::android_system_bars::apply(bars) {
                     self.system_bars = Some(bars);
+                }
+                // The orientation the innermost preference shown asks for (audit T-21). Until one
+                // is ever declared nothing is sent, so the manifest's own orientation stands; once
+                // one has been, its leaving releases the screen (UNSPECIFIED) rather than keeping
+                // a page's landscape after the page has gone.
+                let wanted = ui
+                    .preferred_orientations()
+                    .map(frus_widgets::DeviceOrientations::android_screen_orientation)
+                    .or(self.screen_orientation.map(|_| -1));
+                if let Some(wanted) = wanted {
+                    if self.screen_orientation != Some(wanted)
+                        && crate::android_orientation::apply(wanted)
+                    {
+                        self.screen_orientation = Some(wanted);
+                    }
                 }
             }
             #[cfg(web)]
@@ -3033,7 +3085,32 @@ impl<A: Application> App<A> {
                         app.hide_soft_input(false);
                     }
                 }
+            } else if editing && crate::android_ime::installed() {
+                self.restart_ime_after_outside_change();
             }
+        }
+    }
+
+    /// **A focused field changed by the application** — a clear button, a formatter, a
+    /// value set from elsewhere (milestone 959) — starts the keyboard again on its new
+    /// text. A keyboard that predicts keeps its own copy of the field and its composing
+    /// word; not told, it types its stale copy back in, as an Android editor's `setText`
+    /// restarts it and the reference does on an outside change.
+    #[cfg(android)]
+    fn restart_ime_after_outside_change(&mut self) {
+        let Some(id) = self.win.runtime.input.focused else {
+            return;
+        };
+        let text = frame_widget(&self.win.tree, &self.win.ui, id)
+            .and_then(|widget| widget.text_value().map(str::to_owned));
+        let changed = matches!(
+            (self.ime_known.borrow().as_ref(), text.as_deref()),
+            (Some((known, was)), Some(now)) if *known == id && was != now
+        );
+        if changed {
+            self.end_composition();
+            self.push_ime_context(id);
+            crate::android_ime::start_input(self.focused_ime());
         }
     }
 
@@ -3325,6 +3402,7 @@ impl<A: Application> App<A> {
         let value = frame_widget(&self.win.tree, &self.win.ui, id)
             .and_then(|widget| widget.text_value().map(|s| s.to_string()));
         if let Some(text) = value {
+            *self.ime_known.borrow_mut() = Some((id, text.clone()));
             let edit = self.win.runtime.edits.get(&id).copied().unwrap_or_default();
             crate::android_ime::set_editor_state(&text, edit.cursor, edit.selection_range());
             // And the keyboard is **told**, as an Android editor tells it on every change:
@@ -4050,6 +4128,13 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     self.refresh_platform_settings();
                     self.request_redraw();
                 }
+                // The platform shows a hidden system bar again on its own — the
+                // notifications pulled down, a system dialog — and takes the focus as it
+                // does: the mode the application asked for is set again (milestone 898).
+                #[cfg(android)]
+                if focused {
+                    crate::system_chrome::reapply();
+                }
             }
 
             WindowEvent::Resized(size) => {
@@ -4365,6 +4450,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // the bars hidden, and so on.
                 let raw = self.compute_insets(size.width, size.height, scale);
                 let phys = (size.width, size.height);
+                // A system bar shown or hidden moved the insets, not a keyboard: a bar that
+                // came back is not one, so the baseline is taken again (milestone 898).
+                #[cfg(android)]
+                if crate::system_chrome::take_rebaseline() && !self.soft_input_shown {
+                    self.win.inset_baseline = None;
+                }
                 let mut baseline = match self.win.inset_baseline {
                     Some((b, s)) if s == phys => b,
                     _ => {
@@ -4383,6 +4474,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 };
                 // A keyboard on its way in or out: the next frame reads the insets again,
                 // nothing else telling the shell when they have moved (milestone 750).
+                // The bars on their way in or out: the content rect follows a few frames
+                // late, and the frames are asked for until it has (milestone 898).
+                #[cfg(android)]
+                if crate::system_chrome::settling() {
+                    self.request_redraw();
+                }
                 if let Some(until) = self.win.keyboard_settle {
                     if Instant::now() < until {
                         self.request_redraw();
@@ -4806,8 +4903,10 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         // dispatched below: the retained tree is borrowed for the whole
                         // of this frame, and `dispatch` rebuilds it.
                         let (moving, done) = self.win.runtime.advance_dismiss(&dismissables, dt);
+                        let ui = self.win.ui.as_ref();
                         dismissed.extend(done.into_iter().filter_map(|(id, direction)| {
-                            find_widget(tree, id).and_then(|widget| widget.on_dismissed(direction))
+                            widget_in(tree, ui, id)
+                                .and_then(|widget| widget.on_dismissed(direction))
                         }));
                         moving
                     }),
@@ -4815,8 +4914,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         // A sheet lowered to nothing says so once it has arrived there,
                         // collected like a dismissal and for the same reason.
                         let (moving, closed) = self.win.runtime.advance_sheets(&sheet_areas, dt);
+                        let ui = self.win.ui.as_ref();
                         dismissed.extend(closed.into_iter().filter_map(|id| {
-                            find_widget(tree, id).and_then(|widget| widget.on_sheet_dismissed())
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_sheet_dismissed())
                         }));
                         // A throw that carried a sheet to full height goes on into its
                         // list, under the list's own physics (milestone 520).
@@ -4896,6 +4996,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     } else {
                         ui.scene().clone()
                     };
+                    if let Some(target) = self.magnifier_target(&theme, Size::new(width, height)) {
+                        self.paint_magnifier(target, &theme, &mut scene);
+                    }
                     if self.inspector || self.debug.outlines {
                         frus_widgets::paint_inspector_overlay(
                             &nodes,
@@ -4933,6 +5036,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     } else if matches!(self.win.drag, Some(Drag::Item { moved: true, .. })) {
                         let mut scene = ui.scene().clone();
                         self.paint_drag_ghost(&ui, &theme, &mut scene);
+                        scene.scaled(scale)
+                    } else if let Some(target) =
+                        self.magnifier_target(&theme, Size::new(width, height))
+                    {
+                        let mut scene = ui.scene().clone();
+                        self.paint_magnifier(target, &theme, &mut scene);
                         scene.scaled(scale)
                     } else {
                         // Scene: logical → physical (DPI × density), for a crisp render.
@@ -5000,6 +5109,28 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     )
                 } else {
                     (scene, clean)
+                };
+                // The system bars' colours, divider and scrims: drawn by the window's own
+                // views on Android, which an application drawing its whole window never has
+                // drawn, so painted here over the frame (milestone 898).
+                #[cfg(android)]
+                let scene = {
+                    let mut scene = scene;
+                    let edges = self.win.last_insets.padding;
+                    let stated = ui.system_ui_style(
+                        Point::new(width / 2.0, edges.top + 0.5),
+                        Point::new(width / 2.0, height - edges.bottom - 0.5),
+                    );
+                    let bars = stated.resolve(&theme);
+                    paint_system_bars(
+                        &mut scene,
+                        &stated,
+                        &bars,
+                        (width * scale, height * scale),
+                        edges,
+                        scale,
+                    );
+                    scene
                 };
                 // What the keys of `frus run` asked of this frame (milestone 668).
                 if std::mem::take(&mut self.debug.semantics_dump) {
@@ -5234,20 +5365,34 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // the offset back — the reports below, a press, the next frame's springs.
                 // Without it the row was drawn right once and pressed wrong (milestone 533).
                 self.win.runtime.keep_scroll_in_range(&paged);
+                // A page or a kept item the application asked for in **this** build: the
+                // registry the frame started with was the last frame's, which did not carry
+                // the request yet. Honoured here, and given the frame its glide needs — with
+                // nothing else moving, a phone draws no other (milestone 960). Before the
+                // page changes are read, so that an application echoing the page it was last
+                // told of is still recognised as an echo and a spin is not pulled back.
+                let glided_late =
+                    self.win.runtime.sync_pages(&paged) | self.win.runtime.sync_visible(&paged);
                 let changes = self.win.runtime.page_changes(&paged);
                 // A wheel ticks as each value passes its middle (milestone 810).
-                if changes
-                    .iter()
-                    .any(|(id, _)| find_widget(tree, *id).is_some_and(|w| w.page_tick()))
-                {
+                let ticked = {
+                    let ui = self.win.ui.as_ref();
+                    changes
+                        .iter()
+                        .any(|(id, _)| widget_in(tree, ui, *id).is_some_and(|w| w.page_tick()))
+                };
+                if ticked {
                     self.wheel_tick_feedback();
                 }
-                let turned: Vec<A::Message> = changes
-                    .into_iter()
-                    .filter_map(|(id, page)| {
-                        find_widget(tree, id).and_then(|widget| widget.on_page_changed(page))
-                    })
-                    .collect();
+                let turned: Vec<A::Message> = {
+                    let ui = self.win.ui.as_ref();
+                    changes
+                        .into_iter()
+                        .filter_map(|(id, page)| {
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_page_changed(page))
+                        })
+                        .collect()
+                };
 
                 // The scroll requests the previous frame's registry could not place:
                 // tried once against **this** frame's, which is where a region that has
@@ -5280,14 +5425,15 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // come from the same frame. A region nobody is listening to costs the
                 // comparison and nothing else.
                 let scrolled: Vec<A::Message> = {
+                    let ui = self.win.ui.as_ref();
                     let grain =
-                        |id| find_widget(tree, id).map_or(0.0, |widget| widget.scroll_grain());
+                        |id| widget_in(tree, ui, id).map_or(0.0, |widget| widget.scroll_grain());
                     self.win
                         .runtime
                         .scroll_changes(&paged, grain)
                         .into_iter()
                         .filter_map(|(id, position)| {
-                            find_widget(tree, id).and_then(|widget| widget.on_scroll(position))
+                            widget_in(tree, ui, id).and_then(|widget| widget.on_scroll(position))
                         })
                         .collect()
                 };
@@ -5426,7 +5572,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // While an animation is running, ask for another frame: at once, unless
                 // decoration alone moves, which waits for its own rate (milestone 783).
                 match crate::pacing::next_frame(
-                    animating || wants_animation,
+                    animating || wants_animation || glided_late,
                     decoration_asks,
                     self.app.decorative_frame_rate(),
                     self.win.last_frame.unwrap_or_else(Instant::now),
@@ -6232,6 +6378,55 @@ impl<A: Application> App<A> {
             .with_title_bar(self.win.title_bar)
     }
 
+    /// **Makes the window's caption light or dark as the top of the content is** (milestone
+    /// 947): the region there, else the colour the frame paints there, else the theme — the
+    /// rule the phone's status bar and the browser's toolbar follow. The system is told only
+    /// when the answer changes.
+    ///
+    /// Where the content shares the caption's line, the line is painted in the caption's
+    /// colours, which this decides: the point read is the first row under the line, or the
+    /// line would only ever agree with itself.
+    ///
+    /// A simulated device keeps the system's caption: what is at the top of the window is
+    /// the device's own status bar.
+    #[cfg(windows)]
+    fn sync_caption(&mut self, theme: &Theme) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.win.simulated.is_some() {
+            return;
+        }
+        let (Some(ui), Some(window)) = (self.win.ui.as_ref(), self.win.window.clone()) else {
+            return;
+        };
+        let width = window.inner_size().width as f32 / self.total_scale();
+        let line = match self.win.title_bar {
+            Some(line) if self.win.title_bar_on => line.height,
+            _ => 0.0,
+        };
+        let top = frus_widgets::Point::new(width / 2.0, line + 0.5);
+        let dark = crate::bar_colors::caption_is_dark(
+            ui.system_ui_style(top, top),
+            ui.scene().flat_color_at(top),
+            theme,
+        );
+        if self.win.caption_dark == Some(dark) {
+            return;
+        }
+        let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(win)) => {
+                win.hwnd.get() as windows_sys::Win32::Foundation::HWND
+            }
+            _ => return,
+        };
+        // SAFETY: the window is alive and was made on this thread.
+        unsafe { crate::title_bar::caption_dark(hwnd, dark) };
+        self.win.caption_dark = Some(dark);
+        if self.win.title_bar_on {
+            // The line is painted in the caption's colours: a frame for the new ones.
+            window.request_redraw();
+        }
+    }
+
     /// **Shares the window's title bar line with the content** when the frame asks for it,
     /// gives it back when it no longer does, and tells the content what the system keeps on
     /// it (milestone 640). See `title_bar.rs`.
@@ -6316,10 +6511,13 @@ impl<A: Application> App<A> {
                     .png()
                     .map(|png| &*Box::leak(png.to_vec().into_boxed_slice()));
             }
-            // The caption the system would draw: dark as the window's own, which follows the
-            // system's apps (milestone 642).
+            // The caption the system would draw (milestone 642): dark as the content under
+            // the line asks (milestone 947), or as the system's apps are until it has.
             let active = window.has_focus();
-            let dark = window.theme() == Some(winit::window::Theme::Dark);
+            let dark = self
+                .win
+                .caption_dark
+                .unwrap_or(window.theme() == Some(winit::window::Theme::Dark));
             let (background, foreground) = crate::title_bar::caption_colors(dark, active);
             Some(frus_widgets::TitleBar {
                 // The line ends where the system's buttons do: maximized, the window's
@@ -6531,7 +6729,26 @@ impl<A: Application> App<A> {
             // A screen delta into offsets: the content moves opposite the number,
             // and a reversed axis counts from the other end. One function, so a
             // reversed area is right at every one of the places this happens.
-            let (ddx, ddy) = area.offset_delta((dx, dy));
+            let (ddx, mut ddy) = area.offset_delta((dx, dy));
+            // A list in a nested scroll view's body shares the notch with the view, as it
+            // shares a finger (milestone 912): on, the headers collapse first; back, the
+            // list comes home first.
+            let nest = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(id));
+            if let Some(outer) = nest {
+                let rt = &mut self.win.runtime;
+                rt.stop_scroll_fling(outer.id);
+                let inner_at = rt.scroll_target.get(&id).map_or(current.1, |t| t.1);
+                let outer_now = rt.scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+                let outer_at = *rt.scroll_target.entry(outer.id).or_insert(outer_now);
+                let (to_outer, to_inner) =
+                    frus_widgets::split_nested_scroll(ddy, inner_at, outer_at.1, outer.max_y);
+                if to_outer != 0.0 {
+                    let at = (outer_at.0, (outer_at.1 + to_outer).clamp(0.0, outer.max_y));
+                    rt.scroll_target.insert(outer.id, at);
+                    rt.scroll_velocity.entry(outer.id).or_insert((0.0, 0.0));
+                }
+                ddy = to_inner;
+            }
             let target = self.win.runtime.scroll_target.entry(id).or_insert(current);
             let (wanted_x, wanted_y) = (target.0 + ddx, target.1 + ddy);
             target.0 = wanted_x.clamp(-over, area.max_x + over);
@@ -6656,6 +6873,22 @@ impl<A: Application> App<A> {
             window.is_maximized(),
             || crate::window_memory::measure(window),
         );
+    }
+
+    /// The loop ended in failure, the window system gone with its connection (T-23): keeps
+    /// the main window's placement as it was last noted, for the next run, without asking a
+    /// window there is no longer a connection to. `exiting` is not called on that path.
+    #[cfg(desktop)]
+    pub(crate) fn keep_last_placement(&mut self) {
+        self.activate_main();
+        if let Some((path, tracker)) = &self.win.window_memory {
+            if let Err(err) = crate::window_memory::save(path, &tracker.placement()) {
+                log::warn!(
+                    "the window's place could not be kept in {}: {err}",
+                    path.display()
+                );
+            }
+        }
     }
 
     /// Keeps the window's placement for the next run (milestone 783).
@@ -6981,17 +7214,23 @@ impl<A: Application> App<A> {
     /// the way a hold does on the reference: once the clock set on the press passes, and the
     /// finger is still down on something and not dragging, the tooltip is allowed to show.
     /// A tap lifts before the clock and shows nothing.
-    fn poll_tooltip_dwell(&mut self) {
+    fn poll_tooltip_dwell(&mut self, now: Instant) {
         let Some(deadline) = self.win.tooltip_dwell_deadline else {
             return;
         };
-        if Instant::now() < deadline {
+        if now < deadline {
             return;
         }
         self.win.tooltip_dwell_deadline = None;
-        let resting = self.win.runtime.input.pointer_touch
-            && self.win.runtime.input.hovered.is_some()
-            && self.win.drag.is_none();
+        // Still down, and not dragging: a press inside a scroll view holds its list from the
+        // start, which is no drag until the finger moves. Whatever it rests on — a button, or
+        // an icon that is no press target — the tooltip decides whether it is its child.
+        let still = matches!(
+            self.win.drag,
+            None | Some(Drag::Scroll { moved: false, .. })
+        );
+        let resting =
+            self.win.runtime.input.pointer_touch && self.win.hover.at().is_some() && still;
         if resting && !self.win.runtime.input.touch_dwell_elapsed {
             self.win.runtime.input.touch_dwell_elapsed = true;
             self.win.build_dirty = true;
@@ -7302,6 +7541,12 @@ impl<A: Application> App<A> {
         let at = point.unwrap_or(self.win.cursor);
         let local = |rect: Rect| Point::new(at.x - rect.x, at.y - rect.y);
         let before = std::mem::replace(&mut self.win.entered, now.clone());
+        // A region entered or left is a frame, whether or not it sends anything: a tooltip's
+        // child that is no press target shows its bubble from the pointer in it.
+        let ids = |list: &[(WidgetId, Rect)]| list.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        if ids(&before) != ids(&now) {
+            self.request_redraw();
+        }
         let mut events = Vec::new();
         for (id, rect) in &before {
             if !now.iter().any(|(n, _)| n == id) {
@@ -7486,7 +7731,13 @@ impl<A: Application> App<A> {
             } else {
                 self.win.cursor.x < BACK_EDGE
             };
-        if on_back_edge && self.app.can_go_back() {
+        // A page whose `PopScope` refuses Back cannot be swiped away either (milestone 945).
+        let refused = self
+            .win
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.top_pop_scope().is_some());
+        if on_back_edge && !refused && self.app.can_go_back() {
             self.win.drag = Some(Drag::Back {
                 start_x: self.win.cursor.x,
             });
@@ -7613,9 +7864,10 @@ impl<A: Application> App<A> {
             .as_ref()
             .and_then(|ui| ui.focus_hit(self.win.cursor));
         // A press outside the focused widget tells it so, before the focus moves
-        // (milestone 660).
+        // (milestone 660). One in the tap region around it — a field's own clear button —
+        // is not outside it (milestone 959).
         if let Some(held) = previously_focused {
-            let inside = focus.is_some_and(|(id, _)| id == held);
+            let inside = focus.is_some_and(|(id, _)| id == held) || self.in_tap_region_of(held);
             let outside = (!inside)
                 .then(|| {
                     frame_widget(&self.win.tree, &self.win.ui, held)
@@ -7678,6 +7930,11 @@ impl<A: Application> App<A> {
                 // release whatever momentum the platform lets a swipe build on.
                 let physics = area.physics;
                 let carried = self.win.runtime.catch_scroll_fling(area.id, physics);
+                // The headers of a nested scroll view around it stop where they are too: the
+                // finger has caught the page (milestone 912).
+                if let Some(outer) = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(area.id)) {
+                    self.win.runtime.stop_scroll_fling(outer.id);
+                }
                 // The offset belongs to the finger until it lifts.
                 self.win.runtime.hold_scroll(area.id);
                 // And so does the sheet it sits in, if one is still settling: the finger
@@ -7818,6 +8075,14 @@ impl<A: Application> App<A> {
         self.request_redraw();
     }
 
+    /// Whether the pointer is in the tap region around the focus stop `held` (milestone 959).
+    fn in_tap_region_of(&self, held: WidgetId) -> bool {
+        self.win
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.in_tap_region_of(held, self.win.cursor))
+    }
+
     /// Where a press sends the focus, and the caret it places in a field: the part of a
     /// press that a finger on a field puts off until it is a tap (milestone 752).
     fn settle_press_focus(
@@ -7833,6 +8098,15 @@ impl<A: Application> App<A> {
         // its keyboard. A mouse press is already the click.
         let target = focus.map(|(id, _)| id);
         let decided = match previously_focused {
+            // A press in the tap region around the focused field, off any other field — its
+            // clear button, its prefix — leaves the focus there (milestone 959).
+            Some(held)
+                if target != Some(held)
+                    && !self.takes_caret(focus)
+                    && self.in_tap_region_of(held) =>
+            {
+                Some(held)
+            }
             Some(held) if target != Some(held) && !self.takes_caret(focus) => {
                 let policy = self
                     .win
@@ -9508,6 +9782,25 @@ impl<A: Application> App<A> {
                         }
                         dy = -listed;
                     }
+                    // A list in a nested scroll view's body shares the finger with the view
+                    // (milestone 912): pushing on collapses the headers first, pulling back
+                    // brings the list home first. What the list is left with goes through its
+                    // physics below as a movement of its own.
+                    let nest = self.win.ui.as_ref().and_then(|ui| ui.nested_outer(*id));
+                    if let Some(outer) = nest {
+                        let scroll = &self.win.runtime.scroll;
+                        let inner_at = scroll.get(id).map_or(0.0, |o| o.1);
+                        let (ox, oy) = scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+                        let (to_outer, to_inner) =
+                            frus_widgets::split_nested_scroll(-dy, inner_at, oy, outer.max_y);
+                        if to_outer != 0.0 {
+                            let at = (ox, (oy + to_outer).clamp(0.0, outer.max_y));
+                            self.win.runtime.scroll.insert(outer.id, at);
+                            self.win.runtime.scroll_target.insert(outer.id, at);
+                            self.win.runtime.scroll_velocity.remove(&outer.id);
+                        }
+                        dy = -to_inner;
+                    }
                 }
                 if *moved {
                     let area = self.win.ui.as_ref().and_then(|u| u.scroll_region(*id));
@@ -10351,6 +10644,88 @@ impl<A: Application> App<A> {
         draw_ghost_card(scene, theme, src.translate(gx, gy), &ghost);
     }
 
+    /// **What the text magnifier shows** (milestone 910): while a finger drags a selection
+    /// handle — a field's or a selection area's — on a platform that shows one, the finger, the
+    /// line the dragged end is on, and the text it is in. `None` otherwise: a mouse, a desktop,
+    /// a theme that turned it off, or no handle held.
+    fn magnifier_target(
+        &self,
+        theme: &Theme,
+        screen: Size,
+    ) -> Option<frus_widgets::MagnifierTarget> {
+        if !self.win.pointer_touch
+            || !theme
+                .widgets
+                .text_selection
+                .magnifier
+                .enabled_on(theme.platform)
+        {
+            return None;
+        }
+        let (line_center, bounds) = match self.win.drag.as_ref()? {
+            // The field's box as the drag took it: a handle moves the selection, not the field.
+            Drag::SelectionHandle {
+                id, handle, rect, ..
+            } => {
+                let rect = *rect;
+                let edit = self.win.runtime.edits.get(id).copied()?;
+                let scroll_y = self.win.runtime.scroll.get(id).map(|s| s.1).unwrap_or(0.0);
+                let handles = frame_widget(&self.win.tree, &self.win.ui, *id)?
+                    .selection_handles(rect.width, &edit, scroll_y)?;
+                let at = handles[handle.index()].line_center;
+                (Point::new(rect.x + at.x, rect.y + at.y), rect)
+            }
+            Drag::RegionHandle { area, handle, .. } => {
+                let (_, slots) = self.region_handle_slots()?;
+                let at = slots[handle.index()]?.line_center;
+                // The texts the area holds: an area is no focus stop, so it has no box of its
+                // own to ask for.
+                let bounds = self
+                    .win
+                    .ui
+                    .as_ref()?
+                    .text_stops_in(*area)
+                    .map(|stop| stop.rect)
+                    .reduce(|a, b| {
+                        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                        let right = (a.x + a.width).max(b.x + b.width);
+                        let bottom = (a.y + a.height).max(b.y + b.height);
+                        frus_widgets::Rect::new(x, y, right - x, bottom - y)
+                    })?;
+                (at, bounds)
+            }
+            _ => return None,
+        };
+        Some(frus_widgets::MagnifierTarget {
+            gesture: self.win.cursor,
+            line_center,
+            bounds,
+            screen,
+        })
+    }
+
+    /// The text magnifier over the frame, when one shows.
+    fn paint_magnifier(
+        &self,
+        target: frus_widgets::MagnifierTarget,
+        theme: &Theme,
+        scene: &mut Scene,
+    ) {
+        let style = theme
+            .widgets
+            .text_selection
+            .magnifier
+            .style_on(theme.platform);
+        let placement = frus_widgets::place_magnifier(target, &style);
+        frus_widgets::paint_magnifier(
+            scene,
+            placement,
+            &style,
+            theme.background,
+            theme.scheme.primary,
+        );
+    }
+
     /// The lifted item: its own primitives dimmed where it sits, and a copy of them
     /// floating under the pointer.
     ///
@@ -11099,10 +11474,10 @@ impl<A: Application> App<A> {
 
     /// The **system** back — Android's `KEYCODE_BACK`, the browser's back key — and
     /// its native chain: ① the topmost overlay closes, be it a sheet, a drawer, a modal
-    /// or a menu; ② failing that a screen is popped, by replaying the **back gesture
-    /// already committed**, through the same hooks as the swipe, so it settles with an
-    /// animation; ③ failing that, at the root, back **quits the application**, as
-    /// Android expects.
+    /// or a menu; ② a page whose `PopScope` refuses hears of it and stays (milestone 945);
+    /// ③ failing that a screen is popped, by replaying the **back gesture already
+    /// committed**, through the same hooks as the swipe, so it settles with an animation;
+    /// ④ failing that, at the root, back **quits the application**, as Android expects.
     fn system_back(&mut self, event_loop: &ActiveEventLoop) {
         if !self.system_back_step() {
             // On Android the platform decides (milestone 755): the activity finishes, or from
@@ -11156,6 +11531,13 @@ impl<A: Application> App<A> {
             controller.invoke(frus_widgets::web_view_wire::GO_BACK, "");
             // Until the page says where it is now.
             controller.set_handles_back(false);
+            self.request_redraw();
+            return true;
+        }
+        // A page that refuses to be left: its `PopScope` hears of it instead of the router,
+        // and at the root the application stays (milestone 945).
+        if let Some(message) = self.win.ui.as_ref().and_then(|ui| ui.top_pop_scope()) {
+            self.dispatch(message);
             self.request_redraw();
             return true;
         }
@@ -13943,12 +14325,14 @@ mod tests {
             overscroll: Some(frus_widgets::OverscrollIndicator::Glow),
             fling: frus_widgets::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -14394,12 +14778,14 @@ mod scroll_request_tests {
             overscroll: Some(frus_widgets::OverscrollIndicator::Glow),
             fling: frus_widgets::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             keep_visible: None,
             host: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -14880,6 +15266,223 @@ impl From<&winit::event::KeyEvent> for KeyDown {
 /// transparent (milestone 643): everywhere but the `line` pixels at the top the system paints,
 /// which are left clear for its title bar to show through. In physical pixels, as the scene
 /// is; the scene's own primitives follow, in their order.
+/// The scrim the platform lays behind a transparent bar's icons to keep them readable, when
+/// its contrast is enforced: nine tenths white behind dark icons, two fifths black behind
+/// light ones, the platform's own two values.
+#[cfg_attr(not(android), allow(dead_code))]
+fn contrast_scrim(icons: frus_widgets::Brightness) -> frus_widgets::Color {
+    match icons {
+        frus_widgets::Brightness::Dark => frus_widgets::Color::rgba(1.0, 1.0, 1.0, 0.9),
+        frus_widgets::Brightness::Light => frus_widgets::Color::rgba(0.0, 0.0, 0.0, 0.4),
+    }
+}
+
+/// **What the platform paints in the system bars, painted by frus** (milestone 898).
+///
+/// The bars' colours, the line above the navigation bar and the contrast scrims are drawn,
+/// on Android, by views of the window's own; an application that draws its whole window
+/// itself, as this one does, never has those views drawn, and the window calls that set
+/// them change nothing on the screen. What shows in a bar's strip is the application's
+/// frame. So it is painted here, over the frame, in each bar's strip, the way the platform
+/// would have laid it over the window's content:
+///
+/// - **a colour a region states** — not the theme's, which answers for the icons only:
+///   with nothing stated, the content under the bar stays what shows there, as it always has;
+/// - **the scrim** behind a transparent bar's icons, when its contrast is enforced. A bar
+///   no region gives a colour is transparent too: the frame shows through it. The status
+///   bar is scrimmed only when asked to; the navigation bar also when a region makes it
+///   transparent without saying, which is the platform's own default;
+/// - **the divider**, one logical pixel along the content's edge of the navigation bar.
+///
+/// The navigation bar is along the bottom, or along the side the phone turned it to. Every
+/// length here is physical: `insets` are logical and `scale` turns them.
+#[cfg_attr(not(android), allow(dead_code))]
+fn paint_system_bars(
+    scene: &mut Scene,
+    stated: &frus_widgets::SystemUiOverlayStyle,
+    bars: &frus_widgets::SystemBars,
+    (width, height): (f32, f32),
+    insets: frus_widgets::Insets,
+    scale: f32,
+) {
+    use frus_widgets::Rect;
+    let transparent = |color: Option<frus_widgets::Color>| color.is_none_or(|c| c.a <= 0.0);
+
+    // The status bar, across the top.
+    let top = insets.top * scale;
+    if top > 0.0 {
+        let strip = Rect::new(0.0, 0.0, width, top);
+        if let Some(color) = stated.status_bar_color.filter(|c| c.a > 0.0) {
+            scene.fill_rect(strip, color);
+        }
+        if transparent(stated.status_bar_color) && bars.status_bar_contrast_enforced == Some(true) {
+            scene.fill_rect(strip, contrast_scrim(bars.status_bar_icons));
+        }
+    }
+
+    // The navigation bar: along the bottom, or along a side in landscape.
+    let (bottom, left, right) = (
+        insets.bottom * scale,
+        insets.left * scale,
+        insets.right * scale,
+    );
+    let line = scale.round().max(1.0);
+    let (strip, divider) = if bottom > 0.0 {
+        (
+            Rect::new(0.0, height - bottom, width, bottom),
+            Rect::new(0.0, height - bottom, width, line),
+        )
+    } else if right >= left && right > 0.0 {
+        (
+            Rect::new(width - right, top, right, height - top),
+            Rect::new(width - right, top, line, height - top),
+        )
+    } else if left > 0.0 {
+        (
+            Rect::new(0.0, top, left, height - top),
+            Rect::new(left - line, top, line, height - top),
+        )
+    } else {
+        return;
+    };
+    if let Some(color) = stated.navigation_bar_color.filter(|c| c.a > 0.0) {
+        scene.fill_rect(strip, color);
+    }
+    let scrim = match bars.navigation_bar_contrast_enforced {
+        Some(enforced) => enforced && transparent(stated.navigation_bar_color),
+        // The platform's default: a bar made transparent is scrimmed. A bar never given a
+        // colour is left as frus has always drawn it.
+        None => stated.navigation_bar_color.is_some_and(|c| c.a <= 0.0),
+    };
+    if scrim {
+        scene.fill_rect(strip, contrast_scrim(bars.navigation_bar_icons));
+    }
+    if let Some(color) = bars.navigation_bar_divider_color {
+        scene.fill_rect(divider, color);
+    }
+}
+
+#[cfg(test)]
+mod system_bar_paint_tests {
+    use super::*;
+    use frus_widgets::{Brightness, Color, Insets, Primitive, Rect, SystemUiOverlayStyle, Theme};
+
+    const SIZE: (f32, f32) = (1080.0, 2340.0);
+    const SCALE: f32 = 2.0;
+
+    fn portrait() -> Insets {
+        Insets {
+            top: 36.0,
+            right: 0.0,
+            bottom: 58.0,
+            left: 0.0,
+        }
+    }
+
+    fn painted(stated: SystemUiOverlayStyle, insets: Insets) -> Vec<(Rect, Color)> {
+        let bars = stated.resolve(&Theme::light());
+        let mut scene = Scene::new();
+        paint_system_bars(&mut scene, &stated, &bars, SIZE, insets, SCALE);
+        scene
+            .primitives()
+            .iter()
+            .map(|p| match p {
+                Primitive::Rect { rect, color, .. } => (*rect, *color),
+                other => panic!("a rectangle, not {other:?}"),
+            })
+            .collect()
+    }
+
+    /// **An application that states nothing sees nothing painted**: the frame under the bars
+    /// stays what shows there, as before this milestone.
+    #[test]
+    fn nothing_stated_paints_nothing() {
+        assert!(painted(SystemUiOverlayStyle::NONE, portrait()).is_empty());
+    }
+
+    /// **A stated colour fills its bar's strip**, in physical pixels: the status bar's
+    /// across the top, the navigation bar's along the bottom.
+    #[test]
+    fn a_stated_colour_fills_its_bars_strip() {
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let rects = painted(
+            SystemUiOverlayStyle::NONE
+                .status_bar_color(red)
+                .navigation_bar_color(blue),
+            portrait(),
+        );
+        assert_eq!(
+            rects,
+            vec![
+                (Rect::new(0.0, 0.0, 1080.0, 72.0), red),
+                (Rect::new(0.0, 2340.0 - 116.0, 1080.0, 116.0), blue),
+            ]
+        );
+    }
+
+    /// **The divider is a logical pixel along the content's edge of the navigation bar**,
+    /// over its colour; in landscape, along the inner edge of the side it went to.
+    #[test]
+    fn the_divider_lies_along_the_contents_edge_of_the_navigation_bar() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let stated = SystemUiOverlayStyle::NONE.navigation_bar_divider_color(red);
+        assert_eq!(
+            painted(stated, portrait()),
+            vec![(Rect::new(0.0, 2340.0 - 116.0, 1080.0, 2.0), red)]
+        );
+        let landscape = Insets {
+            top: 36.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 58.0,
+        };
+        assert_eq!(
+            painted(stated, landscape),
+            vec![(Rect::new(114.0, 72.0, 2.0, 2340.0 - 72.0), red)]
+        );
+    }
+
+    /// **A transparent navigation bar is scrimmed unless its contrast is let go**, the
+    /// platform's default; the scrim is light behind dark icons. Let go, nothing is painted.
+    #[test]
+    fn a_transparent_navigation_bar_is_scrimmed_unless_let_go() {
+        let clear = SystemUiOverlayStyle::NONE
+            .navigation_bar_color(Color::rgba(0.0, 0.0, 0.0, 0.0))
+            .navigation_bar_icons(Brightness::Dark);
+        assert_eq!(
+            painted(clear, portrait()),
+            vec![(
+                Rect::new(0.0, 2340.0 - 116.0, 1080.0, 116.0),
+                contrast_scrim(Brightness::Dark)
+            )]
+        );
+        assert!(painted(clear.navigation_bar_contrast_enforced(false), portrait()).is_empty());
+    }
+
+    /// **The status bar is scrimmed only when asked**, and a bar whose colour is stated
+    /// opaque never is: the colour already is what the icons read on.
+    #[test]
+    fn the_status_bar_is_scrimmed_only_when_asked() {
+        let asked = SystemUiOverlayStyle::NONE.status_bar_contrast_enforced(true);
+        assert_eq!(painted(asked, portrait()).len(), 1);
+        let opaque = asked.status_bar_color(Color::WHITE);
+        assert_eq!(
+            painted(opaque, portrait()),
+            vec![(Rect::new(0.0, 0.0, 1080.0, 72.0), Color::WHITE)]
+        );
+    }
+
+    /// **A hidden bar has no strip, and nothing is painted for it**: the insets drop to
+    /// nothing when the system UI mode hides the bars.
+    #[test]
+    fn a_hidden_bar_paints_nothing() {
+        let stated = SystemUiOverlayStyle::for_background(Color::BLACK)
+            .navigation_bar_divider_color(Color::WHITE);
+        assert!(painted(stated, Insets::default()).is_empty());
+    }
+}
+
 fn backdrop_under(mut scene: Scene, width: f32, height: f32, line: f32) -> Scene {
     let mut framed = Scene::new();
     framed.fill_rect(
@@ -15208,6 +15811,42 @@ pub mod testing {
             Some((s.win.ui.as_ref()?, s.win.tree.as_deref()?))
         }
 
+        /// The handles under the focused field's touch selection, on the surface.
+        pub fn field_handles(&self) -> Option<[frus_widgets::SelectionHandle; 2]> {
+            let s = &self.shell;
+            let id = s.win.runtime.selection_handles?;
+            let rect = s.win.ui.as_ref()?.widget_rect(id)?;
+            let edit = s.win.runtime.edits.get(&id).copied()?;
+            let scroll_y = s.win.runtime.scroll.get(&id).map(|s| s.1).unwrap_or(0.0);
+            let handles = frame_widget(&s.win.tree, &s.win.ui, id)?
+                .selection_handles(rect.width, &edit, scroll_y)?;
+            Some(handles.map(|h| frus_widgets::SelectionHandle {
+                rect: h.rect.translate(rect.x, rect.y),
+                line_center: Point::new(h.line_center.x + rect.x, h.line_center.y + rect.y),
+            }))
+        }
+
+        /// Whether a finger holds a field's selection handle.
+        pub fn holds_field_handle(&self) -> bool {
+            matches!(
+                self.shell.win.drag,
+                Some(super::Drag::SelectionHandle { .. })
+            )
+        }
+
+        /// Where the text magnifier is drawn this frame, under `theme`, or `None` when none
+        /// shows (milestone 910).
+        pub fn magnifier(&self, theme: &Theme) -> Option<frus_widgets::MagnifierPlacement> {
+            let s = &self.shell;
+            let target = s.magnifier_target(theme, self.size)?;
+            let style = theme
+                .widgets
+                .text_selection
+                .magnifier
+                .style_on(theme.platform);
+            Some(frus_widgets::place_magnifier(target, &style))
+        }
+
         /// The words the last frame drew and the box each was drawn in, in paint order.
         pub fn texts(&self) -> Vec<(String, Rect)> {
             // Into the layers too: text under an opacity or a transform is on screen, and
@@ -15419,6 +16058,14 @@ pub mod testing {
             fired
         }
 
+        /// A finger's tooltip clock, over: what a finger still resting on a tooltip's child
+        /// has earned is decided, as the window's loop decides it once the long-press delay
+        /// has passed (milestone 887).
+        pub fn tooltip_dwell_deadline(&mut self) {
+            self.shell
+                .poll_tooltip_dwell(Instant::now() + LONG_PRESS_DELAY);
+        }
+
         /// A turn of the loop that began `late` after now — the loop having been busy, drawing
         /// a slow frame — and read `input`, what waited for it, before it ended: the long press
         /// decided at its end, as the loop decides it (milestone 769). Whether a hold fired.
@@ -15583,6 +16230,10 @@ pub mod testing {
             // The animations' step, at the debugging speed, as the window's frame takes it;
             // the gestures and timers above stay on the driver's own clock.
             let dt = frus_widgets::dilate_frame_time(dt);
+            // The continuous clock the time-driven widgets read — a tooltip's delays, a hover
+            // card's — moved on as the window's frame moves it.
+            s.win.elapsed += dt;
+            s.win.runtime.time = s.win.elapsed;
             let mut app_animating = s.app.tick(dt);
             let settings = s
                 .platform
@@ -15657,6 +16308,12 @@ pub mod testing {
             // A glide or a fling under way is movement too: a test that waits for the
             // screen to be still waits for it (milestone 719).
             let values_moving = s.win.runtime.advance(dt);
+            // Which bar is held, as the window's frame says it (milestone 923: a held Apple
+            // thumb grows, and the driver never told the runtime one was held).
+            s.win.runtime.scrollbar_dragged = match s.win.drag {
+                Some(Drag::Scrollbar { id, .. }) => Some(id),
+                _ => None,
+            };
             let scrolling = s.win.runtime.advance_scroll(&regions, dt);
             let tree = s.win.tree.as_deref().expect("the view was built");
             // The widgets' own values, as the window's frame steps them: without it a value
@@ -15679,16 +16336,19 @@ pub mod testing {
             };
             let paged = ui.scroll_regions().to_vec();
             let scrolled: Vec<A::Message> = {
-                let grain = |id| find_widget(tree, id).map_or(0.0, |w| w.scroll_grain());
+                let grain = |id| widget_in(tree, Some(&ui), id).map_or(0.0, |w| w.scroll_grain());
                 s.win
                     .runtime
                     .scroll_changes(&paged, grain)
                     .into_iter()
                     .filter_map(|(id, position)| {
-                        find_widget(tree, id).and_then(|w| w.on_scroll(position))
+                        widget_in(tree, Some(&ui), id).and_then(|w| w.on_scroll(position))
                     })
                     .collect()
             };
+            // A page the application asked for in this build, as the window's frame honours
+            // it after the walk (milestone 960): before the page changes are read.
+            let glided_late = s.win.runtime.sync_pages(&paged) | s.win.runtime.sync_visible(&paged);
             // The paged views that turned a page, as the window's frame reports them: without
             // it `on_page_changed` never reached an application here (milestone 756).
             let turned: Vec<A::Message> = s
@@ -15697,7 +16357,7 @@ pub mod testing {
                 .page_changes(&paged)
                 .into_iter()
                 .filter_map(|(id, page)| {
-                    find_widget(tree, id).and_then(|w| w.on_page_changed(page))
+                    widget_in(tree, Some(&ui), id).and_then(|w| w.on_page_changed(page))
                 })
                 .collect();
             s.win.ui = Some(ui);
@@ -15716,7 +16376,12 @@ pub mod testing {
             }
             self.ghost = ghost;
             self.costs = (built, laid);
-            self.animating = app_animating || values_moving || scrolling || selecting || switching;
+            self.animating = app_animating
+                || values_moving
+                || scrolling
+                || selecting
+                || switching
+                || glided_late;
         }
 
         /// Whether the application's own animations — a page transition, a controller a
@@ -17197,6 +17862,34 @@ mod selection_area_tests {
         assert!("third line ends here".starts_with(lines[1]), "{copied:?}");
         assert!(!lines[1].is_empty());
         assert!(bar_button(&d, "Copy").is_some(), "the bar is back");
+    }
+
+    /// **An area's handle shows the magnifier too** (milestone 910), over the line the
+    /// handle's end is on, and only while a finger holds it.
+    #[test]
+    fn an_area_handle_shows_the_magnifier() {
+        let phone = Theme {
+            platform: frus_widgets::TargetPlatform::Android,
+            ..Theme::default()
+        };
+        let mut d = driver();
+        let at = on(&d, "second line", 12.0);
+        hold(&mut d, at);
+        assert!(d.magnifier(&phone).is_none());
+        let [_, end] = d.area_handles().expect("handles");
+        let from = middle(end.rect);
+        d.press(from);
+        d.run(0.05);
+        d.move_to(Point::new(from.x + 6.0, from.y));
+        d.run(0.05);
+        let shown = d
+            .magnifier(&phone)
+            .expect("a magnifier while the handle moves");
+        let [_, end] = d.area_handles().expect("handles");
+        assert!((shown.focal.y - end.line_center.y).abs() < 0.5);
+        d.release(Point::new(from.x + 6.0, from.y));
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_none());
     }
 
     /// **The start handle carries the start of it back up**: dragged to the first line, the
@@ -18879,6 +19572,282 @@ mod range_slider_drag_tests {
         let start = centre(thumbs(&d)[0]);
         drag(&mut d, start, 120.0);
         assert!(close(d.app().values, (0.5, 0.5)), "{:?}", d.app().values);
+    }
+}
+
+/// An Apple-style text field through the shell (milestone 914): what is put in it reaches
+/// the application, and its clear button empties it.
+#[cfg(test)]
+mod cupertino_text_field_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CupertinoTextField, OverlayVisibilityMode, Theme, Widget};
+
+    #[derive(Default)]
+    struct Form {
+        name: String,
+    }
+
+    impl Application for Form {
+        type Message = String;
+
+        fn update(&mut self, message: String) -> Command<String> {
+            self.name = message;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<String>> {
+            Box::new(
+                CupertinoTextField::new(self.name.clone())
+                    .placeholder("Name")
+                    .width(300.0)
+                    .clear_button_mode(OverlayVisibilityMode::Editing)
+                    .on_input(|text: String| text),
+            )
+        }
+    }
+
+    #[test]
+    fn it_is_filled_and_cleared() {
+        let mut d = Driver::new(Form::default(), 400.0, 300.0);
+        d.frame(0.016);
+        assert!(!d.assistive_click("Clear"), "no clear button while empty");
+        assert!(
+            d.assistive_set_value("Name", "Ada"),
+            "the field is in the tree"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().name, "Ada");
+        assert!(
+            d.assistive_click("Clear"),
+            "the clear button came with the text"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().name, "");
+    }
+
+    /// A touch on two points: down and up, a frame after.
+    fn tap(d: &mut Driver<Form>, x: f32, y: f32) {
+        let at = frus_widgets::Point::new(x, y);
+        d.press(at);
+        d.release(at);
+        d.frame(0.016);
+    }
+
+    /// **The clear button is part of the field** (milestone 959): a finger on it empties the
+    /// field and leaves it focused, its keyboard up, as the reference's tap region does; a
+    /// finger outside the box still takes the focus away.
+    #[test]
+    fn a_tap_on_the_clear_button_keeps_the_field_focused() {
+        let mut d = Driver::new(Form::default(), 300.0, 300.0);
+        d.frame(0.016);
+        // The box is 300 wide at the top: a tap on its text side focuses the field.
+        tap(&mut d, 40.0, 17.0);
+        let field = d.focused().expect("the tap focused the field");
+        assert!(d.assistive_set_value("Name", "Ada"));
+        d.frame(0.016);
+        assert_eq!(d.app().name, "Ada");
+        // The clear button sits at the box's end.
+        tap(&mut d, 290.0, 17.0);
+        assert_eq!(d.app().name, "", "the clear button emptied the field");
+        assert_eq!(d.focused(), Some(field), "and the field kept the focus");
+        // Below the box is outside it.
+        tap(&mut d, 150.0, 200.0);
+        assert_eq!(d.focused(), None, "a tap outside the box still unfocuses");
+    }
+}
+
+/// An Apple-style slider dragged through the shell (milestone 913): only a press on the thumb
+/// takes it, and the drag moves the value by its own length.
+#[cfg(test)]
+mod cupertino_slider_drag_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoSlider, Point, Rect, Theme, Widget};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Value(f32),
+        Start(f32),
+        End(f32),
+    }
+
+    struct Page {
+        value: f32,
+        heard: Vec<Msg>,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) -> Command<Msg> {
+            if let Msg::Value(v) | Msg::End(v) = message {
+                self.value = v;
+            }
+            self.heard.push(message);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            Box::new(
+                Container::new().width(300.0).height(200.0).child(
+                    CupertinoSlider::new(self.value)
+                        .width(176.0)
+                        .on_change(Msg::Value)
+                        .on_change_start(Msg::Start)
+                        .on_change_end(Msg::End),
+                ),
+            )
+        }
+    }
+
+    fn driver(value: f32) -> Driver<Page> {
+        let page = Page {
+            value,
+            heard: Vec::new(),
+        };
+        let mut d = Driver::new(page, 300.0, 200.0);
+        d.run(0.2);
+        d
+    }
+
+    /// The thumb the last frame drew: the 28-pixel sharp circle.
+    fn thumb(d: &Driver<Page>) -> Rect {
+        let (ui, _) = d.frame_parts().expect("a frame");
+        ui.scene()
+            .primitives()
+            .iter()
+            .find_map(|p| match p {
+                frus_widgets::Primitive::Rect { rect, blur, .. }
+                    if *blur == 0.0 && rect.width == 28.0 && rect.height == 28.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("a thumb")
+    }
+
+    /// A finger pressed at `from`, moved by `dx` in four steps, and lifted.
+    fn drag(d: &mut Driver<Page>, from: Point, dx: f32) {
+        d.press(from);
+        d.run(0.02);
+        for step in 1..=4 {
+            d.move_to(Point::new(from.x + dx * step as f32 / 4.0, from.y));
+            d.run(0.02);
+        }
+        d.release(Point::new(from.x + dx, from.y));
+        d.run(0.02);
+    }
+
+    /// **Grabbed off its centre, the thumb does not jump**: the value moves by the drag's
+    /// length over the 132-pixel travel, bracketed by the value before and after.
+    #[test]
+    fn a_drag_on_the_thumb_moves_it_by_its_length() {
+        let mut d = driver(0.5);
+        let t = thumb(&d);
+        let at = Point::new(t.x + t.width * 0.5 + 10.0, t.y + t.height * 0.5);
+        drag(&mut d, at, 33.0);
+        let heard = d.app().heard.clone();
+        assert_eq!(heard.first(), Some(&Msg::Start(0.5)), "{heard:?}");
+        let Some(Msg::End(v)) = heard.last().cloned() else {
+            panic!("no end: {heard:?}");
+        };
+        assert!((v - 0.75).abs() < 1e-3, "{v}");
+        let t = thumb(&d);
+        assert!((t.x + 14.0 - (22.0 + 0.75 * 132.0)).abs() < 0.5, "{t:?}");
+    }
+
+    /// **A press off the thumb does nothing**, on the track or not.
+    #[test]
+    fn a_press_off_the_thumb_does_nothing() {
+        let mut d = driver(0.5);
+        let t = thumb(&d);
+        let cy = t.y + t.height * 0.5;
+        drag(&mut d, Point::new(20.0, cy), 40.0);
+        drag(&mut d, Point::new(160.0, cy), -40.0);
+        assert!(d.app().heard.is_empty(), "{:?}", d.app().heard);
+        assert_eq!(d.app().value, 0.5);
+    }
+}
+
+/// An Apple-style search field through the shell (milestone 915): a query typed in it reaches
+/// the application, and its clear circle empties it.
+#[cfg(test)]
+mod cupertino_search_field_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CupertinoSearchTextField, Theme, Widget};
+
+    #[derive(Default)]
+    struct Finder {
+        query: String,
+    }
+
+    impl Application for Finder {
+        type Message = String;
+
+        fn update(&mut self, message: String) -> Command<String> {
+            self.query = message;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<String>> {
+            Box::new(
+                CupertinoSearchTextField::new(self.query.clone()).on_input(|text: String| text),
+            )
+        }
+    }
+
+    #[test]
+    fn a_query_is_typed_and_cleared() {
+        let mut d = Driver::new(Finder::default(), 400.0, 300.0);
+        d.frame(0.016);
+        assert!(!d.assistive_click("Clear"), "no clear circle while empty");
+        assert!(
+            d.assistive_set_value("Search", "rust"),
+            "the field is in the tree, under its placeholder"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().query, "rust");
+        assert!(
+            d.assistive_click("Clear"),
+            "the clear circle came with the query"
+        );
+        d.frame(0.016);
+        assert_eq!(d.app().query, "");
+    }
+
+    fn tap(d: &mut Driver<Finder>, x: f32, y: f32) {
+        let at = frus_widgets::Point::new(x, y);
+        d.press(at);
+        d.release(at);
+        d.frame(0.016);
+    }
+
+    /// **The pill is the field's** (milestone 959): a finger on the magnifier or on the clear
+    /// circle leaves the field focused, as on the text field it is built on.
+    #[test]
+    fn the_magnifier_and_the_clear_circle_keep_the_field_focused() {
+        let mut d = Driver::new(Finder::default(), 400.0, 300.0);
+        d.frame(0.016);
+        tap(&mut d, 100.0, 18.0);
+        let field = d.focused().expect("a tap on the pill focused the field");
+        assert!(d.assistive_set_value("Search", "rust"));
+        d.frame(0.016);
+        tap(&mut d, 12.0, 18.0);
+        assert_eq!(d.focused(), Some(field), "the magnifier left the focus");
+        // The clear circle sits at the pill's end; feel for it from the edge in.
+        for x in [392.0, 386.0, 380.0, 374.0, 368.0] {
+            tap(&mut d, x, 18.0);
+            if d.app().query.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(d.app().query, "", "the clear circle emptied the field");
+        assert_eq!(d.focused(), Some(field), "and the field kept the focus");
+        tap(&mut d, 200.0, 250.0);
+        assert_eq!(d.focused(), None, "a tap below the pill still unfocuses");
     }
 }
 
@@ -20804,6 +21773,96 @@ mod field_drag_tests {
         crate::haptics::pretend_system(None);
     }
 
+    /// **A finger on a handle shows the magnifier** (milestone 910): above the line the
+    /// dragged end is on, on a phone, while the handle moves, and gone once it is let go. Not
+    /// on a desktop, and not when the theme turns it off.
+    #[test]
+    fn a_dragged_handle_shows_the_magnifier_above_its_line() {
+        use frus_widgets::TargetPlatform;
+        let phone = Theme {
+            platform: TargetPlatform::Android,
+            ..Theme::default()
+        };
+        let desk = Theme {
+            platform: TargetPlatform::Windows,
+            ..Theme::default()
+        };
+        // A phone's theme — the desktop's menu hangs from the selection over its handles — and
+        // the field halfway down, so the bar over the selected word has room above it.
+        struct Lower;
+        impl Application for Lower {
+            type Message = Msg;
+            fn update(&mut self, _message: Msg) -> Command<Msg> {
+                Command::none()
+            }
+            fn theme(&self) -> Theme {
+                Theme::default().with_platform(TargetPlatform::Android)
+            }
+            fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+                Box::new(
+                    Flex::column()
+                        .child(frus_widgets::SizedBox::empty().height(300.0))
+                        .child(TextField::new("bravo second words").on_input(|_| Msg::Typed)),
+                )
+            }
+        }
+        let mut d = Driver::new(Lower, W, H);
+        d.simulate("android-phone");
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t.contains("bravo"))
+            .expect("the field's text");
+        let word = Point::new(r.x + 12.0, r.y + r.height * 0.5);
+        d.focus_hit(word).expect("the field");
+        d.press(word);
+        assert!(d.hold_deadline(), "the hold fired");
+        d.run(0.05);
+        d.release(word);
+        d.run(0.1);
+        assert!(d.magnifier(&phone).is_none(), "no handle is held yet");
+        let [_, end] = d.field_handles().expect("the word's handles");
+        let from = Point::new(
+            end.rect.x + end.rect.width / 2.0,
+            end.rect.y + end.rect.height / 2.0,
+        );
+        d.press(from);
+        assert!(
+            d.holds_field_handle(),
+            "the press takes the handle: {from:?} {end:?}"
+        );
+        d.run(0.05);
+        d.move_to(Point::new(from.x + 12.0, from.y));
+        d.run(0.05);
+        assert!(d.holds_field_handle(), "still held after a move");
+        let shown = d
+            .magnifier(&phone)
+            .expect("the magnifier, while the handle moves");
+        let [_, end] = d.field_handles().expect("still handles");
+        assert!(
+            (shown.focal.y - end.line_center.y).abs() < 0.5,
+            "it shows the line"
+        );
+        assert!(
+            shown.lens.y + shown.lens.height < end.line_center.y,
+            "it sits above the line: {shown:?} {end:?}"
+        );
+        assert!(d.magnifier(&desk).is_none(), "a desktop shows none");
+        let mut off = phone.clone();
+        off.widgets.text_selection.magnifier.enabled = Some(false);
+        assert!(
+            d.magnifier(&off).is_none(),
+            "nor a theme that turned it off"
+        );
+        d.release(Point::new(from.x + 12.0, from.y));
+        d.run(0.05);
+        assert!(
+            d.magnifier(&phone).is_none(),
+            "gone once the handle is let go"
+        );
+    }
+
     /// **A hold selects the word**, focusing the field, and the form does not scroll.
     #[test]
     fn a_hold_on_a_field_selects_the_word() {
@@ -20946,6 +22005,40 @@ mod screenshot_tests {
         }
         walk(scene.primitives(), &mut out);
         out
+    }
+
+    /// **A loop that ends in failure still keeps the window's place** (T-23): the window
+    /// system went away, so there is no window to ask, and `exiting` is not called; what was
+    /// last noted is written for the next run.
+    #[cfg(desktop)]
+    #[test]
+    fn a_failed_loop_keeps_the_window_as_last_noted() {
+        use crate::window_memory::{load, Placement, Tracker};
+        let dir = std::env::temp_dir().join(format!("frus-t23-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("window.json");
+        let _ = std::fs::remove_file(&path);
+        let first = Placement {
+            position: Some((100, 100)),
+            size: (800.0, 600.0),
+            scale: 1.0,
+            frame: (16, 39),
+            maximized: false,
+        };
+        let moved = Placement {
+            position: Some((240, 160)),
+            size: (900.0, 640.0),
+            ..first
+        };
+        let mut tracker = Tracker::new(first);
+        tracker.note(false, false, || Some(moved));
+
+        let mut shell = App::detached(FrusApp::from_fn(page));
+        assert!(shell.win.window.is_none(), "no window to ask");
+        shell.win.window_memory = Some((path.clone(), tracker));
+        shell.keep_last_placement();
+        assert_eq!(load(&path), Some(moved));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -21099,5 +22192,1448 @@ mod spell_check_tests {
         d.run(0.1);
         assert_eq!(d.app().text, "cat");
         frus_widgets::set_spell_check_results(None);
+    }
+}
+
+/// The Apple-style list section through the shell (milestone 921): a tap anywhere along a
+/// row that can be tapped sends its message once, and a row that cannot says nothing.
+#[cfg(test)]
+mod cupertino_list_section_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CupertinoListSection, CupertinoListTile, CupertinoListTileChevron, Point, Text, Theme,
+        Widget,
+    };
+
+    const W: f32 = 320.0;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Row {
+        Wifi,
+        Bluetooth,
+    }
+
+    struct Settings {
+        sent: Vec<Row>,
+    }
+
+    impl Application for Settings {
+        type Message = Row;
+
+        fn update(&mut self, row: Row) -> Command<Row> {
+            self.sent.push(row);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Row>> {
+            Box::new(
+                CupertinoListSection::inset_grouped()
+                    .header(Text::new("Connections"))
+                    .child(
+                        CupertinoListTile::new(Text::new("Wi-Fi"))
+                            .additional_info(Text::new("Home"))
+                            .trailing(CupertinoListTileChevron::new())
+                            .on_tap(Row::Wifi),
+                    )
+                    .child(CupertinoListTile::new(Text::new("Bluetooth")).on_tap(Row::Bluetooth))
+                    .child(CupertinoListTile::new(Text::new("Version"))),
+            )
+        }
+    }
+
+    fn settings() -> Driver<Settings> {
+        let mut d = Driver::new(Settings { sent: Vec::new() }, W, 400.0);
+        d.run(0.2);
+        d
+    }
+
+    fn label(d: &Driver<Settings>, text: &str) -> frus_widgets::Rect {
+        d.texts()
+            .into_iter()
+            .find(|(t, _)| t == text)
+            .unwrap_or_else(|| panic!("{text} is shown"))
+            .1
+    }
+
+    fn tap(d: &mut Driver<Settings>, at: Point) {
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+    }
+
+    #[test]
+    fn a_tap_along_a_row_sends_its_message_once() {
+        let mut d = settings();
+        let wifi = label(&d, "Wi-Fi");
+        tap(&mut d, Point::new(wifi.x + 4.0, wifi.y + 6.0));
+        assert_eq!(d.app().sent, vec![Row::Wifi]);
+        // Far from its title, past the middle of the row, the row still answers.
+        let bluetooth = label(&d, "Bluetooth");
+        tap(&mut d, Point::new(W * 0.7, bluetooth.y + 6.0));
+        assert_eq!(d.app().sent, vec![Row::Wifi, Row::Bluetooth]);
+    }
+
+    #[test]
+    fn a_row_without_a_tap_says_nothing() {
+        let mut d = settings();
+        let version = label(&d, "Version");
+        tap(&mut d, Point::new(version.x + 4.0, version.y + 6.0));
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+        // The header is not a row either.
+        let header = label(&d, "Connections");
+        tap(&mut d, Point::new(header.x + 4.0, header.y + 6.0));
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+    }
+}
+
+/// The Apple-style form through the shell (milestone 922): a row's control sits at the end
+/// of the line, inside the section's card, and answers a tap there.
+#[cfg(test)]
+mod cupertino_form_section_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CupertinoButton, CupertinoFormRow, CupertinoFormSection, Point, Text, Theme, Widget,
+    };
+
+    const W: f32 = 320.0;
+
+    struct Account {
+        edits: usize,
+    }
+
+    impl Application for Account {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            self.edits += 1;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                CupertinoFormSection::inset_grouped()
+                    .header(Text::new("Account"))
+                    .child(
+                        CupertinoFormRow::new(CupertinoButton::new("Edit").on_press(()))
+                            .prefix(Text::new("Name"))
+                            .helper(Text::new("Shown to your contacts")),
+                    ),
+            )
+        }
+    }
+
+    #[test]
+    fn the_control_sits_at_the_end_and_answers_a_tap() {
+        let mut d = Driver::new(Account { edits: 0 }, W, 400.0);
+        d.run(0.2);
+        let find = |d: &Driver<Account>, text: &str| {
+            d.texts()
+                .into_iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text} is shown"))
+                .1
+        };
+        let name = find(&d, "Name");
+        let edit = find(&d, "Edit");
+        assert!(edit.x > W * 0.6, "the control is at the end: {edit:?}");
+        assert!(edit.x + edit.width <= W - 20.0, "inside the card: {edit:?}");
+        assert!(name.x < W * 0.3, "the label is in front: {name:?}");
+        let at = Point::new(edit.x + 4.0, edit.y + 6.0);
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+        assert_eq!(d.app().edits, 1);
+    }
+}
+
+/// The Apple-style scrollbar through the shell (milestone 923): scrolled by a finger, the
+/// thin bar arrives, lingers 1.2 seconds and goes; held, it grows.
+#[cfg(test)]
+mod cupertino_scrollbar_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, CupertinoScrollbar, Point, Rect, SingleChildScrollView, Theme, Widget,
+    };
+
+    const W: f32 = 300.0;
+    const H: f32 = 400.0;
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(CupertinoScrollbar::new(
+                SingleChildScrollView::new()
+                    .width(W)
+                    .height(H)
+                    .child(Container::new().width(W).height(4000.0)),
+            ))
+        }
+    }
+
+    /// The thumb drawn this frame, if any: the bar's rectangle at the right-hand edge.
+    fn thumb(d: &Driver<Page>) -> Option<Rect> {
+        let (ui, _) = d.frame_parts().expect("a frame");
+        let bar = ui.scrollbars().first().copied()?;
+        (bar.opacity > 0.0).then_some(bar.thumb)
+    }
+
+    fn scrolled() -> Driver<Page> {
+        let mut d = Driver::new(Page, W, H);
+        d.run(0.2);
+        assert_eq!(thumb(&d), None, "no bar before anything moves");
+        let from = Point::new(W * 0.5, H * 0.7);
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 20.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 160.0));
+        d
+    }
+
+    #[test]
+    fn a_thin_bar_arrives_lingers_and_goes() {
+        let mut d = scrolled();
+        d.run(0.4);
+        let shown = thumb(&d).expect("the bar arrived");
+        assert_eq!(shown.width, 3.0);
+        assert_eq!(shown.x + shown.width, W - 3.0);
+        // A second after the content stopped it is still there; three seconds after, gone.
+        d.run(1.0);
+        assert!(thumb(&d).is_some(), "it lingers");
+        d.run(2.0);
+        assert_eq!(thumb(&d), None, "and goes");
+    }
+
+    #[test]
+    fn a_held_thumb_grows_to_eight() {
+        let mut d = scrolled();
+        // The fling settles first: a press on a moving area stops it rather than grabbing.
+        d.run(0.9);
+        let shown = thumb(&d).expect("the bar arrived");
+        // A mouse takes hold of the thumb, as on a Mac.
+        let on = Point::new(shown.x + 1.0, shown.y + shown.height * 0.5);
+        d.press_mouse(on);
+        d.run(0.3);
+        let held = thumb(&d).expect("still shown while held");
+        assert_eq!(held.width, 8.0, "{held:?}");
+        assert_eq!(held.x + held.width, W - 3.0);
+        d.release_mouse(on);
+        d.run(0.3);
+        assert_eq!(thumb(&d).expect("shown").width, 3.0);
+    }
+}
+
+/// The Apple-style context menu through the shell (milestone 924): held, the widget opens the
+/// menu over its own box; an action sends its message; a tap on the dimmed screen closes it.
+#[cfg(test)]
+mod cupertino_context_menu_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Color, Container, CupertinoContextMenu, CupertinoContextMenuAction,
+        CupertinoContextMenuState, Flex, Padding, Point, Rect, SizedBox, Text, Theme, Widget,
+    };
+
+    const W: f32 = 400.0;
+    const H: f32 = 800.0;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Menu(CupertinoContextMenuState),
+        Share,
+    }
+
+    #[derive(Default)]
+    struct Page {
+        menu: CupertinoContextMenuState,
+        shared: usize,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) -> Command<Msg> {
+            match msg {
+                Msg::Menu(state) => self.menu = state,
+                Msg::Share => {
+                    self.shared += 1;
+                    self.menu = CupertinoContextMenuState::closed();
+                }
+            }
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            Box::new(
+                Flex::column()
+                    .width(W)
+                    .height(H)
+                    .child(SizedBox::empty().height(300.0))
+                    .child(Padding::new(
+                        frus_widgets::Insets::new(0.0, 0.0, 0.0, 150.0),
+                        CupertinoContextMenu::new(
+                            Container::new()
+                                .width(100.0)
+                                .height(100.0)
+                                .color(Color::rgb(1.0, 0.0, 0.0)),
+                            &self.menu,
+                            Msg::Menu,
+                        )
+                        .action(
+                            CupertinoContextMenuAction::new(Text::new("Share"))
+                                .on_pressed(Msg::Share),
+                        ),
+                    )),
+            )
+        }
+    }
+
+    fn held() -> Driver<Page> {
+        let mut d = Driver::new(Page::default(), W, H);
+        d.run(0.2);
+        let at = Point::new(200.0, 350.0);
+        d.press(at);
+        d.run(0.5);
+        assert!(d.hold_deadline(), "the hold opens the menu");
+        d.run(0.05);
+        d.release(at);
+        d.run(0.3);
+        d
+    }
+
+    #[test]
+    fn held_it_opens_over_the_widget_s_box() {
+        let d = held();
+        assert_eq!(
+            d.app().menu.rect(),
+            Some(Rect::new(150.0, 300.0, 100.0, 100.0))
+        );
+        assert!(
+            d.texts().iter().any(|(t, _)| t == "Share"),
+            "the sheet is shown"
+        );
+    }
+
+    #[test]
+    fn an_action_sends_its_message_and_the_dimmed_screen_closes_it() {
+        let mut d = held();
+        assert!(d.tap_text("Share"));
+        d.run(0.3);
+        assert_eq!(d.app().shared, 1);
+        assert!(!d.app().menu.is_open());
+
+        let mut d = held();
+        d.press(Point::new(20.0, 20.0));
+        d.release(Point::new(20.0, 20.0));
+        d.run(0.3);
+        assert!(!d.app().menu.is_open());
+        assert_eq!(d.app().shared, 0);
+    }
+}
+
+/// A flow through the shell (milestone 925): its child is painted where the function says
+/// from the application's state, and pressed there.
+#[cfg(test)]
+mod flow_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Flow, FlowTransform, Point, Text, Theme, Widget};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Move,
+    }
+
+    #[derive(Default)]
+    struct Page {
+        moved: usize,
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, _: Msg) -> Command<Msg> {
+            self.moved += 1;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            let x = 40.0 + 100.0 * self.moved as f32;
+            Box::new(
+                Flow::new(move |flow| flow.paint_child(0, FlowTransform::translate(x, 60.0)))
+                    .width(400.0)
+                    .height(300.0)
+                    .child(frus_widgets::GestureDetector::new(Text::new("Go")).on_tap(Msg::Move)),
+            )
+        }
+    }
+
+    #[test]
+    fn the_child_is_painted_and_pressed_where_the_state_puts_it() {
+        let mut d = Driver::new(Page::default(), 400.0, 300.0);
+        d.run(0.1);
+        let at = |d: &Driver<Page>| {
+            d.texts()
+                .into_iter()
+                .find(|(t, _)| t == "Go")
+                .map(|(_, r)| Point::new(r.x, r.y))
+                .expect("shown")
+        };
+        assert_eq!(at(&d), Point::new(40.0, 60.0));
+        assert!(d.tap_text("Go"));
+        d.run(0.1);
+        assert_eq!(d.app().moved, 1);
+        assert_eq!(at(&d), Point::new(140.0, 60.0));
+        assert!(d.tap_text("Go"));
+        d.run(0.1);
+        assert_eq!(d.app().moved, 2, "pressed where it moved to");
+    }
+}
+
+/// A grid scrolling both ways through the shell (milestone 926): a finger dragged across and
+/// up brings other cells into view, in both directions at once.
+#[cfg(test)]
+mod two_dimensional_scroll_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Point, Text, Theme, TwoDimensionalScrollView, Widget};
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                TwoDimensionalScrollView::new(500, 500, |row, column| {
+                    Text::new(format!("{row}:{column}"))
+                })
+                .row_extent(40.0)
+                .column_extent(80.0),
+            )
+        }
+    }
+
+    fn shown(d: &Driver<Page>, cell: &str) -> bool {
+        d.texts().iter().any(|(t, _)| t == cell)
+    }
+
+    #[test]
+    fn a_diagonal_drag_moves_it_along_both_axes() {
+        let mut d = Driver::new(Page, 400.0, 400.0);
+        d.run(0.1);
+        assert!(shown(&d, "0:0"));
+        assert!(!shown(&d, "10:10"));
+        let from = Point::new(350.0, 350.0);
+        d.press(from);
+        for k in 1..=10 {
+            let step = 30.0 * k as f32;
+            d.move_to(Point::new(from.x - step, from.y - step));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x - 300.0, from.y - 300.0));
+        d.run(1.0);
+        assert!(!shown(&d, "0:0"), "the first cell went out of view");
+        let moved = d
+            .texts()
+            .into_iter()
+            .filter_map(|(t, _)| {
+                let (r, c) = t.split_once(':')?;
+                Some((r.parse::<usize>().ok()?, c.parse::<usize>().ok()?))
+            })
+            .collect::<Vec<_>>();
+        assert!(moved.iter().any(|(r, _)| *r >= 5), "down: {moved:?}");
+        assert!(moved.iter().any(|(_, c)| *c >= 3), "across: {moved:?}");
+    }
+}
+
+/// A text made selectable on its own, on a phone, driven through the shell as a finger
+/// drives it (milestone 956): the word a hold selects stays selected while an animation
+/// beside it redraws every frame, and its handle, taken and dragged, shows the magnifier.
+#[cfg(all(test, desktop))]
+mod selectable_text_touch_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        CircularProgressIndicator, Flex, Point, TargetPlatform, Text, Theme, Widget,
+    };
+
+    const W: f32 = 400.0;
+    const H: f32 = 800.0;
+    const WORDS: &str = "Drag a handle over these words to see the magnifier lens.";
+
+    /// The words, wrapped, below a spinner that redraws every frame — or alone.
+    struct Page {
+        spin: bool,
+    }
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            let mut column = Flex::column();
+            if self.spin {
+                column = column.child(CircularProgressIndicator::new());
+            }
+            Box::new(column.child(Text::new(WORDS).size(24.0).selectable()))
+        }
+    }
+
+    /// The focused text's caret and the other end of its selection.
+    fn selection(d: &Driver<Page>) -> Option<(usize, Option<usize>)> {
+        d.focused().and_then(|id| d.edit_of(id))
+    }
+
+    fn hold_then_drag_the_end_handle(spin: bool) {
+        let phone = Theme::default().with_platform(TargetPlatform::Android);
+        let mut d = Driver::new(Page { spin }, W, H);
+        d.simulate("android-phone");
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == WORDS)
+            .expect("the words are on screen");
+        let at = Point::new(r.x + 70.0, r.y + 14.0);
+        d.press(at);
+        d.run(0.1);
+        assert!(d.hold_deadline(), "the hold fired");
+        d.run(0.05);
+        d.release(at);
+        d.run(0.05);
+        let held = selection(&d);
+        assert!(matches!(held, Some((_, Some(_)))), "a word: {held:?}");
+        // Three seconds of frames, the spinner's included: the word stays selected.
+        for frame in 0..30 {
+            d.run(0.1);
+            assert_eq!(selection(&d), held, "still the word after {frame} frames");
+        }
+        let [_, end] = d.field_handles().expect("the word's handles");
+        let from = Point::new(
+            end.rect.x + end.rect.width / 2.0,
+            end.rect.y + end.rect.height / 2.0,
+        );
+        d.press(from);
+        d.run(0.05);
+        assert!(d.holds_field_handle(), "the press takes the handle");
+        d.move_to(Point::new(from.x + 10.0, from.y));
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_some(), "the magnifier shows");
+        let to = Point::new(from.x + 30.0, from.y);
+        d.move_to(to);
+        d.run(0.05);
+        d.release(to);
+        d.run(0.05);
+        assert!(d.magnifier(&phone).is_none(), "and goes once let go");
+        let (cursor, anchor) = selection(&d).expect("still selected");
+        let (held_cursor, held_anchor) = held.expect("the word");
+        assert_eq!(anchor, held_anchor, "the start stays where it was");
+        assert!(
+            cursor > held_cursor,
+            "the end moved along: {cursor} {held_cursor}"
+        );
+    }
+
+    /// **A hold selects a word that stays selected, and its handle shows the magnifier.**
+    #[test]
+    fn a_held_word_keeps_its_selection_and_its_handle_magnifies() {
+        hold_then_drag_the_end_handle(false);
+    }
+
+    /// The same beside an animation, whose every frame rebuilds the page.
+    #[test]
+    fn an_animation_beside_it_does_not_take_the_selection_away() {
+        hold_then_drag_the_end_handle(true);
+    }
+}
+
+/// A tooltip's timing through the real event path: the press, the release, and the frames
+/// after them.
+#[cfg(test)]
+mod tooltip_timing_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Point, SizedBox, TargetPlatform, Text, Theme, Tooltip, TooltipTriggerMode, Widget,
+    };
+
+    struct Tip(TooltipTriggerMode);
+
+    impl Application for Tip {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                SizedBox::new(
+                    Tooltip::new("HINT")
+                        .trigger_mode(self.0)
+                        .child(Text::new("info").size(20.0)),
+                )
+                .width(300.0)
+                .height(400.0),
+            )
+        }
+    }
+
+    fn driver(mode: TooltipTriggerMode) -> Driver<Tip> {
+        let mut d = Driver::new(Tip(mode), 300.0, 600.0);
+        d.run(0.2);
+        d
+    }
+
+    fn shows(d: &Driver<Tip>) -> bool {
+        d.texts().iter().any(|(t, _)| t == "HINT")
+    }
+
+    fn at(d: &Driver<Tip>) -> Point {
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == "info")
+            .expect("the child");
+        Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5)
+    }
+
+    /// **A tap brings up a tap-mode tooltip, for the show duration.** The finger's press
+    /// and release reach the walk as frames do on a device, and the runtime's clock takes
+    /// the bubble away a second and a half later with no timer of the application's.
+    #[test]
+    fn a_tap_shows_a_tap_mode_tooltip_for_its_show_duration() {
+        let mut d = driver(TooltipTriggerMode::Tap);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        assert!(!shows(&d), "not while the finger is down");
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d), "the tap brought it up");
+        d.run(1.0);
+        assert!(shows(&d), "it stays after the lift");
+        d.run(0.6);
+        assert!(!shows(&d), "and goes once the show duration is over");
+    }
+
+    /// **The default mode ignores a tap**: the tooltip of a button must not flash over it
+    /// every time the button is pressed.
+    #[test]
+    fn a_tap_shows_nothing_in_the_long_press_mode() {
+        let mut d = driver(TooltipTriggerMode::LongPress);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(!shows(&d));
+    }
+
+    /// **A touch elsewhere hides it at once**, before its show duration is over.
+    #[test]
+    fn a_touch_elsewhere_hides_a_shown_tooltip() {
+        let mut d = driver(TooltipTriggerMode::Tap);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d));
+        let away = Point::new(250.0, 550.0);
+        d.press(away);
+        d.run(0.05);
+        assert!(!shows(&d), "a finger down elsewhere took it away");
+        d.release(away);
+    }
+
+    /// **A finger resting on the child past the long-press delay brings the bubble up** in
+    /// the default mode (milestone 887), and it stays the show duration after the lift.
+    #[test]
+    fn a_hold_shows_a_long_press_tooltip() {
+        let mut d = driver(TooltipTriggerMode::LongPress);
+        let p = at(&d);
+        d.press(p);
+        d.run(0.1);
+        d.tooltip_dwell_deadline();
+        d.run(0.05);
+        d.release(p);
+        d.run(0.1);
+        assert!(shows(&d), "the hold brought it up");
+    }
+
+    /// The tooltip in a scrolling list longer than its viewport.
+    struct InList;
+
+    impl Application for InList {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn theme(&self) -> Theme {
+            Theme::default().with_platform(TargetPlatform::Android)
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            let mut column = frus_widgets::Flex::column()
+                .child(Tooltip::new("HINT").child(Text::new("info").size(28.0)));
+            for i in 0..6 {
+                column = column.child(Text::new(format!("filler {i}")).size(28.0));
+            }
+            Box::new(
+                frus_widgets::SingleChildScrollView::new()
+                    .height(120.0)
+                    .child(column),
+            )
+        }
+    }
+
+    /// **A hold inside a scrolling list brings the bubble up** (milestone 911): the list
+    /// holds the press before it moves, and that is not a drag. It stays after the lift, as
+    /// anywhere else.
+    #[test]
+    fn a_hold_in_a_scrolling_list_shows_the_tooltip() {
+        let mut d = Driver::new(InList, 300.0, 600.0);
+        d.run(0.2);
+        let (_, r) = d
+            .texts()
+            .into_iter()
+            .find(|(t, _)| t == "info")
+            .expect("the child");
+        let p = Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5);
+        d.press(p);
+        d.run(0.1);
+        d.tooltip_dwell_deadline();
+        d.run(0.05);
+        assert!(shows_in(&d), "while the finger is still down");
+        d.release(p);
+        d.run(0.1);
+        assert!(shows_in(&d), "the hold brought it up");
+    }
+
+    fn shows_in(d: &Driver<InList>) -> bool {
+        d.texts().iter().any(|(t, _)| t == "HINT")
+    }
+}
+
+/// A nested scroll view through the real event path: the finger, the fling and the wheel
+/// share every movement between the headers and the list in the body (milestone 912).
+#[cfg(test)]
+mod nested_scroll_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, ListView, NestedScrollView, Point, Rect, ScrollPhysics, SliverPersistentHeader,
+        Text, Theme, Widget,
+    };
+
+    struct Page;
+
+    impl Application for Page {
+        type Message = ();
+
+        fn update(&mut self, _message: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(
+                NestedScrollView::new()
+                    .height(400.0)
+                    .physics(ScrollPhysics::CLAMPING)
+                    .header(
+                        SliverPersistentHeader::new(50.0, 150.0, |_| Container::<()>::new())
+                            .pinned(true),
+                    )
+                    .body(
+                        ListView::new(100, 40.0, |i| Text::new(format!("row {i}")))
+                            .physics(ScrollPhysics::CLAMPING),
+                    ),
+            )
+        }
+    }
+
+    fn driver() -> Driver<Page> {
+        let mut d = Driver::new(Page, 300.0, 400.0);
+        d.run(0.2);
+        d
+    }
+
+    /// `(headers collapsed by, list scrolled by)`: the tallest area is the view.
+    fn offsets(d: &Driver<Page>) -> (f32, f32) {
+        let mut all: Vec<(Rect, (f32, f32))> = d.offsets();
+        all.sort_by(|a, b| b.0.height.total_cmp(&a.0.height));
+        assert_eq!(all.len(), 2, "{all:?}");
+        (all[0].1 .1, all[1].1 .1)
+    }
+
+    /// A finger pushing the list up, in steps, from `y` by `by`.
+    fn drag(d: &mut Driver<Page>, y: f32, by: f32) {
+        let x = 150.0;
+        d.press(Point::new(x, y));
+        let steps = 10;
+        for k in 1..=steps {
+            d.move_to(Point::new(x, y + by * k as f32 / steps as f32));
+            d.run(1.0 / 60.0);
+        }
+    }
+
+    /// **The finger collapses the headers before the list moves**, and once they have, the
+    /// list takes the rest; pulling back brings the list home before the headers come out.
+    #[test]
+    fn a_drag_collapses_the_headers_before_scrolling_the_list() {
+        let mut d = driver();
+        drag(&mut d, 350.0, -60.0);
+        let (outer, inner) = offsets(&d);
+        assert!(outer > 40.0 && inner == 0.0, "{outer} {inner}");
+        // On past the collapse: the list takes what the headers cannot.
+        for k in 1..=10 {
+            d.move_to(Point::new(150.0, 290.0 - 12.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0);
+        assert!(inner > 50.0, "{inner}");
+        // And back: the list comes home first, the headers stay collapsed.
+        for k in 1..=5 {
+            d.move_to(Point::new(150.0, 170.0 + 8.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        let (outer, back) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers wait for the list");
+        assert!(back < inner, "{back} < {inner}");
+        d.release(Point::new(150.0, 210.0));
+    }
+
+    /// **A fling up the list collapses the headers and carries the list on.**
+    #[test]
+    fn a_fling_collapses_the_headers_and_carries_the_list_on() {
+        let mut d = driver();
+        let x = 150.0;
+        d.press(Point::new(x, 350.0));
+        for k in 1..=6 {
+            d.move_to(Point::new(x, 350.0 - 25.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        d.release(Point::new(x, 200.0));
+        d.run(2.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers collapsed");
+        assert!(inner > 0.0, "the list went on: {inner}");
+    }
+
+    /// **A short fast throw that ends while the headers are still collapsing goes on.** The
+    /// finger moved only the headers, so the list had not moved when it lifted; the throw
+    /// must still carry the headers shut and the list on, as it did on a phone.
+    #[test]
+    fn a_short_fling_inside_the_collapse_carries_on() {
+        let mut d = driver();
+        let x = 150.0;
+        d.press(Point::new(x, 350.0));
+        for k in 1..=6 {
+            d.move_to(Point::new(x, 350.0 - 10.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        let (outer, inner) = offsets(&d);
+        assert!(
+            outer > 0.0 && outer < 100.0 && inner == 0.0,
+            "{outer} {inner}"
+        );
+        d.release(Point::new(x, 290.0));
+        d.run(2.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0, "the headers collapsed");
+        assert!(inner > 0.0, "the list went on: {inner}");
+    }
+
+    /// **The wheel shares its notches the same way**: on, the headers first; back, the list.
+    #[test]
+    fn the_wheel_collapses_the_headers_first() {
+        let mut d = driver();
+        let at = Point::new(150.0, 300.0);
+        d.wheel(at, -60.0);
+        d.run(1.0);
+        let (outer, inner) = offsets(&d);
+        assert!(outer > 0.0 && inner == 0.0, "{outer} {inner}");
+        for _ in 0..5 {
+            d.wheel(at, -60.0);
+        }
+        d.run(1.0);
+        let (outer, inner) = offsets(&d);
+        assert_eq!(outer, 100.0);
+        assert!(inner > 0.0, "{inner}");
+        d.wheel(at, 30.0);
+        d.run(1.0);
+        let (outer, back) = offsets(&d);
+        assert_eq!(outer, 100.0, "back: the list first");
+        assert!(back < inner);
+    }
+}
+
+/// A [`CupertinoPicker`](frus_widgets::CupertinoPicker) driven through the shell
+/// (milestone 916): a tapped row is chosen and glides to the middle, and a drag still spins
+/// the wheel.
+#[cfg(test)]
+mod cupertino_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoPicker, LayoutBuilder, Point, Text, Theme, Widget};
+
+    const W: f32 = 320.0;
+    const H: f32 = 400.0;
+    const FRUITS: [&str; 8] = [
+        "Apple", "Mango", "Banana", "Orange", "Pear", "Plum", "Cherry", "Lemon",
+    ];
+
+    #[derive(Default)]
+    struct Picker {
+        chosen: usize,
+        /// Whether the wheel is built by a `LayoutBuilder` from the room it is given.
+        built: bool,
+    }
+
+    impl Application for Picker {
+        type Message = usize;
+
+        fn update(&mut self, index: usize) -> Command<usize> {
+            self.chosen = index;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<usize>> {
+            let chosen = self.chosen;
+            let wheel = move || {
+                CupertinoPicker::new(FRUITS.len(), 32.0, |i| Text::new(FRUITS[i]))
+                    .selected(chosen)
+                    .on_selected(|i: usize| i)
+            };
+            let root = Container::new().width(W).height(H);
+            if self.built {
+                Box::new(root.child(LayoutBuilder::new(move |_| wheel()).width(W).height(H)))
+            } else {
+                Box::new(root.child(wheel()))
+            }
+        }
+    }
+
+    fn driver(chosen: usize) -> Driver<Picker> {
+        built_driver(chosen, false)
+    }
+
+    fn built_driver(chosen: usize, built: bool) -> Driver<Picker> {
+        let mut d = Driver::new(Picker { chosen, built }, W, H);
+        d.run(0.2);
+        d
+    }
+
+    /// The middle of the row showing `label`, on the unrolled strip: the driver reports a
+    /// text's top-left there, and a row centres its line of 21-pixel type.
+    fn centre_of(d: &Driver<Picker>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label:?} is on screen"));
+        let line = frus_widgets::TextStyle::new(21.0).resolved().line_height();
+        Point::new(rect.x + 20.0, rect.y + line / 2.0)
+    }
+
+    #[test]
+    fn a_tapped_row_is_chosen_and_comes_to_the_middle() {
+        let mut d = driver(2);
+        let middle = frus_widgets::CUPERTINO_PICKER_HEIGHT / 2.0;
+        assert!(
+            (centre_of(&d, "Banana").y - middle).abs() < 2.0,
+            "{:?}",
+            d.texts()
+        );
+        let orange = centre_of(&d, "Orange");
+        assert!(orange.y > middle + 16.0, "below the middle: {orange:?}");
+        d.press(orange);
+        d.run(0.02);
+        d.release(orange);
+        d.run(1.0);
+        assert_eq!(d.app().chosen, 3, "the tapped row is chosen");
+        let now = centre_of(&d, "Orange");
+        assert!((now.y - middle).abs() < 2.0, "and in the middle: {now:?}");
+    }
+
+    /// **A tapped row glides to the middle on frames it asks for** (milestone 960). The
+    /// row is chosen in the build after the tap, which the frame's start had not seen; a
+    /// phone draws only the frames it is asked for, so the wheel stood still on its old
+    /// row until something else moved. Stepped here only while the shell asks for frames.
+    #[test]
+    fn a_tapped_row_asks_for_the_frames_of_its_glide() {
+        let mut d = driver(2);
+        let middle = frus_widgets::CUPERTINO_PICKER_HEIGHT / 2.0;
+        let pear = centre_of(&d, "Pear");
+        d.press(pear);
+        d.frame(1.0 / 60.0);
+        d.release(pear);
+        assert_eq!(d.app().chosen, 4, "the tapped row is chosen");
+        // The frame whose build carries the new choice: the last one a phone draws unless
+        // it is asked for another.
+        d.frame(1.0 / 60.0);
+        let mut frames = 0;
+        while d.animating() && frames < 240 {
+            d.frame(1.0 / 60.0);
+            frames += 1;
+        }
+        let now = centre_of(&d, "Pear");
+        assert!(
+            (now.y - middle).abs() < 2.0,
+            "in the middle after {frames} asked-for frames: {now:?}"
+        );
+    }
+
+    #[test]
+    fn a_drag_still_turns_the_wheel() {
+        let mut d = driver(2);
+        let from = centre_of(&d, "Banana");
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 10.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 80.0));
+        d.run(2.0);
+        assert!(d.app().chosen > 2, "turned onwards: {}", d.app().chosen);
+    }
+
+    #[test]
+    fn a_drag_turns_a_wheel_a_layout_builder_built() {
+        let mut d = built_driver(2, true);
+        let from = centre_of(&d, "Banana");
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 10.0 * k as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(from.x, from.y - 80.0));
+        d.run(2.0);
+        assert!(
+            d.app().chosen > 2,
+            "turned onwards: {}; {:?}",
+            d.app().chosen,
+            d.texts()
+        );
+    }
+}
+
+/// A [`CupertinoDatePicker`](frus_widgets::CupertinoDatePicker) driven through the shell
+/// (milestone 917): a day the month lacks is passed but never rested on, and a month the day
+/// does not fit brings the day within it.
+#[cfg(test)]
+mod cupertino_date_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{CalendarDate, Container, CupertinoDatePicker, Point, Theme, Widget};
+
+    const W: f32 = 360.0;
+    const H: f32 = 400.0;
+
+    struct Dates {
+        date: CalendarDate,
+        heard: Vec<CalendarDate>,
+    }
+
+    impl Application for Dates {
+        type Message = CalendarDate;
+
+        fn update(&mut self, date: CalendarDate) -> Command<CalendarDate> {
+            self.date = date;
+            self.heard.push(date);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<CalendarDate>> {
+            Box::new(
+                Container::new()
+                    .width(W)
+                    .height(H)
+                    .child(CupertinoDatePicker::new(self.date).on_changed(|d: CalendarDate| d)),
+            )
+        }
+    }
+
+    fn driver(date: CalendarDate) -> Driver<Dates> {
+        let mut d = Driver::new(
+            Dates {
+                date,
+                heard: Vec::new(),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        d
+    }
+
+    /// A point on the row showing `label` (its text's top-left on the unrolled strip, as the
+    /// driver reports it, moved onto the line).
+    fn on(d: &Driver<Dates>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label:?} is on screen: {:?}", d.texts()));
+        Point::new(rect.x + 6.0, rect.y + 12.0)
+    }
+
+    #[test]
+    fn a_fling_past_the_28th_of_february_never_sends_a_day_it_lacks() {
+        // The day wheel has February's 28 rows and goes round: a fast fling runs on past the
+        // 28th to the 1st, with no 29th to 31st to stop on or report.
+        let mut d = driver(CalendarDate::new(2026, 2, 26));
+        let from = on(&d, "26");
+        d.press(from);
+        for k in 1..=6 {
+            d.move_to(Point::new(from.x, from.y - 25.0 * k as f32));
+            d.run(1.0 / 120.0);
+        }
+        d.release(Point::new(from.x, from.y - 150.0));
+        d.run(3.0);
+        assert!(
+            d.app().heard.iter().all(|date| date.day <= 28),
+            "no day February lacks was sent: {:?}",
+            d.app().heard
+        );
+        assert!(d.app().date.day <= 28, "{:?}", d.app().date);
+        assert_ne!(d.app().date.day, 26, "the fling moved the wheel");
+    }
+
+    #[test]
+    fn a_drag_four_rows_past_the_26th_of_february_comes_round_to_the_2nd() {
+        let mut d = driver(CalendarDate::new(2026, 2, 26));
+        assert!(
+            !d.texts()
+                .iter()
+                .any(|(t, _)| t == "29" || t == "30" || t == "31"),
+            "February has no 29th to 31st: {:?}",
+            d.texts()
+        );
+        let from = on(&d, "26");
+        d.press(from);
+        // Four rows up, slowly, then held still: nothing left to coast on. The 27th, the
+        // 28th, the 1st, the 2nd.
+        for k in 1..=16 {
+            d.move_to(Point::new(from.x, from.y - 8.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 128.0));
+        d.run(2.0);
+        assert_eq!(
+            d.app().date,
+            CalendarDate::new(2026, 2, 2),
+            "heard {:?}; {:?}",
+            d.app().heard,
+            d.texts()
+        );
+        assert!(
+            d.app().heard.iter().all(|date| date.day <= 28),
+            "no day February lacks was sent: {:?}",
+            d.app().heard
+        );
+        // And it is the 2nd the day wheel rests on.
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        assert!(
+            d.texts()
+                .iter()
+                .any(|(t, r)| t == "2" && (r.y + 12.0 - middle).abs() < 8.0),
+            "{:?}",
+            d.texts()
+        );
+    }
+
+    struct Clock {
+        at: frus_widgets::DateAndTime,
+    }
+
+    impl Application for Clock {
+        type Message = frus_widgets::DateAndTime;
+
+        fn update(&mut self, at: frus_widgets::DateAndTime) -> Command<frus_widgets::DateAndTime> {
+            self.at = at;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<frus_widgets::DateAndTime>> {
+            Box::new(
+                Container::new().width(W).height(H).child(
+                    CupertinoDatePicker::new(self.at.date)
+                        .mode(frus_widgets::CupertinoDatePickerMode::Time)
+                        .time(self.at.hour, self.at.minute)
+                        .on_date_time_changed(|at: frus_widgets::DateAndTime| at),
+                ),
+            )
+        }
+    }
+
+    #[test]
+    fn turning_the_hour_past_eleven_turns_the_morning_into_the_afternoon() {
+        let date = CalendarDate::new(2026, 12, 9);
+        let mut d = Driver::new(
+            Clock {
+                at: frus_widgets::DateAndTime::new(date, 11, 30),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == "11")
+            .expect("the 11 on the hour wheel");
+        let from = Point::new(rect.x + 6.0, rect.y + 12.0);
+        d.press(from);
+        // One row up, slowly, then held: the 12 comes to the middle.
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 4.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 32.0));
+        d.run(2.0);
+        assert_eq!(
+            (d.app().at.hour, d.app().at.minute),
+            (12, 30),
+            "noon, the afternoon: {:?}",
+            d.texts()
+        );
+    }
+
+    #[test]
+    fn february_brings_the_31st_back_to_the_28th() {
+        let mut d = driver(CalendarDate::new(2026, 1, 31));
+        let february = on(&d, "February");
+        d.press(february);
+        d.run(0.02);
+        d.release(february);
+        // From the frame the date turns to February, the day wheel is February's and on the
+        // 28th: a new wheel opened on its day, not the old one's offset read against 28 rows
+        // (another day) gliding back.
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        // The days drawn on the middle line (the magnified copy too, hence the set).
+        let day_in_middle = |d: &Driver<Dates>| {
+            d.texts()
+                .into_iter()
+                .filter(|(_, r)| (r.y + 12.0 - middle).abs() < 8.0)
+                .filter_map(|(t, _)| t.parse::<u32>().ok().filter(|&n| n <= 31))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for _ in 0..90 {
+            d.run(1.0 / 60.0);
+            if d.app().date.month == 2 {
+                assert_eq!(day_in_middle(&d), [28].into());
+            }
+        }
+        assert_eq!(d.app().date, CalendarDate::new(2026, 2, 28));
+        // The day wheel is February's now: the 28th in the middle, the 1st after it.
+        let middle = frus_widgets::CUPERTINO_DATE_PICKER_HEIGHT / 2.0;
+        let texts = d.texts();
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == "28" && (r.y + 12.0 - middle).abs() < 8.0),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, _)| t == "29" || t == "30" || t == "31"),
+            "{texts:?}"
+        );
+    }
+}
+
+/// A [`CupertinoTimerPicker`](frus_widgets::CupertinoTimerPicker) driven through the shell
+/// (milestone 919): its wheels, built from the room they are given, report what they reach.
+#[cfg(test)]
+mod cupertino_timer_picker_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoTimerPicker, Point, Theme, Widget};
+    use std::time::Duration;
+
+    const W: f32 = 360.0;
+    const H: f32 = 400.0;
+
+    struct Timer {
+        set: Duration,
+    }
+
+    impl Application for Timer {
+        type Message = Duration;
+
+        fn update(&mut self, set: Duration) -> Command<Duration> {
+            self.set = set;
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Duration>> {
+            Box::new(
+                Container::new()
+                    .width(W)
+                    .height(H)
+                    .child(CupertinoTimerPicker::new(self.set).on_changed(|d: Duration| d)),
+            )
+        }
+    }
+
+    #[test]
+    fn a_drag_on_the_minutes_sets_the_minutes() {
+        let mut d = Driver::new(
+            Timer {
+                set: Duration::from_secs(3600 + 30 * 60 + 15),
+            },
+            W,
+            H,
+        );
+        d.run(0.2);
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == "30")
+            .expect("the 30 on the minute wheel");
+        let from = Point::new(rect.x + 6.0, rect.y + 12.0);
+        d.press(from);
+        for k in 1..=8 {
+            d.move_to(Point::new(from.x, from.y - 4.0 * k as f32));
+            d.run(1.0 / 30.0);
+        }
+        d.run(0.3);
+        d.release(Point::new(from.x, from.y - 32.0));
+        d.run(2.0);
+        assert_eq!(
+            d.app().set,
+            Duration::from_secs(3600 + 31 * 60 + 15),
+            "{:?}",
+            d.texts()
+        );
+    }
+}
+
+/// The Apple-style sliding segmented control through the shell (milestone 920): a tap
+/// chooses a segment, and a drag carries the thumb and chooses where it is let go — once.
+#[cfg(test)]
+mod cupertino_sliding_segmented_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{Container, CupertinoSlidingSegmentedControl, Point, Text, Theme, Widget};
+
+    const W: f32 = 300.0;
+    const H: f32 = 32.0;
+
+    struct Sky {
+        chosen: usize,
+        sent: Vec<usize>,
+    }
+
+    impl Application for Sky {
+        type Message = usize;
+
+        fn update(&mut self, chosen: usize) -> Command<usize> {
+            self.chosen = chosen;
+            self.sent.push(chosen);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<usize>> {
+            Box::new(
+                Container::new().width(W).height(H).child(
+                    CupertinoSlidingSegmentedControl::new(Some(self.chosen))
+                        .segment(Text::new("Day"))
+                        .segment(Text::new("Week"))
+                        .segment(Text::new("Month"))
+                        .on_value_changed(|i: usize| i),
+                ),
+            )
+        }
+    }
+
+    fn sky() -> Driver<Sky> {
+        let mut d = Driver::new(
+            Sky {
+                chosen: 0,
+                sent: Vec::new(),
+            },
+            W,
+            200.0,
+        );
+        d.run(0.2);
+        d
+    }
+
+    /// Just inside the start of a label: the driver reports where each text begins.
+    fn on(d: &Driver<Sky>, label: &str) -> Point {
+        let (_, rect) = d
+            .texts()
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} is shown"));
+        Point::new(rect.x + 4.0, rect.y + 6.0)
+    }
+
+    #[test]
+    fn a_tap_on_a_segment_chooses_it() {
+        let mut d = sky();
+        let at = on(&d, "Month");
+        d.press(at);
+        d.run(0.05);
+        d.release(at);
+        d.run(0.5);
+        assert_eq!(d.app().sent, vec![2]);
+    }
+
+    #[test]
+    fn a_drag_carries_the_thumb_and_chooses_where_it_lets_go() {
+        let mut d = sky();
+        let from = on(&d, "Day");
+        let to = on(&d, "Month");
+        d.press(from);
+        let steps = 16;
+        for k in 1..=steps {
+            let x = from.x + (to.x - from.x) * k as f32 / steps as f32;
+            d.move_to(Point::new(x, from.y));
+            d.run(1.0 / 30.0);
+        }
+        // Held over the last segment, nothing is sent yet.
+        assert!(d.app().sent.is_empty(), "{:?}", d.app().sent);
+        d.release(to);
+        d.run(0.5);
+        assert_eq!(d.app().sent, vec![2]);
     }
 }

@@ -64,11 +64,14 @@ fn parse(bytes: &[u8]) -> Result<SvgHandle, String> {
 /// ```
 ///
 /// Parsed once per process for a given source, whatever the number of frames that show
-/// it. Paths, fills, strokes (caps, joins, dashes), gradients, group opacity, clip paths
-/// and embedded PNG, JPEG and SVG pictures are drawn; masks, filters, patterns, GIF and WebP
-/// bitmaps and text are not yet, and the console says so when a picture uses them.
+/// it. Paths, fills, strokes (caps, joins, dashes), gradients, patterns, group opacity and
+/// blend modes, clip paths, masks, text, filters, and embedded PNG, JPEG and SVG pictures
+/// are drawn, and GIF and WebP ones with the `gif` and `webp` features; what is not yet
+/// (text on a path, among others) the console names when a picture uses it.
 ///
-/// Needs the `svg` feature.
+/// Needs the `svg` feature. Filters that work on pixels (lighting, turbulence, convolution,
+/// displacement, arithmetic compositing, colour operations in linear light) also need
+/// `svg-filters`, which draws their group as a bitmap; without it they are left off.
 pub struct SvgPicture {
     source: Remote<SvgHandle>,
     width: Option<f32>,
@@ -329,6 +332,23 @@ mod tests {
         let wide = Widget::<()>::style(&SvgPicture::memory(ICON).width(96.0));
         assert_eq!(wide.width, Dimension::Length(96.0));
         assert_eq!(wide.aspect_ratio, Some(2.0), "the height from the ratio");
+    }
+
+    /// `embed_asset!` (milestone 968), obfuscated, is the bytes `memory` takes, parsed once
+    /// for its one address.
+    #[test]
+    fn an_obfuscated_embedded_asset_is_a_picture() {
+        fn mark() -> &'static [u8] {
+            frus_macros::embed_asset!(
+                "../../editors/intellij/src/main/resources/icons/frus.svg",
+                obfuscate
+            )
+        }
+        let own = Widget::<()>::style(&SvgPicture::memory(mark()));
+        assert_eq!(own.width, Dimension::Length(16.0));
+        let a = SvgPicture::memory(mark()).svg().cloned().unwrap();
+        let b = SvgPicture::memory(mark()).svg().cloned().unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
     }
 
     #[test]

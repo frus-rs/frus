@@ -267,6 +267,9 @@ pub struct TextSelectionTheme {
     /// A text field's caret (milestone 659) — the reference keeps it here too. Unset, the
     /// scheme's `primary`.
     pub cursor_color: Option<Color>,
+    /// The magnifier shown above the finger while a selection handle is dragged
+    /// (milestone 910): whether it shows, and how it looks.
+    pub magnifier: crate::MagnifierTheme,
 }
 
 impl TextSelectionTheme {
@@ -889,6 +892,15 @@ pub struct TooltipTheme {
     pub radius: Option<f32>,
     /// How wide the bubble may get before the label wraps.
     pub max_width: Option<f32>,
+    /// How long a mouse rests on the child before the bubble shows, in seconds. Unset,
+    /// none: it shows at once.
+    pub wait_duration: Option<f32>,
+    /// How long the bubble stays after a finger lifts, in seconds. Unset, 1.5.
+    pub show_duration: Option<f32>,
+    /// How long the bubble stays after a mouse leaves the child, in seconds. Unset, 0.1.
+    pub exit_duration: Option<f32>,
+    /// What brings the bubble up under a finger. Unset, a long press.
+    pub trigger_mode: Option<crate::TooltipTriggerMode>,
 }
 
 /// Defaults for [`ExpansionPanelList`](crate::ExpansionPanelList).
@@ -1465,6 +1477,31 @@ pub struct ScrollbarTheme {
     /// a theme whose platform is Android, where the bar only shows where the page is
     /// (`scrollbar.dart:218`).
     pub interactive: Option<bool>,
+    /// Whether the bar takes the **Apple style** (milestone 923): a thin dark thumb, 3
+    /// points thick and 3 clear of the edge and of either end, corners of 1.5, at least 36
+    /// long, black at 35 % (white at 50 % in the dark) whatever the pointer does, growing
+    /// to 8 thick with corners of 4 while it is held, and going 1.2 seconds after the area
+    /// stops. Unset, under a theme whose platform is iOS or macOS; `CupertinoScrollbar`
+    /// sets it for a subtree. Every number it changes is still the theme's to set.
+    pub cupertino: Option<bool>,
+    /// Whether the scroll areas under it draw a bar **whatever the platform does** — a
+    /// phone included. An area's own `scrollbars` still has the last word. Unset, the
+    /// platform decides.
+    pub shown: Option<bool>,
+    /// How far the thumb is held clear of either **end** of the track. Unset, none, or 3 in
+    /// the Apple style.
+    pub main_axis_margin: Option<f32>,
+    /// The thumb's thickness **while it is held**, which it grows to in a tenth of a
+    /// second. Unset, its thickness, or 8 in the Apple style.
+    pub thickness_while_dragging: Option<f32>,
+    /// The thumb's corner radius while it is held. Unset, its radius, or 4 in the Apple
+    /// style.
+    pub radius_while_dragging: Option<f32>,
+    /// Seconds the bar waits, after its area stops moving, before it starts to go. Unset,
+    /// 0.6, or 1.2 in the Apple style.
+    pub time_to_fade: Option<f32>,
+    /// Seconds the bar takes to arrive and to go. Unset, 0.3, or 0.25 in the Apple style.
+    pub fade_duration: Option<f32>,
 }
 
 /// Defaults for [`NavigationBar`](crate::NavigationBar) — the bar at the **head** of a

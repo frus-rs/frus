@@ -23,6 +23,10 @@
 //! [package.metadata.frus.flavors.dev.defines]
 //! API_URL = "https://dev.example.com"
 //! ```
+//!
+//! Beside the manifest, a `.env` file gives every build its defines, and `.env.<flavor>` those
+//! of one flavor (milestone 965). They sit between the flavor's table and the command line: the
+//! table, then `.env`, then `.env.<flavor>`, then `--define-from-file`, then `--define`.
 
 use std::path::{Path, PathBuf};
 
@@ -203,8 +207,11 @@ fn check_key(key: &str) -> Result<(), String> {
 pub(crate) struct Resolved {
     pub mode: Option<Mode>,
     pub flavor: Option<Flavor>,
-    /// Every define, the flavor's first, then the files', then the flags': later wins.
+    /// Every define, the flavor's first, then the project's `.env` files', then the files'
+    /// given on the line, then the flags': later wins.
     pub defines: Vec<(String, String)>,
+    /// The project's `.env` files read (milestone 965), by name, in the order read.
+    pub env_files: Vec<String>,
     /// The cargo features to turn on.
     pub features: Vec<String>,
     /// `--build-name`, when given.
@@ -244,6 +251,14 @@ impl Variant {
                 put(key.clone(), value.clone());
             }
         }
+        // The project's own files (milestone 965): the shared `.env`, then the flavor's, which
+        // is more particular. Both sit beneath what the line gives.
+        let env_files = env_files(&project.root, flavor.as_ref().map(|f| f.name.as_str()))?;
+        for name in &env_files {
+            for (key, value) in read_define_file(&project.root.join(name), None)? {
+                put(key, value);
+            }
+        }
         // The files first, then the single values, whatever their order on the line: a value
         // typed on the line is the one meant.
         for define in &self.defines {
@@ -253,7 +268,7 @@ impl Variant {
                 } else {
                     here.join(path)
                 };
-                for (key, value) in read_define_file(&path)? {
+                for (key, value) in read_define_file(&path, Some("--define-from-file"))? {
                     put(key, value);
                 }
             }
@@ -287,11 +302,58 @@ impl Variant {
             mode: Some(mode),
             flavor,
             defines,
+            env_files,
             features,
             build_name: self.build_name.clone(),
             build_number: self.build_number,
         };
         Ok(())
+    }
+}
+
+/// The names a flavor's file can have besides `.env.<flavor>`: the short and the long spelling
+/// of the two flavors almost every application has.
+const FLAVOR_FILE_ALIASES: [(&str, &str); 2] = [("dev", "development"), ("prod", "production")];
+
+/// The `.env` files of the project in `root` that a build of `flavor` reads, in the order they
+/// are read: `.env` when there is one, then the flavor's (`.env.dev`, or `.env.development`
+/// for `dev`; `.env.prod`, or `.env.production` for `prod`; and the other way round).
+fn env_files(root: &Path, flavor: Option<&str>) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    if root.join(".env").is_file() {
+        files.push(".env".to_string());
+    }
+    let Some(flavor) = flavor else {
+        return Ok(files);
+    };
+    let mut names = vec![format!(".env.{flavor}")];
+    for (short, long) in FLAVOR_FILE_ALIASES {
+        if flavor == short {
+            names.push(format!(".env.{long}"));
+        } else if flavor == long {
+            names.push(format!(".env.{short}"));
+        }
+    }
+    let found: Vec<String> = names
+        .into_iter()
+        .filter(|name| root.join(name).is_file())
+        .collect();
+    if found.len() > 1 {
+        return Err(format!(
+            "the flavor `{flavor}` has two files, {}: keep one",
+            found.join(" and ")
+        ));
+    }
+    files.extend(found);
+    Ok(files)
+}
+
+/// Says which of the project's `.env` files the build reads, so a value's source is never a
+/// guess.
+pub(crate) fn say_env_files(project: &Project) {
+    let files = &project.variant.env_files;
+    if !files.is_empty() {
+        crate::report::say(&format!("Defines read from {}.", files.join(", ")));
     }
 }
 
@@ -314,9 +376,18 @@ fn unknown_flavor(name: &str, project: &Project) -> String {
 
 /// The defines a file gives: a JSON object (`{"API_URL": "…", "RETRIES": 3}`) or a `.env` file
 /// (`API_URL=…`, `#` comments, values optionally quoted).
-pub(crate) fn read_define_file(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("--define-from-file {}: {e}", path.display()))?;
+///
+/// `source` names where the file came from in what goes wrong: the flag, or none for the
+/// project's own `.env` files.
+pub(crate) fn read_define_file(
+    path: &Path,
+    source: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let at = || match source {
+        Some(flag) => format!("{flag} {}", path.display()),
+        None => path.display().to_string(),
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", at()))?;
     let is_json = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
@@ -326,9 +397,9 @@ pub(crate) fn read_define_file(path: &Path) -> Result<Vec<(String, String)>, Str
     } else {
         defines_from_env(&text)
     }
-    .map_err(|e| format!("--define-from-file {}: {e}", path.display()))?;
+    .map_err(|e| format!("{}: {e}", at()))?;
     for (key, _) in &pairs {
-        check_key(key).map_err(|e| format!("--define-from-file {}: {e}", path.display()))?;
+        check_key(key).map_err(|e| format!("{}: {e}", at()))?;
     }
     Ok(pairs)
 }
@@ -356,7 +427,7 @@ fn defines_from_json(text: &str) -> Result<Vec<(String, String)>, String> {
     }
 }
 
-fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut pairs = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line = line.trim().trim_start_matches('\u{feff}');
@@ -800,6 +871,101 @@ VERBOSE = true
             .apply(Mode::Debug, &mut self::project(), &dir)
             .unwrap_err()
             .contains("nope.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A project in a directory of its own, for its `.env` files.
+    fn project_in(name: &str) -> (PathBuf, Project) {
+        let dir =
+            std::env::temp_dir().join(format!("frus-env-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Project::from_manifest(&dir, MANIFEST).unwrap();
+        (dir, project)
+    }
+
+    fn define<'a>(project: &'a Project, key: &str) -> Option<&'a str> {
+        project
+            .variant
+            .defines
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn the_project_s_env_files_sit_between_the_flavor_and_the_line() {
+        let (dir, mut project) = project_in("order");
+        std::fs::write(
+            dir.join(".env"),
+            "SHARED=base\nAPI_URL=from-env\nRETRIES=4\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".env.dev"), "API_URL=from-env-dev\nONLY_DEV=1\n").unwrap();
+        std::fs::write(dir.join("line.env"), "ONLY_DEV=from-line-file\n").unwrap();
+        let (variant, _) =
+            parse("--flavor dev --define-from-file line.env --define SHARED=typed").unwrap();
+        variant.apply(Mode::Debug, &mut project, &dir).unwrap();
+        assert_eq!(project.variant.env_files, [".env", ".env.dev"]);
+        // The flavor's table < `.env` < `.env.dev` < the file on the line < the flag.
+        assert_eq!(define(&project, "VERBOSE"), Some("true"), "the table's own");
+        assert_eq!(
+            define(&project, "RETRIES"),
+            Some("4"),
+            ".env over the table"
+        );
+        assert_eq!(define(&project, "API_URL"), Some("from-env-dev"));
+        assert_eq!(define(&project, "ONLY_DEV"), Some("from-line-file"));
+        assert_eq!(define(&project, "SHARED"), Some("typed"));
+
+        // No flavor: the shared file alone.
+        let mut plain = Project::from_manifest(&dir, MANIFEST).unwrap();
+        Variant::default()
+            .apply(Mode::Debug, &mut plain, &dir)
+            .unwrap();
+        assert_eq!(plain.variant.env_files, [".env"]);
+        assert_eq!(define(&plain, "API_URL"), Some("from-env"));
+        assert_eq!(define(&plain, "ONLY_DEV"), None);
+
+        // Another flavor does not read dev's file.
+        let mut staging = Project::from_manifest(&dir, MANIFEST).unwrap();
+        let (variant, _) = parse("--flavor staging").unwrap();
+        variant.apply(Mode::Debug, &mut staging, &dir).unwrap();
+        assert_eq!(staging.variant.env_files, [".env"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_flavor_s_file_has_its_long_or_short_name() {
+        let (dir, mut project) = project_in("alias");
+        std::fs::write(dir.join(".env.development"), "API_URL=long\n").unwrap();
+        let (variant, _) = parse("--flavor dev").unwrap();
+        variant.apply(Mode::Debug, &mut project, &dir).unwrap();
+        assert_eq!(project.variant.env_files, [".env.development"]);
+        assert_eq!(define(&project, "API_URL"), Some("long"));
+
+        std::fs::write(dir.join(".env.prod"), "API_URL=short\n").unwrap();
+        assert_eq!(env_files(&dir, Some("production")).unwrap(), [".env.prod"]);
+        assert_eq!(env_files(&dir, Some("prod")).unwrap(), [".env.prod"]);
+        assert!(env_files(&dir, Some("staging")).unwrap().is_empty());
+
+        // Both spellings: which one is meant is not a guess.
+        std::fs::write(dir.join(".env.dev"), "API_URL=short\n").unwrap();
+        let (variant, _) = parse("--flavor dev").unwrap();
+        let error = variant.apply(Mode::Debug, &mut project, &dir).unwrap_err();
+        assert!(error.contains(".env.dev and .env.development"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_env_file_is_named() {
+        let (dir, mut project) = project_in("broken");
+        std::fs::write(dir.join(".env"), "API-URL=x\n").unwrap();
+        let error = Variant::default()
+            .apply(Mode::Debug, &mut project, &dir)
+            .unwrap_err();
+        assert!(error.contains(".env: a define's key"), "{error}");
+        assert!(!error.contains("--define-from-file"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,0 +1,26 @@
+# U+0E17 U+0E35 U+0E48 U+0E19 U+0E35 U+0E48
+117 Noto Sans Thai @0 x=0.0 dx=0.0 dy=0.0 w=60.9
+94 Noto Sans Thai @0 x=60.9 dx=0.0 dy=0.0 w=0.0
+44 Noto Sans Thai @0 x=60.9 dx=0.0 dy=0.0 w=0.0
+71 Noto Sans Thai @9 x=60.9 dx=0.0 dy=0.0 w=61.3
+94 Noto Sans Thai @9 x=122.2 dx=0.0 dy=0.0 w=0.0
+44 Noto Sans Thai @9 x=122.2 dx=0.0 dy=0.0 w=0.0
+# U+0E1B U+0E39 U+0E48 U+0020 U+0E0D U+0E38 U+0020 U+0E01 U+0E4A U+0E01
+80 Noto Sans Thai @0 x=0.0 dx=0.0 dy=0.0 w=60.5
+103 Noto Sans Thai @0 x=60.5 dx=0.0 dy=0.0 w=0.0
+43 Noto Sans Thai @0 x=60.5 dx=0.0 dy=0.0 w=0.0
+3 DejaVu Sans @9 x=60.5 dx=0.0 dy=0.0 w=31.8
+138 Noto Sans Thai @10 x=92.3 dx=0.0 dy=0.0 w=89.1
+97 Noto Sans Thai @10 x=181.4 dx=0.0 dy=0.0 w=0.0
+3 DejaVu Sans @16 x=181.4 dx=0.0 dy=0.0 w=31.8
+29 Noto Sans Thai @17 x=213.2 dx=0.0 dy=0.0 w=60.0
+50 Noto Sans Thai @17 x=273.2 dx=0.0 dy=0.0 w=0.0
+29 Noto Sans Thai @23 x=273.2 dx=0.0 dy=0.0 w=60.0
+# U+0E20 U+0E32 U+0E29 U+0E32 U+0E44 U+0E17 U+0E22
+79 Noto Sans Thai @0 x=0.0 dx=0.0 dy=0.0 w=60.3
+86 Noto Sans Thai @3 x=60.3 dx=0.0 dy=0.0 w=40.6
+107 Noto Sans Thai @6 x=100.9 dx=0.0 dy=0.0 w=64.0
+86 Noto Sans Thai @9 x=164.9 dx=0.0 dy=0.0 w=40.6
+88 Noto Sans Thai @12 x=205.5 dx=0.0 dy=0.0 w=30.4
+117 Noto Sans Thai @15 x=235.9 dx=0.0 dy=0.0 w=60.9
+136 Noto Sans Thai @18 x=296.8 dx=0.0 dy=0.0 w=59.4

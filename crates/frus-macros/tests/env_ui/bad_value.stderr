@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: frus::env: the value given for `NAME` is not a whole number that fits a `u16`
+ --> tests/env_ui/bad_value.rs:8:5
+  |
+8 |     name: u16,
+  |     ^^^^ evaluation of `_` failed here

@@ -11,6 +11,8 @@ The compile-time macros of frus:
   language.
 - `#[derive(Routes)]` makes an enum the application's routes: their patterns, the location of a
   route and the route of a location, its parameters parsed into the variant's fields.
+- `#[frus::env]` makes a struct of the build's defines (`frus run --define KEY=VALUE`), each
+  field typed; a key that is missing or does not parse is a compile error naming it.
 
 **Layer:** Foundations. A procedural macro crate.
 

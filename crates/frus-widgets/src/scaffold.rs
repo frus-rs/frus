@@ -453,6 +453,7 @@ struct ScaffoldParts<Msg> {
     resize_to_avoid_bottom_inset: bool,
     extend_body: bool,
     extend_body_behind_app_bar: bool,
+    extend_body_sides: bool,
     background: Option<Color>,
     app_bar: Option<Box<dyn Widget<Msg>>>,
     body: Option<Box<dyn Widget<Msg>>>,
@@ -530,6 +531,7 @@ impl<Msg: Clone + 'static> Scaffold<Msg> {
             resize_to_avoid_bottom_inset: true,
             extend_body: false,
             extend_body_behind_app_bar: false,
+            extend_body_sides: false,
             background: None,
             app_bar: None,
             body: None,
@@ -629,6 +631,20 @@ impl<Msg: Clone + 'static> Scaffold<Msg> {
     /// [`Scaffold::extend_body`]: the content behind the bar is the body's business.
     pub fn extend_body_behind_app_bar(mut self, extend: bool) -> Self {
         self.p().extend_body_behind_app_bar = extend;
+        self
+    }
+
+    /// Lets the body run **under** the system's bars on its sides: the navigation bar of a
+    /// phone turned to landscape, a display cutout.
+    ///
+    /// By default the body is kept clear of them, as the app bar and the bottom bar are,
+    /// so that nothing a page puts at its edges ends up under the navigation buttons. The
+    /// background still runs edge to edge. Set it for a map or a full-bleed image; the body
+    /// is then told the side insets in its [`MediaQuery`](crate::MediaQuery) padding, and
+    /// keeping its content clear of them (with a [`SafeArea`](crate::SafeArea)) is its own
+    /// business.
+    pub fn extend_body_sides(mut self, extend: bool) -> Self {
+        self.p().extend_body_sides = extend;
         self
     }
 
@@ -1082,6 +1098,7 @@ impl<Msg: Clone + 'static> Scaffold<Msg> {
             resize_to_avoid_bottom_inset,
             extend_body,
             extend_body_behind_app_bar,
+            extend_body_sides,
         } = parts;
 
         // Where the navigation goes is what the caller asked for, and nothing else.
@@ -1309,7 +1326,13 @@ impl<Msg: Clone + 'static> Scaffold<Msg> {
         } else {
             insets.bottom
         };
-        let (body_left, body_right) = (insets.left, insets.right);
+        // **Kept clear of the side bars** unless told to run under them: the layout below
+        // places the body inside them, so it is told there is nothing left to avoid there.
+        let (body_left, body_right) = if extend_body_sides {
+            (insets.left, insets.right)
+        } else {
+            (0.0, 0.0)
+        };
         let body_keyboard = resize_to_avoid_bottom_inset;
         // **What a body that runs under something is told, measured** (milestone 824). The
         // numbers above are what the shell can say before anything is laid out: the status
@@ -1515,6 +1538,7 @@ impl<Msg: Clone + 'static> Scaffold<Msg> {
             keyboard_clear,
             bottom_clear,
             insets,
+            body_clears_sides: !extend_body_sides,
             min_view_padding: Insets {
                 bottom: if resize_to_avoid_bottom_inset && view_insets.bottom > 0.0 {
                     0.0
@@ -1643,6 +1667,8 @@ struct ScaffoldLayout {
     bottom_clear: f32,
     /// The safe area.
     insets: Insets,
+    /// The body is placed inside the side insets ([`Scaffold::extend_body_sides`]).
+    body_clears_sides: bool,
     /// The system's intrusions ignoring the keyboard, the bottom `0` while a keyboard the
     /// shell resizes for covers it.
     min_view_padding: Insets,
@@ -1764,14 +1790,29 @@ impl ScaffoldLayout {
                 .then_some(app_bar_height),
             bottom_widgets: self.bottom_over_body.then_some(bottom_widgets),
         }));
+        // Kept clear of the side insets, except on the side a rail stands on: the rail
+        // already holds that edge off.
+        let (mut body_x, mut body_width) = (content_x, content_width);
+        if self.body_clears_sides {
+            let rail = layout.has_child(Slot::Rail);
+            let left = if rail && !direction.is_rtl() {
+                0.0
+            } else {
+                self.insets.left
+            };
+            let right = if rail && direction.is_rtl() {
+                0.0
+            } else {
+                self.insets.right
+            };
+            body_x += left;
+            body_width = (body_width - left - right).max(0.0);
+        }
         layout.layout_child(
             Slot::Body,
-            ChildConstraints::tight(Size::new(
-                content_width,
-                (body_bottom - content_top).max(0.0),
-            )),
+            ChildConstraints::tight(Size::new(body_width, (body_bottom - content_top).max(0.0))),
         );
-        layout.position_child(Slot::Body, Point::new(content_x, content_top));
+        layout.position_child(Slot::Body, Point::new(body_x, content_top));
 
         // A persistent sheet stands on the bottom widgets, centred, over the body.
         let mut sheet = Size::ZERO;
@@ -2516,6 +2557,49 @@ mod tests {
         );
     }
 
+    /// **The body keeps clear of the side bars** (device finding 2026-12-06). A phone turned
+    /// to landscape puts its navigation buttons on one side; a page that drew its body under
+    /// them hid the end of every line and the edge of every card there. The body is placed
+    /// inside the side insets and told there is nothing left to avoid, whatever the
+    /// direction; `extend_body_sides(true)` runs it under them as before.
+    #[test]
+    fn the_body_keeps_clear_of_the_side_bars_unless_extended() {
+        let body_rect = |extend: bool, theme: &Theme| {
+            let scaffold = Scaffold::new()
+                .size(W, H)
+                .insets(Insets::new(24.0, 48.0, 0.0, 30.0))
+                .extend_body_sides(extend)
+                .body(Container::<Msg>::new().color(MARK))
+                .build();
+            let ui = build_ui(
+                scaffold.as_ref(),
+                Size::new(W, H),
+                &Runtime::default(),
+                theme,
+            );
+            ui.scene()
+                .primitives()
+                .iter()
+                .find_map(|p| match p {
+                    frus_core::Primitive::Rect { rect, color, .. } if *color == MARK => Some(*rect),
+                    _ => None,
+                })
+                .expect("the body")
+        };
+        for theme in [Theme::default(), Theme::default().rtl()] {
+            let kept = body_rect(false, &theme);
+            assert!(
+                (kept.x - 30.0).abs() < 0.5 && (kept.x + kept.width - (W - 48.0)).abs() < 0.5,
+                "inside the 30 px on the left and the 48 px on the right: {kept:?}"
+            );
+            let extended = body_rect(true, &theme);
+            assert!(
+                extended.x.abs() < 0.5 && (extended.width - W).abs() < 0.5,
+                "extended, edge to edge: {extended:?}"
+            );
+        }
+    }
+
     /// A bottom app bar takes the bottom slot, the docked button lands on its top
     /// edge, and the bar is cut to receive it — the three facts that have to agree.
     #[test]
@@ -2749,38 +2833,52 @@ mod tests {
         );
     }
 
-    /// **The body is told about the cutout beside it, not padded for it** (milestone 421).
+    /// **A body that runs under the side bars is told about the cutout beside it, not
+    /// padded for it** (milestone 421).
     ///
-    /// The reference lays its body out full width and keeps the side intrusions in the
-    /// description it hands the slot (`scaffold.dart:3029`). So a body that says nothing
-    /// reaches the screen's edge — which is what a background, a hero image or a list's
-    /// own scrollbar wants — and a body that says `SafeArea` is held clear of it.
+    /// With `extend_body_sides(true)` the body is laid out full width and the side
+    /// intrusions stay in the description it is handed (`scaffold.dart:3029`). So a body
+    /// that says nothing reaches the screen's edge — which is what a background or a hero
+    /// image wants — and a body that says `SafeArea` is held clear of it.
+    ///
+    /// **By default the body keeps clear of them** (milestone 897): a page built the
+    /// ordinary way hid its line ends under a phone's side navigation bar in landscape.
+    /// Then the bare body starts after the cutout, and a `SafeArea` inside does not pad
+    /// for it a second time.
     #[test]
     fn a_body_is_told_about_the_cutout_beside_it_rather_than_padded_for_it() {
         const CUTOUT: f32 = 48.0;
         let size = Size::new(W, H);
         let surface = MediaQuery::new(size)
             .with_insets(WindowInsets::bars(Insets::new(0.0, 0.0, 0.0, CUTOUT)));
-        let bare = marked_under(surface, size, || {
-            Scaffold::new()
-                .size(W, H)
-                .body(marked::<Msg>(20.0).width(20.0))
-                .build()
-        });
+        let at = |extend: bool, safe: bool| {
+            marked_under(surface, size, || {
+                let mark = marked::<Msg>(20.0).width(20.0);
+                let scaffold = Scaffold::new().size(W, H).extend_body_sides(extend);
+                if safe {
+                    scaffold.body(crate::SafeArea::new(mark)).build()
+                } else {
+                    scaffold.body(mark).build()
+                }
+            })
+        };
+        let bare = at(true, false);
         assert!(
             bare.x.abs() < 0.5,
-            "the body was padded for the cutout instead of told about it: {bare:?}"
+            "extended, the body was padded for the cutout instead of told about it: {bare:?}"
         );
-        let asked = marked_under(surface, size, || {
-            Scaffold::new()
-                .size(W, H)
-                .body(crate::SafeArea::new(marked::<Msg>(20.0).width(20.0)))
-                .build()
-        });
+        let asked = at(true, true);
         assert!(
             (asked.x - CUTOUT).abs() < 0.5,
-            "the body was not told about the cutout: {asked:?}"
+            "extended, the body was not told about the cutout: {asked:?}"
         );
+        for safe in [false, true] {
+            let kept = at(false, safe);
+            assert!(
+                (kept.x - CUTOUT).abs() < 0.5,
+                "by default the body starts after the cutout, once (SafeArea: {safe}): {kept:?}"
+            );
+        }
     }
 
     /// **A footer alone held nothing off the bottom edge** (milestone 419).

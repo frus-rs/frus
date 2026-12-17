@@ -34,6 +34,15 @@ hot-reload = ["dep:dioxus-devtools", "dep:serde_json", "frus-widgets/hot-reload"
 # The system's file dialogs: `FileDialog` (milestone 698). Desktop only; off by default, as it
 # brings the desktop portal's D-Bus client on Linux.
 file-dialogs = ["dep:rfd"]
+# Picking files and photos on every platform: `FilePicker` (milestone 907). The desktops show
+# the dialogs above; Android its document and photo pickers through a small bridge dex; the web
+# a file input. Off by default.
+file-picker = [
+    "file-dialogs",
+    "dep:async-channel",
+    "web-sys/File",
+    "web-sys/FileList",
+]
 # The system's notifications: `SystemNotification` (milestones 701 to 704). The desktop,
 # Android and the Web; off by default, as it brings the D-Bus client on Linux and the toast
 # bindings on Windows.
@@ -50,7 +59,7 @@ global-shortcuts = ["dep:global-hotkey"]
 # as it brings the Secret Service's D-Bus client on Linux and Security.framework's bindings on
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
-net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier"]
+net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-roots"]
 json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
@@ -60,10 +69,26 @@ sqlite = ["dep:rusqlite", "dep:async-channel"]
 # `auth_session()` (milestone 795). Off by default. The hashing and the random bytes come
 # from `ring`, already in the tree through the `net` feature's TLS.
 auth = ["json", "dep:ring", "dep:async-channel", "web-sys/Crypto", "web-sys/SubtleCrypto"]
+# Bluetooth Low Energy as a central: `ble::scan`, `ble::connect`, GATT reads, writes and
+# notifications (milestone 940). Off by default.
+ble = [
+    "windows/Devices_Bluetooth",
+    "windows/Devices_Bluetooth_Advertisement",
+    "windows/Devices_Bluetooth_GenericAttributeProfile",
+    "windows/Devices_Radios",
+]
+# Passkeys, WebAuthn's credentials: `passkeys::create` and `passkeys::get` (milestone 938). Off
+# by default. Windows calls `webauthn.dll` (Windows Hello and security keys), Android the
+# system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`.
+passkeys = ["dep:serde_json", "windows-sys/Win32_Networking_WindowsWebServices"]
+# Key attestation: `attestation::DeviceKey`, a signing key in the device's secure hardware and
+# the certificate chain vouching for it (milestone 943). Android only for now; off by default.
+attestation = []
 # The camera (milestone 798): `CameraController`, `CameraPreview`. Android needs nothing more
 # (Camera2 is reached through `dlsym`); Windows uses Media Foundation (the `windows` crate's
 # bindings, already in the tree) and encodes its pictures with `image` (already in the tree
-# through frus-image); the Web uses `getUserMedia`. Off by default.
+# through frus-image); Linux uses Video4Linux2 through `libc` and `image`; the Web uses
+# `getUserMedia`. Off by default.
 camera = [
     "dep:image",
     "windows/Win32_Media_MediaFoundation",
@@ -85,6 +110,9 @@ camera = [
 scanner = ["camera", "dep:rxing", "dep:async-channel"]
 # Every format rxing reads: EAN, UPC, Code 128, Data Matrix, PDF417, Aztec...
 scanner-all-formats = ["scanner", "rxing/full_barcode_format_support"]
+# Audio playback and recording: `AudioPlayer` (milestone 902), the video's platform players with
+# no picture; `AudioRecorder` (milestone 903), the platform's recorder. Off by default.
+audio = ["video", "windows/Media_Capture", "windows/Media_Devices", "windows/Media_MediaProperties"]
 # Video playback: `VideoPlayerController`, `VideoPlayer` (milestone 797). Off by default. The
 # platform's own player does the work (Android's MediaPlayer, Windows' Media Foundation, the
 # browser's <video>), so nothing is compiled in but the bindings.
@@ -119,6 +147,7 @@ bundled-sans = ["frus-gpu/bundled-sans", "frus-widgets/bundled-sans"]
 bundled-italic = ["frus-gpu/bundled-italic", "frus-widgets/bundled-italic"]
 bundled-mono = ["frus-gpu/bundled-mono", "frus-widgets/bundled-mono"]
 bundled-arabic = ["frus-gpu/bundled-arabic", "frus-widgets/bundled-arabic"]
+bundled-emoji = ["frus-gpu/bundled-emoji", "frus-widgets/bundled-emoji"]
 dictionary-line-breaks = ["frus-gpu/dictionary-line-breaks", "frus-widgets/dictionary-line-breaks"]
 
 # The `cfg` aliases (`desktop` / `android` / `ios` / `web`) — see `build.rs`. Already
@@ -196,7 +225,8 @@ ring = { version = "0.17", optional = true }
 sys-locale = "0.3"
 # `dio` checks certificates against the system's own trust store on the desktop and iOS, as the
 # platform's clients do (milestone 872). Android keeps the bundled roots: its verifier needs a
-# Java component and an initialisation of its own.
+# Java component and an initialisation of its own; frus asks the platform's trust manager
+# through its own bridge there instead (milestone 899).
 # Held to 3.5.x, like the dependency above.
 ureq = { version = "~3.5", optional = true, features = ["platform-verifier"] }
 # Built once by `dio` to learn whether the system trust store can be read: a Linux without a
@@ -237,6 +267,12 @@ global-hotkey = { version = "0.9.0", optional = true }
 # The tray icon on Linux and the BSDs: the desktop's status area through D-Bus (`ksni`), not the
 # older indicator library a desktop may not have.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))'.dependencies]
+# The game controllers on Linux (milestone 933): the event devices' `ioctl`s. Already in the tree.
+# The camera (feature `camera`, milestone 950): Video4Linux2's `ioctl`s.
+libc = "0.2"
+# The camera's pictures on Linux (feature `camera`), and its MJPEG frames decoded. Already in
+# the tree through frus-image.
+image = { workspace = true, optional = true }
 tray-icon = { version = "0.27.0", optional = true, default-features = false, features = ["ksni"] }
 
 # The secure store (feature `secure-store`) on Linux: the desktop's Secret Service over D-Bus
@@ -271,9 +307,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 image = { workspace = true, optional = true }
 # The taskbar (feature `taskbar`): its button's progress and overlay, a COM interface the raw
 # bindings below do not carry; the system's share window (milestone 775), a WinRT interface;
-# and the connectivity (milestone 777): the connection profile Windows uses for the internet,
-# and its network events.
-windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Foundation", "Networking_Connectivity", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# the connectivity (milestone 777): the connection profile Windows uses for the internet, and
+# its network events; the game controllers (milestone 933); and the pages of a document to
+# print, rendered by Windows' own PDF renderer on a software Direct3D device (milestone 937);
+# the motion sensors (milestone 901);
+# the Windows Hello check of the device's owner (milestone 900).
+windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Data_Pdf", "Devices_Sensors", "Foundation", "Gaming_Input", "Networking_Connectivity", "Security_Credentials_UI", "Storage", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Pdf", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The share window's list of files, and waiting for a file to be found (milestone 775).
 windows-collections = "0.101"
 # The media engine's callback (feature `video`, milestone 797): `#[implement]` names this crate.
@@ -293,7 +332,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     # The secure store (milestone 776): the Credential Manager's generic credentials.
     "Win32_Security_Credentials",
-    # A picture of a native view under a dialog (milestone 802): `PrintWindow`.
+    # A picture of a native view under a dialog (milestone 802): `PrintWindow`; a print job
+    # (milestone 937).
     "Win32_Storage_Xps",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
@@ -302,6 +342,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
+    # The print dialog (milestone 937).
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -320,6 +362,9 @@ web-sys = { version = "0.3", features = [
     "Window",
     # `navigator.languages`: the reader's preferred languages, in order (milestone 454).
     "Navigator",
+    # The game controllers (milestone 933): `navigator.getGamepads()`.
+    "Gamepad",
+    "GamepadButton",
     # `navigator.clipboard`: copy and paste (milestone 526, #17).
     "Clipboard",
     # The address bar and the browser history (deep links): `location`, `history`, the base URL
@@ -411,6 +456,9 @@ jni = "0.21"
 # The Java VM a texture surface's `android.view.Surface` is made in (milestone 793); already
 # in the tree through winit.
 ndk-context = "0.1"
+# `dio`'s fallback when the system trust store cannot be asked (a run without an activity):
+# the bundled Mozilla roots. Already in the tree through ureq.
+webpki-roots = { version = "1", optional = true }
 
 # `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
 [dev-dependencies]

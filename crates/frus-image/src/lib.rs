@@ -9,6 +9,16 @@
 //! into an `ImageData` ready to upload. Applications use it to load their assets
 //! (`decode(include_bytes!("logo.png"))`) without `frus-widgets` or `frus-core`
 //! inheriting the decoder's dependency tree.
+//!
+//! **Formats.** PNG and JPEG always. GIF and WebP with the `gif` and `webp` features, off
+//! by default because most applications ship neither. AVIF and HEIC are not read: their
+//! decoders are native libraries this crate does not build; convert such pictures to WebP
+//! or JPEG. Bytes in a format the build cannot read are refused with a message that names
+//! the format and, where there is one, the feature that reads it.
+//!
+//! **Animation.** [`decode`] and [`decode_at`] give the first picture of an animated GIF,
+//! WebP or PNG (APNG). [`decode_frames`] and [`decode_frames_at`] give every picture, each
+//! with how long it stays on screen, for a widget that plays them.
 
 #![deny(missing_docs)]
 
@@ -41,8 +51,73 @@ impl fmt::Display for DecodeError {
 
 impl Error for DecodeError {}
 
-/// Decodes image bytes (PNG or JPEG, the **format being detected** from the magic
-/// bytes) into an sRGB RGBA [`ImageData`]. Every image is converted to RGBA8.
+/// What a file's first bytes say it is, for the formats this crate names in its errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sniffed {
+    Png,
+    Gif,
+    WebP,
+    /// AVIF or HEIC: an ISO media file whose brand is a still or a sequence of either.
+    Heif,
+    Other,
+}
+
+fn sniff(bytes: &[u8]) -> Sniffed {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Sniffed::Png
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Sniffed::Gif
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Sniffed::WebP
+    } else if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(
+            &bytes[8..12],
+            b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1"
+        )
+    {
+        Sniffed::Heif
+    } else {
+        Sniffed::Other
+    }
+}
+
+/// Why this build cannot read `bytes`, when the reason is the build rather than the bytes:
+/// a format whose decoder is a feature left off, or one no build reads. `None` for every
+/// other case, which the decoder itself then judges.
+fn not_in_this_build(bytes: &[u8]) -> Option<DecodeError> {
+    let why = match sniff(bytes) {
+        #[cfg(not(feature = "gif"))]
+        Sniffed::Gif => {
+            "this is a GIF, and this build has no GIF decoder: turn on the `gif` feature \
+             (`features = [\"gif\"]` on the frus dependency)"
+        }
+        #[cfg(not(feature = "webp"))]
+        Sniffed::WebP => {
+            "this is a WebP, and this build has no WebP decoder: turn on the `webp` feature \
+             (`features = [\"webp\"]` on the frus dependency)"
+        }
+        Sniffed::Heif => {
+            "this is an AVIF or HEIC picture, which frus does not decode: convert it to WebP, \
+             JPEG or PNG"
+        }
+        _ => return None,
+    };
+    Some(DecodeError(why.to_string()))
+}
+
+/// `image::load_from_memory`, after the check that names a missing decoder.
+fn load(bytes: &[u8]) -> Result<image::DynamicImage, DecodeError> {
+    if let Some(error) = not_in_this_build(bytes) {
+        return Err(error);
+    }
+    image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))
+}
+
+/// Decodes image bytes (PNG or JPEG, and GIF or WebP with their features; the **format
+/// being detected** from the magic bytes) into an sRGB RGBA [`ImageData`]. Every image is
+/// converted to RGBA8. An animated picture gives its first frame: [`decode_frames`] gives
+/// them all.
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -56,7 +131,7 @@ impl Error for DecodeError {}
 /// # Ok(()) }
 /// ```
 pub fn decode(bytes: &[u8]) -> Result<ImageData, DecodeError> {
-    let decoded = image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))?;
+    let decoded = load(bytes)?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(ImageData::from_rgba(width, height, rgba.into_raw()))
@@ -113,12 +188,159 @@ pub fn decode_at(bytes: &[u8], size: DecodeSize) -> Result<ImageData, DecodeErro
             return Ok(scaled);
         }
     }
-    let decoded = image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))?;
+    let decoded = load(bytes)?;
     let rgba = decoded.to_rgba8();
     drop(decoded);
     let (width, height) = size.target(rgba.width(), rgba.height());
     let rgba = downsample(rgba, width, height);
     Ok(ImageData::from_rgba(width, height, rgba.into_raw()))
+}
+
+/// One picture of an animation: its pixels, and how long it stays on screen.
+#[derive(Debug)]
+pub struct Frame {
+    /// The whole picture at this point of the animation, already composed over the frames
+    /// before it: a frame can be shown on its own.
+    pub image: ImageData,
+    /// How long it is shown before the next, in milliseconds. A file's delay of 10 ms or
+    /// less is read as 100 ms, as browsers read it: such files were made for them, and
+    /// played as written they run several times too fast.
+    pub delay_ms: u32,
+}
+
+/// The most decoded pixel bytes [`decode_frames_at`] keeps for one animation: 192 MiB.
+/// A long animation at full size is more than a phone should give one picture; past this
+/// it fails with a message that says to decode it smaller, rather than taking the memory.
+pub const FRAMES_MEMORY_LIMIT: usize = 192 * 1024 * 1024;
+
+/// Whether `bytes` hold an **animation** — a GIF, WebP or PNG with more than one frame —
+/// rather than a still picture. `false` for a format this build does not read.
+///
+/// A WebP and a PNG say so in their header. A GIF does not, so its first two frames are
+/// decoded to find out.
+pub fn is_animated(bytes: &[u8]) -> bool {
+    use std::io::Cursor;
+    match sniff(bytes) {
+        Sniffed::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .and_then(|d| d.is_apng())
+            .unwrap_or(false),
+        #[cfg(feature = "gif")]
+        Sniffed::Gif => {
+            use image::AnimationDecoder;
+            image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+                .map(|d| d.into_frames().take(2).filter(Result::is_ok).count() == 2)
+                .unwrap_or(false)
+        }
+        #[cfg(feature = "webp")]
+        Sniffed::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+            .map(|d| d.has_animation())
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Every frame of the picture in `bytes`, at the file's own size. A still picture is one
+/// frame with a delay of zero. See [`decode_frames_at`].
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let src = image::RgbaImage::new(8, 8);
+/// let mut png = Vec::new();
+/// image::DynamicImage::ImageRgba8(src)
+///     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+/// let frames = frus_image::decode_frames(&png)?;
+/// assert_eq!(frames.len(), 1);
+/// assert_eq!(frames[0].delay_ms, 0);
+/// # Ok(()) }
+/// ```
+pub fn decode_frames(bytes: &[u8]) -> Result<Vec<Frame>, DecodeError> {
+    decode_frames_at(bytes, DecodeSize::FULL)
+}
+
+/// Every frame of the picture in `bytes` **at a size**, as [`decode_at`] sizes one: each
+/// frame is downsampled as it is decoded, so the full-size frames are never all in memory
+/// at once.
+///
+/// An animated GIF needs the `gif` feature, an animated WebP the `webp` one; an animated
+/// PNG (APNG) needs nothing. A still picture, in any format [`decode_at`] reads, is one
+/// frame with a delay of zero.
+///
+/// Fails, rather than taking the memory, once the frames kept pass
+/// [`FRAMES_MEMORY_LIMIT`].
+pub fn decode_frames_at(bytes: &[u8], size: DecodeSize) -> Result<Vec<Frame>, DecodeError> {
+    if let Some(error) = not_in_this_build(bytes) {
+        return Err(error);
+    }
+    if !is_animated(bytes) {
+        return Ok(vec![Frame {
+            image: decode_at(bytes, size)?,
+            delay_ms: 0,
+        }]);
+    }
+    use image::AnimationDecoder;
+    use std::io::Cursor;
+    let failed = |e: image::ImageError| DecodeError(e.to_string());
+    let frames = match sniff(bytes) {
+        Sniffed::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .and_then(|d| d.apng())
+            .map_err(failed)?
+            .into_frames(),
+        #[cfg(feature = "gif")]
+        Sniffed::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+            .map_err(failed)?
+            .into_frames(),
+        #[cfg(feature = "webp")]
+        Sniffed::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(failed)?
+            .into_frames(),
+        _ => unreachable!("is_animated answers true only for the formats above"),
+    };
+    collect_frames(frames, size, FRAMES_MEMORY_LIMIT)
+}
+
+/// Downsamples and keeps each frame of `frames`, within `limit` bytes of pixels.
+fn collect_frames(
+    frames: image::Frames<'_>,
+    size: DecodeSize,
+    limit: usize,
+) -> Result<Vec<Frame>, DecodeError> {
+    let mut out = Vec::new();
+    let mut kept = 0usize;
+    for frame in frames {
+        let frame = frame.map_err(|e| DecodeError(e.to_string()))?;
+        let delay_ms = delay_ms(frame.delay());
+        let rgba = frame.into_buffer();
+        let (width, height) = size.target(rgba.width(), rgba.height());
+        kept += width as usize * height as usize * 4;
+        if kept > limit {
+            return Err(DecodeError(format!(
+                "this animation needs more than {} MiB once decoded ({} frames so far at \
+                 {width}x{height}): decode it at a smaller size",
+                limit / (1024 * 1024),
+                out.len() + 1,
+            )));
+        }
+        let rgba = downsample(rgba, width, height);
+        out.push(Frame {
+            image: ImageData::from_rgba(width, height, rgba.into_raw()),
+            delay_ms,
+        });
+    }
+    if out.is_empty() {
+        return Err(DecodeError("the animation has no frames".to_string()));
+    }
+    Ok(out)
+}
+
+/// A file's frame delay in whole milliseconds, 10 ms or less read as 100 ms.
+fn delay_ms(delay: image::Delay) -> u32 {
+    let (numer, denom) = delay.numer_denom_ms();
+    let ms = numer.checked_div(denom).unwrap_or(0);
+    if ms <= 10 {
+        100
+    } else {
+        ms
+    }
 }
 
 /// A JPEG decoded at the smallest of its inverse-DCT scales that still covers `size`, and
@@ -401,5 +623,237 @@ mod tests {
         let size = DecodeSize::new(Some(10), None);
         assert!(decode_at(b"not an image at all", size).is_err());
         assert!(decode_at(&[0xFF, 0xD8, 0, 1, 2], size).is_err());
+    }
+
+    /// Three solid frames, red, green and blue, of `width` × `height`.
+    fn rgb_frames(width: u32, height: u32) -> Vec<image::RgbaImage> {
+        [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .into_iter()
+            .map(|c| image::RgbaImage::from_pixel(width, height, image::Rgba(c)))
+            .collect()
+    }
+
+    /// An animated PNG of `frames`, each shown `delay_ms`.
+    fn apng(frames: &[image::RgbaImage], delay_ms: u16) -> Vec<u8> {
+        let (width, height) = frames[0].dimensions();
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(frames.len() as u32, 0).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        for frame in frames {
+            writer.set_frame_delay(delay_ms, 1000).unwrap();
+            writer.write_image_data(frame.as_raw()).unwrap();
+        }
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn first_pixel(frame: &Frame) -> [u8; 4] {
+        frame.image.rgba()[..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_still_picture_is_one_frame() {
+        let png = encode(&sample(), image::ImageFormat::Png);
+        assert!(!is_animated(&png));
+        let frames = decode_frames(&png).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].delay_ms, 0);
+        assert_eq!(frames[0].image.rgba(), decode(&png).unwrap().rgba());
+    }
+
+    #[test]
+    fn an_animated_png_gives_every_frame_and_its_delay() {
+        let bytes = apng(&rgb_frames(6, 4), 250);
+        assert!(is_animated(&bytes));
+        let frames = decode_frames(&bytes).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(first_pixel(&frames[0]), [255, 0, 0, 255]);
+        assert_eq!(first_pixel(&frames[1]), [0, 255, 0, 255]);
+        assert_eq!(first_pixel(&frames[2]), [0, 0, 255, 255]);
+        assert!(frames.iter().all(|f| f.delay_ms == 250));
+        // The plain decode is the first frame.
+        assert_eq!(&decode(&bytes).unwrap().rgba()[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn frames_are_downsampled_as_they_are_decoded() {
+        let bytes = apng(&rgb_frames(400, 200), 100);
+        let frames = decode_frames_at(&bytes, DecodeSize::new(Some(40), None)).unwrap();
+        assert_eq!(frames.len(), 3);
+        for frame in &frames {
+            assert_eq!((frame.image.width(), frame.image.height()), (40, 20));
+        }
+        assert_eq!(first_pixel(&frames[2]), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_tiny_delay_is_read_as_browsers_read_it() {
+        assert_eq!(delay_ms(image::Delay::from_numer_denom_ms(0, 1)), 100);
+        assert_eq!(delay_ms(image::Delay::from_numer_denom_ms(10, 1)), 100);
+        assert_eq!(delay_ms(image::Delay::from_numer_denom_ms(20, 1)), 20);
+        assert_eq!(delay_ms(image::Delay::from_numer_denom_ms(1000, 3)), 333);
+        let frames = decode_frames(&apng(&rgb_frames(2, 2), 0)).unwrap();
+        assert!(frames.iter().all(|f| f.delay_ms == 100));
+    }
+
+    #[test]
+    fn an_animation_past_the_memory_limit_fails_with_a_way_out() {
+        use image::AnimationDecoder;
+        // Three 512 × 512 frames are 3 MiB; a limit of 2 MiB stops at the third.
+        let bytes = apng(&rgb_frames(512, 512), 100);
+        let frames = || {
+            image::codecs::png::PngDecoder::new(Cursor::new(&bytes[..]))
+                .unwrap()
+                .apng()
+                .unwrap()
+                .into_frames()
+        };
+        let limit = 2 * 1024 * 1024;
+        let error = collect_frames(frames(), DecodeSize::FULL, limit).unwrap_err();
+        assert!(error.message().contains("smaller size"), "{error}");
+        assert!(error.message().contains("3 frames"), "{error}");
+        // Half the size each way fits: the limit counts the pixels kept, not decoded.
+        let half = DecodeSize::new(Some(256), None);
+        assert_eq!(collect_frames(frames(), half, limit).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn avif_and_heic_are_refused_by_name() {
+        let mut avif = vec![0, 0, 0, 0x20];
+        avif.extend_from_slice(b"ftypavif");
+        avif.extend_from_slice(&[0; 20]);
+        let error = decode(&avif).unwrap_err();
+        assert!(error.message().contains("AVIF"), "{error}");
+        assert!(decode_frames(&avif).is_err());
+        assert!(!is_animated(&avif));
+    }
+
+    #[cfg(not(feature = "gif"))]
+    #[test]
+    fn a_gif_without_the_feature_names_it() {
+        let error = decode(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").unwrap_err();
+        assert!(error.message().contains("`gif` feature"), "{error}");
+    }
+
+    #[cfg(not(feature = "webp"))]
+    #[test]
+    fn a_webp_without_the_feature_names_it() {
+        let error = decode(b"RIFF\x0c\x00\x00\x00WEBPVP8L").unwrap_err();
+        assert!(error.message().contains("`webp` feature"), "{error}");
+        let size = DecodeSize::new(Some(4), None);
+        assert!(decode_at(b"RIFF\x0c\x00\x00\x00WEBPVP8L", size).is_err());
+    }
+
+    #[cfg(feature = "gif")]
+    #[test]
+    fn an_animated_gif_gives_every_frame_and_its_delay() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            let frames = rgb_frames(5, 3).into_iter().map(|f| {
+                image::Frame::from_parts(f, 0, 0, image::Delay::from_numer_denom_ms(70, 1))
+            });
+            encoder.encode_frames(frames).unwrap();
+        }
+        assert!(is_animated(&bytes));
+        let frames = decode_frames(&bytes).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!((frames[0].image.width(), frames[0].image.height()), (5, 3));
+        // GIF is paletted: the three pure colours survive exactly.
+        assert_eq!(first_pixel(&frames[0]), [255, 0, 0, 255]);
+        assert_eq!(first_pixel(&frames[1]), [0, 255, 0, 255]);
+        assert_eq!(first_pixel(&frames[2]), [0, 0, 255, 255]);
+        assert!(frames.iter().all(|f| f.delay_ms == 70));
+        assert_eq!(&decode(&bytes).unwrap().rgba()[..4], &[255, 0, 0, 255]);
+    }
+
+    #[cfg(feature = "gif")]
+    #[test]
+    fn a_still_gif_decodes() {
+        let gif = encode(&sample(), image::ImageFormat::Gif);
+        assert!(!is_animated(&gif));
+        let data = decode(&gif).unwrap();
+        assert_eq!((data.width(), data.height()), (4, 3));
+        assert_eq!(&data.rgba()[..4], &[255, 0, 0, 255]);
+    }
+
+    /// A RIFF chunk: tag, little-endian size, payload, padded to an even length.
+    #[cfg(feature = "webp")]
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_vec();
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    /// An animated WebP of `frames`, built by hand: `image` writes only still WebPs, so
+    /// each frame is one of those, its `VP8L` chunk moved into an `ANMF` one.
+    #[cfg(feature = "webp")]
+    fn animated_webp(frames: &[image::RgbaImage], delay_ms: u32) -> Vec<u8> {
+        let u24 = |v: u32| v.to_le_bytes()[..3].to_vec();
+        let (width, height) = frames[0].dimensions();
+        let mut vp8x = vec![0x02 | 0x10, 0, 0, 0];
+        vp8x.extend(u24(width - 1));
+        vp8x.extend(u24(height - 1));
+        let mut body = b"WEBP".to_vec();
+        body.extend(chunk(b"VP8X", &vp8x));
+        body.extend(chunk(b"ANIM", &[0, 0, 0, 0, 0, 0]));
+        for frame in frames {
+            let still = encode(frame, image::ImageFormat::WebP);
+            // RIFF, size, WEBP, then the one VP8L chunk.
+            let vp8l = &still[12..];
+            assert_eq!(&vp8l[..4], b"VP8L");
+            let mut anmf = [
+                u24(0),
+                u24(0),
+                u24(width - 1),
+                u24(height - 1),
+                u24(delay_ms),
+            ]
+            .concat();
+            // Do not blend: each frame replaces the canvas.
+            anmf.push(0x02);
+            anmf.extend_from_slice(vp8l);
+            body.extend(chunk(b"ANMF", &anmf));
+        }
+        chunk(b"RIFF", &body)
+    }
+
+    #[cfg(feature = "webp")]
+    #[test]
+    fn an_animated_webp_gives_every_frame_and_its_delay() {
+        let bytes = animated_webp(&rgb_frames(6, 5), 120);
+        assert!(is_animated(&bytes));
+        let frames = decode_frames(&bytes).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(first_pixel(&frames[0]), [255, 0, 0, 255]);
+        assert_eq!(first_pixel(&frames[1]), [0, 255, 0, 255]);
+        assert_eq!(first_pixel(&frames[2]), [0, 0, 255, 255]);
+        assert!(frames.iter().all(|f| f.delay_ms == 120));
+    }
+
+    #[cfg(feature = "webp")]
+    #[test]
+    fn a_still_webp_round_trips() {
+        let webp = encode(&sample(), image::ImageFormat::WebP);
+        assert!(!is_animated(&webp));
+        let data = decode(&webp).unwrap();
+        assert_eq!(
+            data.rgba(),
+            decode(&encode(&sample(), image::ImageFormat::Png))
+                .unwrap()
+                .rgba()
+        );
+        let size = DecodeSize::new(Some(2), None);
+        assert_eq!(decode_at(&webp, size).unwrap().width(), 2);
     }
 }

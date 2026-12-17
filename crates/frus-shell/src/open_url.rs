@@ -76,6 +76,14 @@ pub fn open_url(url: &str) -> Result<(), OpenUrlError> {
     open_checked(&scheme, url)
 }
 
+/// Opens the file at `path` with the application the system associates with its kind, as a
+/// double click on it would (milestone 936: an `.ics` file in the calendar).
+#[cfg(desktop)]
+pub(crate) fn open_path(path: &std::path::Path) -> Result<(), OpenUrlError> {
+    let text = path.to_str().ok_or(OpenUrlError::InvalidUrl)?;
+    open_checked("file", text)
+}
+
 /// The address, trimmed, and its scheme in lower case — or why it cannot be opened.
 pub(crate) fn checked(url: &str) -> Result<(String, &str), OpenUrlError> {
     let url = url.trim();

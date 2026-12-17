@@ -28,6 +28,10 @@ bundled-italic = []
 bundled-mono = []
 # The Arabic Naskh faces (~357 kB), needed for Arabic to shape at all on Android.
 bundled-arabic = []
+# The monochrome Noto Emoji (~1.9 MB), off by default: an emoji is drawn in the text's colour
+# where the platform has no colour emoji face (the web, a desktop without one), rather than as
+# a box. A platform's colour face still wins wherever there is one.
+bundled-emoji = []
 # Lines break between the words of Thai, Lao, Khmer and Myanmar, which put no space between
 # them (milestone 784): the ICU4X dictionaries, about 1.1 MB of an application's binary. Off,
 # text in those scripts breaks only at spaces and punctuation, and a long sentence is cut

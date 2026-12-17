@@ -37,3 +37,10 @@ Every change is marked `frus` in the source.
 - **Fallback families per span** (`Attrs::fallback_families`). A span names the families its
   missing characters are looked for in, in order, right after its own family and before the
   font system's fallback lists; a run is shaped with one such list (`Attrs::compatible`).
+- **A CR LF is one line break.** The bidirectional analysis ends a paragraph at the CR and again
+  at the LF, which made an empty line of every Windows line ending; the LF is now taken with the
+  CR before it.
+
+`tests/readme_and_marks.rs` lists these changes, where each is made, the `frus-text` tests that
+fail without it, and how many lines are marked `frus` in each file. A change lost in an upgrade,
+or one added without being written down here, fails it.

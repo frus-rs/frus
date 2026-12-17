@@ -18,5 +18,15 @@ frus-image = { path = "../frus-image", version = "0.6" }
 # `<text>` is laid out and outlined by frus's own text stack (text.rs).
 frus-text = { path = "../frus-text", version = "0.6" }
 usvg.workspace = true
+# A filtered group whose primitives no layer draws is drawn as a bitmap by the parser's own
+# reference renderer (raster.rs); without its text, fonts or image decoders.
+resvg = { version = "0.49", default-features = false, optional = true }
 # The style sheets a `<text>` takes its font from; already the parser's.
 simplecss = "0.2"
+
+[features]
+default = ["bitmap-filters"]
+# Lighting, turbulence, convolutions, displacement maps, arithmetic composites and colour
+# operations in linear light, by drawing their group as a bitmap (milestone 939). About
+# 470 KB of a release build; without it those filters are left off and named `"filter"`.
+bitmap-filters = ["dep:resvg"]

@@ -112,6 +112,71 @@ pub(crate) fn open_url(url: &str) -> Result<(), OpenUrlError> {
     }
 }
 
+/// Opens the calendar's event editor filled with `event` (milestone 936). An all-day event goes
+/// as its days, which `FrusShare` turns into midnights in the device's time zone; a timed one
+/// as milliseconds since the epoch.
+pub(crate) fn insert_event(
+    event: &crate::calendar::Event,
+) -> Result<(), crate::calendar::CalendarError> {
+    use crate::calendar::{CalendarError, When};
+    use std::time::UNIX_EPOCH;
+
+    let millis = |time: std::time::SystemTime| match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_millis() as i64,
+        Err(before) => -(before.duration().as_millis() as i64),
+    };
+    let (begin, end, days) = match &event.when {
+        When::At { start, end } => (millis(*start), millis(*end), None),
+        When::AllDay { first, last } => (
+            0,
+            0,
+            Some([
+                first.year,
+                first.month as i32,
+                first.day as i32,
+                last.year,
+                last.month as i32,
+                last.day as i32,
+            ]),
+        ),
+    };
+    let notes = event.notes_with_url();
+    let code = with_bridge(|env, class, activity| {
+        let title = env.new_string(&event.title)?;
+        let location = string(env, event.location.as_deref())?;
+        let notes = string(env, notes.as_deref())?;
+        let days = match days {
+            Some(days) => {
+                let array = env.new_int_array(6)?;
+                env.set_int_array_region(&array, 0, &days)?;
+                JObject::from(array)
+            }
+            None => JObject::null(),
+        };
+        env.call_static_method(
+            class,
+            "insertEvent",
+            "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ[I)I",
+            &[
+                JValue::Object(activity),
+                JValue::Object(&title),
+                JValue::Object(&location),
+                JValue::Object(&notes),
+                JValue::Long(begin),
+                JValue::Long(end),
+                JValue::Object(&days),
+            ],
+        )?
+        .i()
+    });
+    match code {
+        Some(0) => Ok(()),
+        Some(1) => Err(CalendarError::NoHandler),
+        Some(_) => Err(CalendarError::Failed("see the log".to_string())),
+        None => Err(CalendarError::Unsupported),
+    }
+}
+
 pub(crate) fn share(
     text: Option<&str>,
     subject: Option<&str>,

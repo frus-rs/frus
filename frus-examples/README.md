@@ -13,6 +13,7 @@ widget. Read them in this order:
 | [`http`](http) | calling a JSON API: loading, errors, retries, posting data |
 | [`dio`](dio) | the Dio HTTP client: a configured client, interceptors, FormData uploads, cancellation |
 | [`websocket`](websocket) | a long-lived connection: messages over time, sending, reconnecting |
+| [`notes`](notes) | more windows than one: each note opens in a window of its own on the desktop |
 | [`authentication`](authentication) | sign-in, a shared auth service, route guards, sessions |
 | [`forge`](forge) | a larger real application (front end and back end) |
 

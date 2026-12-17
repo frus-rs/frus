@@ -128,15 +128,38 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // The same dex carries the system bars' half (#46). Loaded through the same loader, and
     // on its own terms: a failure there must not cost the keyboard.
     crate::android_system_bars::install(&mut env, &loader, &activity);
+    // The orientation needs only the activity, not the dex (audit T-21).
+    crate::android_orientation::install(&mut env, &activity);
     // And the clipboard (#22), on the same terms.
     crate::android_clipboard::install(&mut env, &loader, &activity);
+    // The motion sensors (milestone 901).
+    crate::android_sensors::install(&mut env, &loader, &activity);
+    // The system's trust store, for the HTTP client's certificates (milestone 899).
+    #[cfg(feature = "net")]
+    crate::android_trust::install(&mut env, &loader);
+    // The check of the device's owner (milestone 900).
+    crate::local_auth::install(&mut env, &loader, &activity);
     #[cfg(feature = "notifications")]
     crate::android_notification::install(&mut env, &loader, &activity);
     crate::android_permission::install(&mut env, &loader, &activity);
+    // Where the device is (milestone 896).
+    crate::android_location::install(&mut env, &loader, &activity);
     // Opening addresses and sharing (milestone 775).
     crate::android_share::install(&mut env, &loader, &activity);
     // And haptics with the connectivity (milestone 777).
     crate::android_device::install(&mut env, &loader, &activity);
+    // And the contact picker (milestone 935).
+    crate::android_contacts::install(&mut env, &loader, &activity);
+    // And printing (milestone 937).
+    crate::android_printing::install(&mut env, &loader, &activity);
+    // And passkeys (feature `passkeys`, milestone 938).
+    #[cfg(feature = "passkeys")]
+    crate::android_passkeys::install(&mut env, &loader, &activity);
+    // And Bluetooth Low Energy (feature `ble`, milestone 941).
+    #[cfg(feature = "ble")]
+    crate::ble_android::install(&mut env, &loader, &activity);
+    // And NFC tags (milestone 934).
+    crate::android_nfc::install(&mut env, &loader, &activity);
     // And the system's memory signals (milestone 840).
     crate::memory_pressure::install(&mut env, &loader, &activity);
     // And the screen reader's view of the window (milestone 782).
@@ -149,6 +172,9 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     // And video playback (milestone 797), loaded with the first clip.
     #[cfg(feature = "video")]
     crate::video::remember(&mut env, &loader, &activity);
+    // And the file and photo pickers (milestone 907), loaded with the first one shown.
+    #[cfg(feature = "file-picker")]
+    crate::android_picker::remember(&mut env, &loader, &activity);
     // And in-app purchases (milestone 807), loaded when the application first asks for them.
     #[cfg(feature = "purchases")]
     crate::purchases::remember(&mut env, &loader, &activity);

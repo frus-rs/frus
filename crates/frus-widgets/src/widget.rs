@@ -1125,6 +1125,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// If the widget is a **two-dimensional virtualised view** (milestone 926), returns its
+    /// description: its rows and columns, their extents and the cell factory. Only the cells
+    /// in view are built.
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        None
+    }
+
     /// If the widget is a **paged view**, returns its description (page count,
     /// axis, factory). Like a virtualised list, only the visible pages are built.
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
@@ -1343,6 +1350,15 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// What the system's **Back** sends instead of going back while this widget is on
+    /// screen: a [`PopScope`](crate::PopScope) that refuses the pop (milestone 945). Asked
+    /// after the overlays and a page's modes ([`Widget::back_dismiss`]) and before the
+    /// router, and never for Escape, which does not go back. The last one built wins.
+    /// Default: `None`.
+    fn pop_scope(&self) -> Option<Msg> {
+        None
+    }
+
     /// If `true`, this widget's **anchored** overlay (a menu…) **traps focus**: Tab and the
     /// arrow keys cycle within its focusables while it is open (the keyboard pattern of menus).
     /// Modal (scrimmed) overlays already trap by default; a tooltip or an autocomplete list
@@ -1390,6 +1406,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
     /// which the walk opens and closes from the pointer — see [`crate::HoverCard`] (milestone
     /// 809). Default: `None` (not a hover card; a card overlay without it is always shown).
     fn hover_card(&self) -> Option<crate::HoverCardTiming> {
+        None
+    }
+
+    /// The **timing** of this widget's [`Placement::Tooltip`](crate::Placement::Tooltip)
+    /// overlay: how long a pointer rests before it shows, how long it stays, and what a finger
+    /// does to bring it up — see [`crate::Tooltip`]. Default: `None`, the theme's timing.
+    fn tooltip_timing(&self) -> Option<crate::TooltipTiming> {
         None
     }
 
@@ -1623,6 +1646,18 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// The theme this widget's subtree is **painted** under, given the one it was laid
+    /// out under (its [`theme_override`](Self::theme_override) already applied). `None`,
+    /// the default, paints it under the theme it was laid out under.
+    ///
+    /// For a subtree whose box must not move when its look does: a label is measured in
+    /// the boldest weight it will take and painted in the weight it has now, so choosing
+    /// it never pushes its neighbours aside. Layout, hit testing and the relayout cache
+    /// never see this theme; only the paint walk does.
+    fn paint_theme_override(&self, _laid_out: &Theme) -> Option<Box<Theme>> {
+        None
+    }
+
     /// The **surface** this widget imposes on itself and its subtree, given the one it
     /// inherits. `None` — the default — means "whatever came down from above", which is
     /// what every widget but [`MediaScope`](crate::MediaScope) answers.
@@ -1745,6 +1780,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
     /// [`AnnotatedRegion`](crate::AnnotatedRegion). `None` for every widget but that one; a
     /// transparent wrapper forwards it, or a keyed region would say nothing.
     fn system_ui_style(&self) -> Option<crate::SystemUiOverlayStyle> {
+        None
+    }
+
+    /// The orientations this subtree allows the screen to be held in —
+    /// [`PreferredOrientations`](crate::PreferredOrientations). `None` for every widget but that
+    /// one; a transparent wrapper forwards it, or a keyed page would say nothing.
+    fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
         None
     }
 
@@ -2063,6 +2105,15 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// Whether this widget is a **tap region** for the fields inside it (milestone 959) —
+    /// the reference's `TextFieldTapRegion`: while one of them holds the focus, a tap
+    /// anywhere in this widget's box is not a tap outside it, so the focus stays. A field's
+    /// decorated box is one, so that its clear button or its prefix leaves the field
+    /// focused and its keyboard up.
+    fn tap_region(&self) -> bool {
+        false
+    }
+
     /// The message a refresh area dispatches when an armed pull is released. `None` =
     /// the pull is shown but asks for nothing, which is what an area still waiting for
     /// its `on_refresh` looks like.
@@ -2334,6 +2385,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     fn theme_override(&self, inherited: &Theme) -> Option<Box<Theme>> {
         (**self).theme_override(inherited)
     }
+    fn paint_theme_override(&self, laid_out: &Theme) -> Option<Box<Theme>> {
+        (**self).paint_theme_override(laid_out)
+    }
     fn media_override(&self, inherited: crate::MediaQuery) -> Option<crate::MediaQuery> {
         (**self).media_override(inherited)
     }
@@ -2370,6 +2424,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn system_ui_style(&self) -> Option<crate::SystemUiOverlayStyle> {
         (**self).system_ui_style()
+    }
+    fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
+        (**self).preferred_orientations()
     }
     fn repaint_boundary(&self) -> bool {
         (**self).repaint_boundary()
@@ -2652,6 +2709,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     fn virtual_list(&self, viewport: frus_core::Size) -> Option<crate::list::VirtualList<'_, Msg>> {
         (**self).virtual_list(viewport)
     }
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        (**self).virtual_grid()
+    }
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
         (**self).page_view()
     }
@@ -2766,6 +2826,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     fn back_dismiss(&self) -> Option<Msg> {
         (**self).back_dismiss()
     }
+    fn pop_scope(&self) -> Option<Msg> {
+        (**self).pop_scope()
+    }
     fn overlay_follows_anchor_width(&self) -> bool {
         (**self).overlay_follows_anchor_width()
     }
@@ -2777,6 +2840,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn hover_card(&self) -> Option<crate::HoverCardTiming> {
         (**self).hover_card()
+    }
+    fn tooltip_timing(&self) -> Option<crate::TooltipTiming> {
+        (**self).tooltip_timing()
     }
     fn anim_target(&self) -> Option<f32> {
         (**self).anim_target()
@@ -2934,6 +3000,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn refresh(&self) -> Option<crate::refresh::RefreshSpec> {
         (**self).refresh()
+    }
+    fn tap_region(&self) -> bool {
+        (**self).tap_region()
     }
     fn on_refresh(&self) -> Option<Msg> {
         (**self).on_refresh()

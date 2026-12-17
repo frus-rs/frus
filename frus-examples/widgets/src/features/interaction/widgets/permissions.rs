@@ -1,5 +1,6 @@
-//! `Permission` — asking the person for the camera, the microphone, the location and
-//! notifications, and knowing what they said. `status()` looks without asking; `request()` asks
+//! `Permission` — asking the person for the camera, the microphone, the location,
+//! notifications, Bluetooth, the contacts, the calendar, the photos, the activity and the body
+//! sensors, and knowing what they said. `status()` looks without asking; `request()` asks
 //! when there is something to ask. Both are `async`, so they run from an async handler.
 
 use frus::{
@@ -9,12 +10,7 @@ use frus::{
 
 use crate::common::shared::{section, sections};
 
-const ALL: [Permission; 4] = [
-    Permission::Camera,
-    Permission::Microphone,
-    Permission::Location,
-    Permission::Notifications,
-];
+const ALL: [Permission; 11] = Permission::ALL;
 
 fn name(permission: Permission) -> &'static str {
     match permission {
@@ -22,6 +18,14 @@ fn name(permission: Permission) -> &'static str {
         Permission::Microphone => "Microphone",
         Permission::Location => "Location",
         Permission::Notifications => "Notifications",
+        Permission::Bluetooth => "Bluetooth",
+        Permission::Contacts => "Contacts",
+        Permission::Calendar => "Calendar",
+        Permission::Photos => "Photos",
+        Permission::ActivityRecognition => "Physical activity",
+        Permission::LocationAlways => "Location in the background",
+        Permission::BodySensors => "Body sensors",
+        _ => "Another permission",
     }
 }
 

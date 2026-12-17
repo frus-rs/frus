@@ -70,7 +70,7 @@ frus is four layers of crates. **Dependencies only point downward.** Nothing bel
 - `offscreen.rs` — headless rendering to a buffer; this is what makes golden tests possible
 - `shaders/` — WGSL
 
-**`frus-image`** — PNG/JPEG decode to `ImageData`. Deliberately narrow: fewer formats, smaller dependency tree.
+**`frus-image`** — PNG/JPEG decode to `ImageData`, GIF/WebP behind the `gif`/`webp` features, and every frame of an animated GIF, WebP or PNG (`decode_frames_at`). Deliberately narrow: fewer formats on by default, smaller dependency tree.
 
 **`frus-lottie`** — Lottie animations evaluated by velato (no vello) and drawn as frus paths through its `RenderSink`; older files normalised first. Behind the `lottie` feature, off by default.
 

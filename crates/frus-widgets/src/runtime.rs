@@ -141,11 +141,9 @@ impl ScrollBallistic {
     }
 }
 
-/// How long a scrollbar waits, after its area stops moving, before it starts to go
-/// (`scrollbar.dart:18`).
-const BAR_TIME_TO_FADE: f32 = 0.6;
-/// How long a scrollbar takes to arrive, and to leave (`scrollbar.dart:17`).
-const BAR_FADE: f32 = 0.3;
+/// How long a held thumb takes to grow to its held thickness, and back
+/// (`cupertino/scrollbar.dart:18`).
+const BAR_GRIP: f32 = 0.1;
 /// How long the thumb takes to reach its hovered colour (`scrollbar.dart:319`).
 const BAR_HOVER: f32 = 0.2;
 
@@ -167,6 +165,8 @@ pub struct ScrollbarFade {
     pub opacity: f32,
     /// `0.0..=1.0` — how far the thumb has gone towards its hovered colour.
     pub hover: f32,
+    /// `0.0..=1.0` — how far a held thumb has grown towards its held thickness.
+    pub grip: f32,
 }
 
 /// Stiffness of the scroll spring (px·s⁻²).
@@ -935,6 +935,10 @@ pub struct Runtime {
     /// since when, and whether it is open (milestone 809). Behind a `RefCell` like the
     /// caches: the walk decides it, and it holds only a shared reference.
     pub(crate) hover_cards: RefCell<HashMap<WidgetId, crate::hovercard::Intent>>,
+    /// What the walk keeps about each [`crate::Tooltip`]: whether its child was under the
+    /// pointer and since when, and whether the bubble shows and until when. The same
+    /// arrangement as the hover cards'.
+    pub(crate) tooltips: RefCell<HashMap<WidgetId, crate::tooltip::TipIntent>>,
     /// Where each open hover card was placed, by the card's own id: the pointer on the card
     /// keeps it open, and the next frame's walk needs to know where it was.
     pub(crate) card_rects: RefCell<HashMap<WidgetId, Rect>>,
@@ -2032,6 +2036,7 @@ impl Runtime {
                 animating = true;
             }
         }
+        self.share_nested_flings(regions);
 
         let ids: Vec<WidgetId> = self.scroll_target.keys().copied().collect();
         for id in ids {
@@ -2066,10 +2071,59 @@ impl Runtime {
         animating | self.advance_scrollbars(regions, dt)
     }
 
+    /// The [`NestedScrollView`](crate::NestedScrollView) whose body `area` is in, when it
+    /// shares that view's axis (milestone 912).
+    fn nested_outer(&self, area: &Scrollable, regions: &[Scrollable]) -> Option<Scrollable> {
+        let outer = area.nested?;
+        if area.axis != crate::scroll::Axis::Vertical {
+            return None;
+        }
+        regions.iter().find(|region| region.id == outer).copied()
+    }
+
+    /// **Shares the flings of the lists in a nested scroll view's body** with the view
+    /// (milestone 912), as the finger shares its drag: a list flung on hands the view what it
+    /// travels until the headers have collapsed, and one flung back past its start (a bounce)
+    /// hands the view what it travels until they are out again. What moves keeps its place on
+    /// screen — the list goes back by what the headers give up — so the throw reads as one.
+    fn share_nested_flings(&mut self, regions: &[Scrollable]) {
+        for inner in regions.iter().filter(|area| !area.reverse_y) {
+            let Some(outer) = self.nested_outer(inner, regions) else {
+                continue;
+            };
+            let Some(mut fling) = self.scroll_ballistic.get(&inner.id).copied() else {
+                continue;
+            };
+            let Some(sim) = fling.y.as_ref() else {
+                continue;
+            };
+            let forward = sim.dx(fling.elapsed) > 0.0;
+            let (ix, iy) = self.scroll.get(&inner.id).copied().unwrap_or((0.0, 0.0));
+            let (ox, oy) = self.scroll.get(&outer.id).copied().unwrap_or((0.0, 0.0));
+            let moved = if forward && iy > 0.0 {
+                iy.min((outer.max_y - oy).max(0.0))
+            } else if !forward && iy < 0.0 {
+                -(-iy).min(oy.max(0.0))
+            } else {
+                0.0
+            };
+            if moved == 0.0 {
+                continue;
+            }
+            fling.shift.1 -= moved;
+            self.scroll_ballistic.insert(inner.id, fling);
+            for (id, at) in [(inner.id, (ix, iy - moved)), (outer.id, (ox, oy + moved))] {
+                self.scroll.insert(id, at);
+                self.scroll_target.insert(id, at);
+                self.scroll_velocity.remove(&id);
+            }
+        }
+    }
+
     /// Advances every area's **scrollbar fade** by `dt`, and returns `true` while any of
     /// them has something left to do — including simply *waiting* to start going.
     ///
-    /// The bar arrives on movement and leaves `BAR_TIME_TO_FADE` after it stops. Nothing
+    /// The bar arrives on movement and leaves its area's `time_to_fade` after it stops. Nothing
     /// reports that movement: the offset is written from the drag handler, from the
     /// fling and from the spring, and none of the three leaves word. So this compares
     /// the offset against the one it saw last frame, which catches every writer there
@@ -2082,12 +2136,14 @@ impl Runtime {
             let now = self.scroll.get(&area.id).copied().unwrap_or((0.0, 0.0));
             let hovered = self.scrollbar_hovered == Some(area.id);
             let held = hovered || self.scrollbar_dragged == Some(area.id);
+            let timing = area.scrollbar_timing;
+            let dragged = self.scrollbar_dragged == Some(area.id);
             let fade = self.scrollbar_fade.entry(area.id).or_insert(ScrollbarFade {
                 seen: now,
                 // An area **nobody has moved yet** has no bar: the reference's fade
                 // starts closed and is only ever opened by a scroll notification. A
                 // list that has just appeared shows its content, not its furniture.
-                since: BAR_TIME_TO_FADE,
+                since: timing.time_to_fade,
                 ..ScrollbarFade::default()
             });
             if fade.seen != now {
@@ -2098,9 +2154,16 @@ impl Runtime {
             } else {
                 fade.since += dt;
             }
-            let waiting = fade.since < BAR_TIME_TO_FADE;
+            let waiting = fade.since < timing.time_to_fade;
             let target = if waiting { 1.0 } else { 0.0 };
-            approach(&mut fade.opacity, target, dt / BAR_FADE, &mut animating);
+            approach(
+                &mut fade.opacity,
+                target,
+                dt / timing.fade.max(f32::EPSILON),
+                &mut animating,
+            );
+            let grip = if dragged { 1.0 } else { 0.0 };
+            approach(&mut fade.grip, grip, dt / BAR_GRIP, &mut animating);
             let warm = if hovered { 1.0 } else { 0.0 };
             approach(&mut fade.hover, warm, dt / BAR_HOVER, &mut animating);
             // The wait is not a movement, but it still needs a frame at the end of it,
@@ -2167,7 +2230,20 @@ impl Runtime {
         let shift = fling.shift;
         let x = axis(&mut fling.x, current.0, area.max_x, false, shift.0);
         let y = axis(&mut fling.y, current.1, area.max_y, true, shift.1);
+        let mut handed = false;
         for (edge, velocity) in absorbed {
+            // A list in a nested scroll view's body that comes home while flung back hands
+            // what is left of the throw to the view, which brings its headers out with it
+            // (milestone 912). The glow is for an end there is nothing past.
+            if edge == crate::overscroll::GlowEdge::Top && !area.reverse_y {
+                if let Some(outer) = self.nested_outer(&area, regions) {
+                    let at = self.scroll.get(&outer.id).map_or(0.0, |o| o.1);
+                    if at > 0.0 {
+                        handed |= self.fling_scroll(outer, outer.physics, (0.0, velocity));
+                        continue;
+                    }
+                }
+            }
             self.glow_absorb(id, area.overscroll, edge, velocity);
         }
         self.scroll.insert(id, (x, y));
@@ -2179,6 +2255,9 @@ impl Runtime {
         if fling.is_empty() {
             self.scroll_ballistic.remove(&id);
             self.scroll_target.remove(&id);
+            if handed {
+                return true;
+            }
             // Settled on an end the content no longer reaches — it shrank under the fling,
             // whose simulation was built for the old one. Spring on to the end there is now:
             // left to the correction at rest, the offset would jump there in one frame. The
@@ -2223,16 +2302,23 @@ impl Runtime {
             // A region of rows that **coasts** (a wheel, milestone 814) is the exception: its
             // release speed says how far, so it is filtered like any fling's — a release too
             // slow to be one goes back to the nearest row rather than on to the next.
-            let motion = if snap.coasting {
-                let velocity = if velocity.abs() >= physics.min_fling_velocity() {
-                    velocity
+            let motion =
+                if snap.coasting {
+                    let velocity = if velocity.abs() >= physics.min_fling_velocity() {
+                        velocity
+                    } else {
+                        0.0
+                    };
+                    let rest = snap.rest;
+                    physics.item_ballistic_resting(metrics, velocity, snap.extent, move |row| {
+                        match rest {
+                            Some(rows) => rows.clamp(row.max(0.0) as usize) as f32,
+                            None => row,
+                        }
+                    })
                 } else {
-                    0.0
+                    physics.page_ballistic(metrics, velocity, snap.extent)
                 };
-                physics.item_ballistic(metrics, velocity, snap.extent)
-            } else {
-                physics.page_ballistic(metrics, velocity, snap.extent)
-            };
             if motion.is_none() {
                 return false;
             }
@@ -2280,7 +2366,11 @@ impl Runtime {
     /// The **first** sighting of a region is its initial page, and arrives without
     /// an animation: an application opening on page 3 wants to be on page 3, not to
     /// watch it fly there.
-    pub fn sync_pages(&mut self, regions: &[Scrollable]) {
+    ///
+    /// Answers whether a glide started: the shell asks again after the walk, against the
+    /// regions just built, and a request honoured there needs a frame to move in.
+    pub fn sync_pages(&mut self, regions: &[Scrollable]) -> bool {
+        let mut glided = false;
         for area in regions {
             let Some(snap) = area.page else { continue };
             // A view restored on a page is put there, where the walk already drew it.
@@ -2338,9 +2428,11 @@ impl Runtime {
                 Some(_) => {
                     self.scroll_ballistic.remove(&area.id);
                     self.scroll_target.insert(area.id, target);
+                    glided = true;
                 }
             }
         }
+        glided
     }
 
     /// Brings each region's **kept** box into view when it has changed.
@@ -2359,7 +2451,10 @@ impl Runtime {
     /// walk has already drawn that first frame at the same offset, so the jump is
     /// invisible. It is retained here all the same: without it the region would have no
     /// offset of its own, and the frame after would find nothing to keep it there.
-    pub fn sync_visible(&mut self, regions: &[Scrollable]) {
+    ///
+    /// Answers whether a glide started, as [`Runtime::sync_pages`] does.
+    pub fn sync_visible(&mut self, regions: &[Scrollable]) -> bool {
+        let mut glided = false;
         for area in regions {
             let Some(keep) = area.keep_visible else {
                 continue;
@@ -2381,9 +2476,11 @@ impl Runtime {
                 Some(_) => {
                     self.scroll_ballistic.remove(&area.id);
                     self.scroll_target.insert(area.id, offset);
+                    glided = true;
                 }
             }
         }
+        glided
     }
 
     /// The paged views whose page **on screen** has just changed, and the page each
@@ -3275,12 +3372,14 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 
@@ -3304,9 +3403,11 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: Some(crate::PageSnap {
                 snapping: true,
                 coasting: false,
+                rest: None,
                 extent: 300.0,
                 count: 3,
                 requested,
@@ -3317,6 +3418,7 @@ mod tests {
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 

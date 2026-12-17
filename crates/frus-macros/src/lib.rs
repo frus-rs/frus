@@ -19,9 +19,14 @@
 //!   release binary — `strings`, `grep`, unzip — by encrypting them at compile time and
 //!   decrypting at first use (milestone 876). Applications reach them as `frus::obfuscated!` and
 //!   `#[frus::obfuscate_strings]`.
+//! - `embed_asset!` compiles a file of the application into it, from the crate's root, plain or
+//!   obfuscated, as the bytes the image, SVG, Lottie and video widgets take (milestone 968).
+//!   Applications reach it as `frus::embed_asset!`.
 
 #![deny(missing_docs)]
 
+mod embed;
+mod env;
 mod messages;
 mod obfuscate;
 mod plugin;
@@ -174,6 +179,32 @@ pub fn obfuscated(input: TokenStream) -> TokenStream {
     obfuscate::obfuscated(input.into()).into()
 }
 
+/// A file of the application, compiled into it, as a `&'static [u8]` (milestone 968).
+///
+/// ```ignore
+/// let logo = Image::memory(frus::embed_asset!("assets/logo.png")).width(96.0);
+/// let mark = SvgPicture::memory(frus::embed_asset!("assets/mark.svg"));
+/// let intro = VideoPlayerController::asset(frus::embed_asset!("assets/intro.mp4", obfuscate));
+/// ```
+///
+/// The path is taken from the directory of the crate's `Cargo.toml`, as an asset is named
+/// everywhere else (`include_bytes!` takes it from the file it is written in); a path that is
+/// not a file is a compile error. Cargo builds again when the file changes.
+///
+/// With `obfuscate`, the file is written encrypted with [`obfuscated!`]'s per-build key and
+/// decrypted the first time it is asked for, then kept for the rest of the run: a search of the
+/// shipped binary for the file's bytes, a PNG header or a string inside an SVG finds nothing.
+/// **This is obfuscation, not secrecy:** the key ships in the same binary, so anyone who runs the
+/// program sees the file. `FRUS_OBFUSCATION_SEED` pins the key, for a reproducible build.
+///
+/// Every byte embedded is a byte of the binary, downloaded with the application, and an
+/// obfuscated one is held twice while it runs (the cipher, and the decrypted copy). Embed icons,
+/// logos and short clips; ship a long video beside the program, or fetch it.
+#[proc_macro]
+pub fn embed_asset(input: TokenStream) -> TokenStream {
+    embed::embed_asset(input.into()).into()
+}
+
 /// Routes every string literal in a module, function or `impl` through [`obfuscated!`], so a
 /// whole file is hardened at once instead of one literal at a time.
 ///
@@ -201,6 +232,45 @@ pub fn obfuscated(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
     obfuscate::obfuscate_strings(attr.into(), item.into()).into()
+}
+
+/// **The build's defines, typed** (milestone 964): each field of the struct is read from the
+/// value given with `frus run --define KEY=VALUE` (or `frus build`, a flavor's `defines`, or
+/// `--define-from-file`), its key the field's name in capitals.
+///
+/// ```ignore
+/// #[frus::env]
+/// pub struct Env {
+///     pub api_url: &'static str,   // API_URL, required
+///     pub retries: u16,            // RETRIES, a whole number
+///     #[default("false")]
+///     pub debug: bool,             // DEBUG, false when not given
+///     #[key("SENTRY")]
+///     pub sentry_dsn: Option<&'static str>, // SENTRY, None when not given
+/// }
+///
+/// let url = Env::get().api_url;
+/// const RETRIES: u16 = Env::RETRIES;
+/// ```
+///
+/// - A field reads `&'static str`, `String`, `bool` (`true`, `false`, `1`, `0`), an integer
+///   (`u8` to `u64`, `i8` to `i64`, `usize`, `isize`), `f32` or `f64`, or an `Option` of one.
+/// - A key that is not given and has no `#[default("…")]`, or a value that does not read as the
+///   field's type, is a **compile error** naming the key. An `Option` is `None` when not given.
+/// - `Env::get()` is the whole struct, made once. Every field but a `String` or a float is also
+///   an associated constant named by its key (`Env::API_URL`), usable in a `const`.
+/// - The values are constants of the build: a build given another value compiles again by
+///   itself. `#[frus::env(prefix = "…")]` reads `<prefix><KEY>` in place of
+///   `FRUS_DEFINE_<KEY>`, for another variable of the build.
+/// - `#[obfuscate]` on a text field (`&'static str`, `String`, or an `Option` of one), or
+///   `#[frus::env(obfuscate)]` for every text field, stores the value encrypted and decrypts it
+///   on first access (milestone 967), so `strings` or `grep` on the binary does not find it.
+///   Such a field is not an associated constant. **This is obfuscation, not secrecy:** the key
+///   ships in the same binary, so a real secret belongs on a server. `FRUS_OBFUSCATION_SEED`
+///   makes the encryption reproducible, as for [`obfuscated!`].
+#[proc_macro_attribute]
+pub fn env(attr: TokenStream, item: TokenStream) -> TokenStream {
+    env::env(attr.into(), item.into()).into()
 }
 
 fn expand(input: TokenStream) -> Result<TokenStream, (String, Span)> {

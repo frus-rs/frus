@@ -31,5 +31,7 @@ pub use widgets::{
     VideoControls, VideoControlsStyle, VideoPlayer, VideoProgressColors, VideoProgressIndicator,
 };
 
+#[cfg(all(target_os = "android", feature = "audio"))]
+pub(crate) use platform::dex_class;
 #[cfg(target_os = "android")]
 pub(crate) use platform::remember;

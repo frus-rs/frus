@@ -298,12 +298,18 @@ fn dark_panel() -> Box<dyn Widget> {
 ## Apple-style widgets
 
 Beside the widgets above, frus has Apple-style ones that look and move as iOS's do:
-`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoNavigationBar` (with a
-large title), `CupertinoTabBar`, `CupertinoAlertDialog`, `CupertinoActionSheet` and
+`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoSlider` (dragged by its
+thumb only), `CupertinoTextField` (a rounded box with a prefix, a suffix and a clear button,
+each shown with or without text), `CupertinoSearchTextField` (a grey pill with a magnifier and a
+clear circle), `CupertinoNavigationBar` (with a large title), `CupertinoTabBar`,
+`CupertinoAlertDialog`, `CupertinoActionSheet`, `CupertinoPicker`, `CupertinoDatePicker`,
+`CupertinoTimerPicker`, `CupertinoSlidingSegmentedControl`, `CupertinoListSection` with its
+`CupertinoListTile` rows, `CupertinoFormSection` with its `CupertinoFormRow` fields,
+`CupertinoScrollbar`, `CupertinoContextMenu` with its `CupertinoContextMenuAction` rows, and
 `CupertinoActivityIndicator`. They work on every platform. Their colours come from the theme,
 and `with_cupertino_override_theme` changes what they take differently from it. An **adaptive**
-widget picks the style of the theme's platform: the Apple one under iOS and macOS, the other
-one elsewhere.
+widget picks the style of the theme's platform: the Apple one under iOS and macOS, the other one
+elsewhere.
 
 ```rust
 use frus::{
@@ -334,6 +340,13 @@ change it. `Image::network(url)` shows a picture from the network,
 `Image::memory(bytes)` one already in memory, and `asset!("photo.png")` one embedded in the
 program from a file beside the source. `.fit(BoxFit::Cover)` fills its box.
 
+`frus::embed_asset!("assets/logo.png")` embeds a file named from the crate's root, as the
+bytes `Image::memory`, `SvgPicture::memory`, `Lottie::memory` and
+`VideoPlayerController::asset` take; `embed_asset!("assets/logo.png", obfuscate)` stores it
+encrypted, so a search of the shipped binary does not find it, and decrypts it the first time
+it is shown (see the hardening guide). Every embedded byte is a byte of the download: embed
+icons, logos and short clips, and fetch or ship beside the program anything large.
+
 ```rust
 use frus::{Colors, Icon, Icons, Image, Row, Widget};
 
@@ -346,3 +359,26 @@ fn icons_and_a_picture() -> Box<dyn Widget> {
     )
 }
 ```
+
+PNG and JPEG are read out of the box. GIF and WebP need the `gif` and `webp` features,
+off by default so an application that ships neither does not carry their decoders:
+
+```toml
+frus = { version = "0.6", features = ["gif", "webp"] }
+```
+
+`Image` shows the first frame of an animated GIF, WebP or PNG; `AnimatedImage` plays it,
+looping as such files are made to, with `.repeat(false)` to play it once, `.speed()` and
+`.animate(false)`:
+
+```rust
+use frus::{AnimatedImage, Widget};
+
+fn spinner() -> Box<dyn Widget> {
+    Box::new(AnimatedImage::network("https://example.com/loader.gif").size(48.0, 48.0))
+}
+```
+
+AVIF and HEIC are not read; convert such pictures to WebP or JPEG. A picture in a format the
+build cannot read paints nothing, and the console names the format and the feature that
+reads it.

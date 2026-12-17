@@ -39,6 +39,8 @@ mod android_autofill;
 #[cfg(android)]
 mod android_clipboard;
 #[cfg(android)]
+mod android_contacts;
+#[cfg(android)]
 mod android_device;
 #[cfg(android)]
 mod android_ime;
@@ -48,12 +50,22 @@ mod android_keystore;
 mod android_lifecycle;
 #[cfg(android)]
 mod android_link;
+#[cfg(android)]
+mod android_location;
+#[cfg(android)]
+mod android_nfc;
 #[cfg(all(android, feature = "notifications"))]
 mod android_notification;
+#[cfg(android)]
+mod android_orientation;
 #[cfg(android)]
 mod android_permission;
 #[cfg(android)]
 mod android_platform_view;
+#[cfg(android)]
+mod android_printing;
+#[cfg(android)]
+mod android_sensors;
 #[cfg(android)]
 mod android_settings;
 #[cfg(android)]
@@ -62,6 +74,9 @@ mod android_share;
 mod android_system_bars;
 #[cfg(android)]
 mod android_text_services;
+// The system trust store, for the HTTP client (milestone 899).
+#[cfg(all(android, feature = "net"))]
+mod android_trust;
 mod app;
 mod application;
 /// Back, Escape and the back swipe close the topmost overlay (milestone 860).
@@ -72,18 +87,26 @@ mod back_closes_overlays_tests;
 mod auth;
 #[cfg(any(android, test))]
 mod autofill;
+#[cfg(any(feature = "auth", feature = "passkeys"))]
+mod base64url;
 // The build mode, the flavor, the version and the build-time values (milestone 790).
 /// A field's caret through text that mixes directions, through the shell (milestone 747).
 #[cfg(all(test, desktop))]
 mod bidi_caret_tests;
 mod build_info;
 mod cache_dir;
+// Adding an event to the calendar (milestone 936).
+pub mod calendar;
 #[cfg(feature = "camera")]
 mod camera;
 mod caret;
 mod command;
 // Watching the device's networks (milestone 777).
 mod connectivity;
+// Picking a contact (milestone 935).
+pub mod contacts;
+#[cfg(web)]
+mod contacts_web;
 mod data_dir;
 /// A SQLite database in the application's data folder (feature `sqlite`, milestone 795).
 #[cfg(feature = "sqlite")]
@@ -95,6 +118,13 @@ mod devtools;
 mod file_dialog;
 mod file_drop;
 mod frame_stats;
+// Game controllers (milestone 933).
+pub mod gamepad;
+#[cfg(target_os = "linux")]
+mod gamepad_linux;
+#[cfg(web)]
+mod gamepad_web;
+pub mod geolocation;
 mod gesture;
 mod gpu_pass;
 mod headless;
@@ -105,6 +135,8 @@ mod history;
 mod hover;
 #[cfg(any(desktop, web, android, test))]
 mod live_region;
+// The system's check of the device's owner: fingerprint, face, screen lock (milestone 900).
+pub mod local_auth;
 // The disk cache of fetched images (milestone 795).
 #[cfg(all(feature = "net", not(web)))]
 mod http_cache;
@@ -136,6 +168,10 @@ pub mod dio;
 /// Cross-platform `fetch` HTTP helper (behind the `net` feature).
 #[cfg(feature = "net")]
 pub mod net;
+// NFC tags (milestone 934).
+pub mod nfc;
+#[cfg(web)]
+mod nfc_web;
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 mod notification;
 #[cfg(all(web, feature = "notifications"))]
@@ -162,10 +198,40 @@ mod scoped_tests;
 #[cfg(target_os = "macos")]
 mod macos_permission;
 mod permission;
+// Bluetooth Low Energy: scanning, connecting, GATT (feature `ble`, milestone 940).
+#[cfg(feature = "ble")]
+pub mod ble;
+#[cfg(all(android, feature = "ble"))]
+mod ble_android;
+#[cfg(all(web, feature = "ble"))]
+mod ble_web;
+#[cfg(all(windows, feature = "ble"))]
+mod ble_windows;
+// Passkeys: creating one and signing in with it (feature `passkeys`, milestone 938).
+#[cfg(all(android, feature = "passkeys"))]
+mod android_passkeys;
+#[cfg(feature = "passkeys")]
+pub mod passkeys;
+#[cfg(all(web, feature = "passkeys"))]
+mod passkeys_web;
+#[cfg(all(windows, feature = "passkeys"))]
+mod passkeys_windows;
+// Key attestation: a device key and the chain vouching for it (feature `attestation`,
+// milestone 943).
+#[cfg(all(android, feature = "attestation"))]
+mod android_attestation;
+#[cfg(feature = "attestation")]
+pub mod attestation;
 // Native views inside the page (milestone 794): decided here on every host, carried out on
 // Android by android_platform_view.rs.
 #[cfg_attr(not(android), allow(dead_code))]
 mod platform_view;
+// Printing a PDF document through the system's print dialog (milestone 937).
+pub mod printing;
+#[cfg(web)]
+mod printing_web;
+#[cfg(windows)]
+mod printing_windows;
 // Whether the user asked for less motion, on the desktops, iOS and the Web (milestone 778).
 mod reduce_motion;
 mod reload;
@@ -182,6 +248,8 @@ mod web_permission;
 mod shortcuts;
 mod startup;
 mod storage;
+// Showing and hiding the system bars (milestone 898).
+pub mod system_chrome;
 // The taskbar's badge and progress (milestone 708).
 mod taskbar;
 // A platform surface feeding an external texture (milestone 793).
@@ -191,6 +259,17 @@ mod tray;
 // Video playback (feature `video`, milestone 797).
 #[cfg(feature = "video")]
 mod video;
+// Audio playback (feature `audio`, milestone 902), through the video's players.
+#[cfg(feature = "audio")]
+mod audio;
+// Recording from the microphone (feature `audio`, milestone 903).
+#[cfg(feature = "audio")]
+mod audio_recorder;
+// Picking files and photos everywhere (feature `file-picker`, milestone 907).
+#[cfg(all(feature = "file-picker", target_os = "android"))]
+mod android_picker;
+#[cfg(feature = "file-picker")]
+mod file_picker;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;
@@ -213,6 +292,8 @@ pub(crate) mod runtime;
 #[cfg(feature = "secure-store")]
 mod secure_store;
 mod selection;
+// The device's motion sensors (milestone 901).
+pub mod sensors;
 // What other applications share into this one (milestone 801).
 mod received_share;
 // Sharing through the system's share sheet (milestone 775).
@@ -239,6 +320,9 @@ mod web_keys;
 // The web host of native views (milestone 802).
 #[cfg(any(web, test))]
 mod web_page;
+// What the platform paints next to the frame: the web page and toolbar, a desktop caption.
+#[cfg(any(web, windows, test))]
+mod bar_colors;
 #[cfg(web)]
 mod web_platform_view;
 // The page's own text: find-in-page, printing, search engines (milestone 830).
@@ -370,6 +454,12 @@ pub use window::Window;
 #[cfg(feature = "net")]
 pub use net::{fetch, fetch_bytes, FetchError, Method, Request, Response, MAX_RESPONSE_BYTES};
 
+/// Audio playback (feature `audio`, milestone 902): [`AudioPlayer`].
+#[cfg(feature = "audio")]
+pub use audio::{AudioError, AudioPlayer, AudioPlayerValue};
+/// Recording from the microphone (feature `audio`, milestone 903): [`AudioRecorder`].
+#[cfg(feature = "audio")]
+pub use audio_recorder::{AudioRecorder, RecordConfig, RecordError, Recording};
 #[cfg(all(feature = "auth", feature = "secure-store"))]
 pub use auth::stored_refresh_token;
 /// Signing in through the system's browser (feature `auth`, milestone 795).
@@ -378,6 +468,10 @@ pub use auth::{auth_session, AuthError, AuthRequest, AuthTokens, DEFAULT_AUTH_TI
 /// A SQLite database (feature `sqlite`, milestone 795): [`database()`], [`Database`].
 #[cfg(feature = "sqlite")]
 pub use database::{database, Database, DatabaseBuilder, DatabaseError, Row};
+/// Picking files and photos on every platform (feature `file-picker`, milestone 907):
+/// [`FilePicker`], [`PickedFile`].
+#[cfg(feature = "file-picker")]
+pub use file_picker::{FileKind, FilePicker, PickError, PickedFile};
 /// In-app purchases (feature `purchases`, milestone 807): [`Purchases`], [`FakeStore`].
 #[cfg(feature = "purchases")]
 pub use purchases::{
@@ -692,7 +786,12 @@ pub fn run<A: Application>(mut app: A) -> anyhow::Result<()> {
 
     let proxy = event_loop.create_proxy();
     let mut app = App::new(app, proxy);
-    event_loop.run_app(&mut app).map_err(loop_ended)?;
+    if let Err(err) = event_loop.run_app(&mut app) {
+        // The window system went away (or the loop failed otherwise): what was last noted
+        // of the window is still the place to open it next time.
+        app.keep_last_placement();
+        return Err(loop_ended(err));
+    }
     Ok(())
 }
 

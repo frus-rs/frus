@@ -35,6 +35,7 @@ the three ways to keep state, `async` work, and how to run on a phone. Then the 
 | [Android and iOS](mobile.md) | The Android project, the back button, links and shares, speed and battery, where iOS stands |
 | [The web](web.md) | Building and hosting, the address bar, text input, fonts, screen readers, what a browser does not allow |
 | [In-app purchases](purchases.md) | Products, buying, restoring, Google Play, a test store |
+| [Playing and recording sound](audio.md) | A sound from the application, a file or the network: playing, pausing, seeking, looping, the speed, the background; recording from the microphone |
 | [Playing video](video.md) | A clip from the application, a file or the network: the controller, the picture, the progress bar and the default controls; what each platform plays |
 | [The camera and code scanning](camera.md) | The preview, pictures, flash, zoom and focus, the frames themselves; reading QR codes and barcodes |
 | [Video, camera and other external pictures](textures.md) | Showing frames a decoder, a camera or a native view makes; pushing RGBA and YUV; Android's surface for `MediaCodec` and Java plugins |

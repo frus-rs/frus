@@ -53,6 +53,32 @@ pub struct PageSnap {
     /// ordinary scroll would and comes to rest on the page nearest to where that fling
     /// would have stopped, so a flick passes many. Ignored when `snapping` is false.
     pub coasting: bool,
+    /// The rows a coasting release may come to rest on (milestone 917). `None`, any.
+    pub rest: Option<RestRows>,
+}
+
+/// The rows a wheel may come to rest on (milestone 917): within each turn of `period` rows,
+/// `first..=last`. A release that would settle outside them settles on the nearer end of
+/// them in the same turn, as a date picker's day wheel spun to the 31st of February settles
+/// on the 28th.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RestRows {
+    /// The first row it may rest on, within a turn.
+    pub first: usize,
+    /// The last, within a turn.
+    pub last: usize,
+    /// Rows in a turn: the count for a wheel that does not loop.
+    pub period: usize,
+}
+
+impl RestRows {
+    /// The row to rest on in place of `row`.
+    pub fn clamp(self, row: usize) -> usize {
+        let period = self.period.max(1);
+        let last = self.last.min(period - 1);
+        let first = self.first.min(last);
+        row - row % period + (row % period).clamp(first, last)
+    }
 }
 
 impl PageSnap {
@@ -110,6 +136,8 @@ pub struct PagedView<'a, Msg = crate::callback::Callback> {
     pub snapping: bool,
     /// Does a snapping release coast past several pages? See [`PageSnap::coasting`].
     pub coasting: bool,
+    /// The rows a coasting release may come to rest on. See [`PageSnap::rest`].
+    pub rest: Option<RestRows>,
     /// Builds one page per index.
     pub build: &'a dyn Fn(usize) -> Box<dyn Widget<Msg>>,
 }
@@ -133,6 +161,7 @@ impl<Msg> PagedView<'_, Msg> {
             horizontal,
             snapping: self.snapping,
             coasting: self.coasting,
+            rest: self.rest,
         }
     }
 
@@ -434,6 +463,7 @@ impl<Msg> Widget<Msg> for PageView<Msg> {
             snapping: self.snapping,
             // A page view turns one page per release, however hard the flick.
             coasting: false,
+            rest: None,
             build: &*self.build,
         })
     }
@@ -462,6 +492,40 @@ mod tests {
     use frus_core::{Color, Primitive};
     use std::cell::Cell;
     use std::rc::Rc;
+
+    /// **Resting rows hold on every turn** (milestone 917): a February day wheel of 31
+    /// rows rests on rows 0 to 27, and a looping one on the same rows a turn on.
+    #[test]
+    fn rest_rows_clamp_within_each_turn() {
+        let february = RestRows {
+            first: 0,
+            last: 27,
+            period: 31,
+        };
+        assert_eq!(february.clamp(12), 12);
+        assert_eq!(february.clamp(29), 27);
+        assert_eq!(february.clamp(31 + 30), 31 + 27);
+        assert_eq!(february.clamp(62 + 3), 62 + 3);
+        let from_tenth = RestRows {
+            first: 9,
+            last: 30,
+            period: 31,
+        };
+        assert_eq!(from_tenth.clamp(31 + 2), 31 + 9);
+        // A range past the period is held to it, and an empty period does not divide by 0.
+        let wide = RestRows {
+            first: 0,
+            last: 99,
+            period: 12,
+        };
+        assert_eq!(wide.clamp(13), 13);
+        let empty = RestRows {
+            first: 0,
+            last: 0,
+            period: 0,
+        };
+        assert_eq!(empty.clamp(5), 5);
+    }
 
     fn view(built: Rc<Cell<usize>>) -> PageView<()> {
         PageView::new(50, move |index| {
@@ -770,6 +834,7 @@ mod tests {
             horizontal: true,
             snapping: true,
             coasting: false,
+            rest: None,
         };
         assert_eq!(snap.page_at(0.0), 0);
         assert_eq!(snap.page_at(149.0), 0);

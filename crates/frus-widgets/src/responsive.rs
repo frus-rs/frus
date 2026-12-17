@@ -418,6 +418,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.virtual_list(viewport))
     }
 
+    fn virtual_grid(&self) -> Option<crate::twodimensional::VirtualGrid<'_, Msg>> {
+        self.inner.as_ref().and_then(|w| w.virtual_grid())
+    }
+
     fn page_view(&self) -> Option<crate::pageview::PagedView<'_, Msg>> {
         self.inner.as_ref().and_then(|w| w.page_view())
     }
@@ -565,12 +569,20 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().is_some_and(|w| w.overlay_pinned())
     }
 
+    fn tooltip_timing(&self) -> Option<crate::TooltipTiming> {
+        self.inner.as_ref().and_then(|w| w.tooltip_timing())
+    }
+
     fn overlay_fits_height(&self) -> bool {
         self.inner.as_ref().is_some_and(|w| w.overlay_fits_height())
     }
 
     fn back_dismiss(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.back_dismiss())
+    }
+
+    fn pop_scope(&self) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.pop_scope())
     }
 
     fn overlay_follows_anchor_width(&self) -> bool {
@@ -736,6 +748,10 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
 
     fn refresh(&self) -> Option<crate::refresh::RefreshSpec> {
         self.inner.as_ref().and_then(|w| w.refresh())
+    }
+
+    fn tap_region(&self) -> bool {
+        self.inner.as_ref().is_some_and(|w| w.tap_region())
     }
 
     fn on_refresh(&self) -> Option<Msg> {

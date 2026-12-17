@@ -125,6 +125,51 @@ fn main() {
 EOF
 }
 
+# Probes around `#[frus::env]` (milestone 967): the sentinel is the build's value
+# `FRUS_DEFINE_URL`, as `frus run --define URL=…` or a `.env` gives it, read once as a plain
+# field (it must show) and once as an `#[obfuscate]`d one (it must not), as a `&'static str` and
+# as a `String`.
+make_env_probe() {
+  # $1 = crate name, $2 = the field's attributes
+  local name="$1" attrs="$2"
+  write_manifest "$name"
+  cat > "$WORK/$name/src/main.rs" <<EOF
+#[frus_macros::env]
+struct Env {
+    $attrs
+    url: &'static str,
+    $attrs
+    #[key("URL")]
+    owned: String,
+}
+
+fn main() {
+    let env = Env::get();
+    let n = std::hint::black_box(env.url).len() + std::hint::black_box(&env.owned).len();
+    std::process::exit((n & 0x7f) as i32);
+}
+EOF
+}
+
+# Probes around `embed_asset!` (milestone 968): an SVG whose text is the sentinel, in the
+# probe's `assets/`, embedded plain (it must show) and with `obfuscate` (it must not). The
+# `include_bytes!` the obfuscated form keeps for cargo's sake must not bring the file back.
+make_asset_probe() {
+  # $1 = crate name, $2 = the macro's extra argument
+  local name="$1" extra="$2"
+  write_manifest "$name"
+  mkdir -p "$WORK/$name/assets"
+  printf '<svg xmlns="http://www.w3.org/2000/svg"><text>%s</text></svg>\n' "$SENTINEL" \
+    > "$WORK/$name/assets/mark.svg"
+  cat > "$WORK/$name/src/main.rs" <<EOF
+fn main() {
+    let bytes: &'static [u8] = frus_macros::embed_asset!("assets/mark.svg"$extra);
+    let n = std::hint::black_box(bytes).len();
+    std::process::exit((n & 0x7f) as i32);
+}
+EOF
+}
+
 build() {
   # $1 = crate dir name, $2 = cargo target triple ("" for host)
   local name="$1" triple="$2"
@@ -168,6 +213,12 @@ check_artifact() {
 make_probe      plain_probe '"'"$SENTINEL"'"'
 make_probe      obf_probe   'frus_macros::obfuscated!("'"$SENTINEL"'")'
 make_attr_probe attr_probe
+make_env_probe  env_plain_probe ''
+make_env_probe  env_obf_probe   '#[obfuscate]'
+make_asset_probe asset_plain_probe ''
+make_asset_probe asset_obf_probe   ', obfuscate'
+# The value the env probes read, as `frus run --define URL=…` sets it.
+export FRUS_DEFINE_URL="$SENTINEL"
 
 HOST_EXT=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST_EXT=".exe" ;; esac
@@ -176,6 +227,16 @@ echo "Building desktop (host) release probes..."
 build plain_probe ""
 build obf_probe ""
 build attr_probe ""
+build env_plain_probe ""
+build env_obf_probe ""
+build asset_plain_probe ""
+build asset_obf_probe ""
+check_artifact "desktop executable — embed_asset!(…, obfuscate)" \
+  "$CARGO_TARGET_DIR/release/asset_plain_probe$HOST_EXT" \
+  "$CARGO_TARGET_DIR/release/asset_obf_probe$HOST_EXT"
+check_artifact "desktop executable — #[frus::env] #[obfuscate]" \
+  "$CARGO_TARGET_DIR/release/env_plain_probe$HOST_EXT" \
+  "$CARGO_TARGET_DIR/release/env_obf_probe$HOST_EXT"
 check_artifact "desktop executable — obfuscated!()" \
   "$CARGO_TARGET_DIR/release/plain_probe$HOST_EXT" \
   "$CARGO_TARGET_DIR/release/obf_probe$HOST_EXT"
@@ -188,6 +249,16 @@ if rustup target list --installed 2>/dev/null | grep -q '^wasm32-unknown-unknown
   build plain_probe wasm32-unknown-unknown
   build obf_probe wasm32-unknown-unknown
   build attr_probe wasm32-unknown-unknown
+  build env_plain_probe wasm32-unknown-unknown
+  build env_obf_probe wasm32-unknown-unknown
+  build asset_plain_probe wasm32-unknown-unknown
+  build asset_obf_probe wasm32-unknown-unknown
+  check_artifact "wasm32 .wasm — embed_asset!(…, obfuscate)" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/asset_plain_probe.wasm" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/asset_obf_probe.wasm"
+  check_artifact "wasm32 .wasm — #[frus::env] #[obfuscate]" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/env_plain_probe.wasm" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/env_obf_probe.wasm"
   check_artifact "wasm32 .wasm — obfuscated!()" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/plain_probe.wasm" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/obf_probe.wasm"

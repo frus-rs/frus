@@ -1561,6 +1561,8 @@ fn a_refused_status_with_a_broken_json_body_is_a_bad_response() {
         .interceptors
         .push(InterceptorsWrapper::new().on_request(|o, h| h.next(o)));
     for dio in [&plain, &intercepted] {
+        // Only the `json` feature adds a second error.
+        #[cfg_attr(not(feature = "json"), allow(unused_mut))]
         let mut errors = vec![block(dio.get("x")).unwrap_err()];
         #[cfg(feature = "json")]
         errors.push(block(dio.get("x").json::<serde_json::Value>()).unwrap_err());

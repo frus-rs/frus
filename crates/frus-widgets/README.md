@@ -30,7 +30,7 @@ assert!(!ui.scene().is_empty());
 
 ## Features
 
-`images` (default) decodes embedded PNG and JPEG; the `bundled-*` features choose the
+`images` (default) decodes embedded PNG and JPEG, `gif` and `webp` add those formats; the `bundled-*` features choose the
 fonts compiled in; `icons-outlined`, `icons-rounded` and `icons-sharp` add icon styles
 beyond the filled set.
 

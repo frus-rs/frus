@@ -14,6 +14,8 @@ mod web;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(target_os = "android", feature = "audio"))]
+pub(crate) use android::dex_class;
 #[cfg(target_os = "android")]
 pub(crate) use android::remember;
 

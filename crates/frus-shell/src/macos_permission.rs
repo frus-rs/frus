@@ -65,7 +65,7 @@ fn usage_keys(permission: Permission) -> &'static [&'static str] {
             "NSLocationWhenInUseUsageDescription",
             "NSLocationUsageDescription",
         ],
-        Permission::Notifications => &[],
+        _ => &[],
     }
 }
 
@@ -107,6 +107,14 @@ pub(crate) fn status(permission: Permission) -> PermissionStatus {
         // The notification centre asks by itself, the first time one is shown.
         if permission == Permission::Notifications {
             return PermissionStatus::Granted;
+        }
+        // Bluetooth, the contacts, the calendar, the photos, the activity and the background
+        // location are not asked for on macOS in frus yet (milestone 904).
+        if !matches!(
+            permission,
+            Permission::Camera | Permission::Microphone | Permission::Location
+        ) {
+            return PermissionStatus::Unavailable;
         }
         match system_status(permission) {
             Some(PermissionStatus::Ask) if !says_why(permission) => {

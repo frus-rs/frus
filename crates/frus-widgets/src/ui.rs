@@ -86,6 +86,20 @@ const MIN_THUMB: f32 = 48.0;
 /// surface rather than declared.
 /// The gap between the thumb and the edge of the viewport (`scrollbar.dart:14`).
 const BAR_MARGIN: f32 = 2.0;
+/// The Apple style's thumb (`cupertino/scrollbar.dart:14-31`, `:99-110`): 3 thick and 8
+/// while held, 3 clear of the edge and of either end, corners of 1.5 and 4 held, at least
+/// 36 long, black at 35 % and white at 50 % in the dark.
+const APPLE_BAR_SIZE: f32 = 3.0;
+const APPLE_BAR_SIZE_HELD: f32 = 8.0;
+const APPLE_BAR_MARGIN: f32 = 3.0;
+const APPLE_MAIN_AXIS_MARGIN: f32 = 3.0;
+const APPLE_BAR_RADIUS: f32 = 1.5;
+const APPLE_BAR_RADIUS_HELD: f32 = 4.0;
+const APPLE_MIN_THUMB: f32 = 36.0;
+const APPLE_THUMB: crate::CupertinoDynamicColor = crate::CupertinoDynamicColor::with_brightness(
+    Color::from_argb_u32(0x59000000),
+    Color::from_argb_u32(0x80FFFFFF),
+);
 const THUMB_ON_DARK: f32 = 0.30;
 const THUMB_ON_LIGHT: f32 = 0.10;
 /// And under a pointer (`scrollbar.dart:245`, `:239`) — a five-fold change on a light
@@ -201,6 +215,11 @@ pub struct Scrollable {
     /// Movement refused at its **top** edge feeds that area's pull instead of the
     /// overscroll glow.
     pub refresh: Option<WidgetId>,
+    /// The [`crate::NestedScrollView`] whose body this area is in, when there is one
+    /// (milestone 912). The two share a finger, a wheel and a fling along the view's axis: a
+    /// movement that pushes the content on collapses the view's headers first, and one that
+    /// pulls it back scrolls this area back to its start first.
+    pub nested: Option<WidgetId>,
     /// Set when this area rests **only on pages** ([`crate::PageView`]): the release
     /// springs to a page boundary instead of flinging.
     pub page: Option<PageSnap>,
@@ -226,12 +245,70 @@ pub struct Scrollable {
     /// What a finger dragging this area does to the focus (milestone 750): the area's own
     /// [`Widget::keyboard_dismiss_behavior`], else its scroll behaviour's.
     pub keyboard_dismiss: crate::KeyboardDismissBehavior,
+    /// How long this area's scrollbar waits after it stops before going, and how long it
+    /// takes to come and go: its theme's, read where the area is laid out (milestone 923).
+    pub scrollbar_timing: ScrollbarTiming,
     /// The scroll region this one sits **inside**, when there is one.
     ///
     /// Scroll areas nest — a sideways strip inside a page that scrolls down — and
     /// bringing something into view means moving every one of them, from the nearest
     /// outwards. Identities are hashes and carry no ancestry, so the walk records it.
     pub host: Option<WidgetId>,
+}
+
+/// **When a scrollbar comes and goes**: the seconds it waits after its area stops moving
+/// before it starts to go, and the seconds it takes to arrive or to leave.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScrollbarTiming {
+    /// Seconds from the last movement to the start of the fade.
+    pub time_to_fade: f32,
+    /// Seconds the fade in, or out, takes.
+    pub fade: f32,
+}
+
+impl Default for ScrollbarTiming {
+    /// The reference's: 0.6 seconds of wait, a 0.3-second fade (`scrollbar.dart:17-18`).
+    fn default() -> Self {
+        Self {
+            time_to_fade: BAR_TIME_TO_FADE,
+            fade: BAR_FADE,
+        }
+    }
+}
+
+/// How long a scrollbar waits after its area stops, before it starts to go
+/// (`scrollbar.dart:18`).
+const BAR_TIME_TO_FADE: f32 = 0.6;
+/// How long a scrollbar takes to arrive, and to leave (`scrollbar.dart:17`).
+const BAR_FADE: f32 = 0.3;
+/// The Apple style's (`cupertino/scrollbar.dart:16-17`): it waits 1.2 seconds and fades
+/// in 0.25.
+const APPLE_BAR_TIME_TO_FADE: f32 = 1.2;
+const APPLE_BAR_FADE: f32 = 0.25;
+
+/// Whether `theme` draws its scrollbars in the Apple style: its own word, else the
+/// platform's — iOS and macOS.
+pub(crate) fn apple_scrollbar(theme: &Theme) -> bool {
+    theme.widgets.scrollbar.cupertino.unwrap_or(matches!(
+        theme.platform,
+        frus_core::TargetPlatform::Ios | frus_core::TargetPlatform::MacOs
+    ))
+}
+
+/// The timing of a scrollbar laid out under `theme`.
+pub(crate) fn scrollbar_timing(theme: &Theme) -> ScrollbarTiming {
+    let bar = &theme.widgets.scrollbar;
+    let apple = apple_scrollbar(theme);
+    ScrollbarTiming {
+        time_to_fade: bar.time_to_fade.unwrap_or(if apple {
+            APPLE_BAR_TIME_TO_FADE
+        } else {
+            BAR_TIME_TO_FADE
+        }),
+        fade: bar
+            .fade_duration
+            .unwrap_or(if apple { APPLE_BAR_FADE } else { BAR_FADE }),
+    }
 }
 
 impl Scrollable {
@@ -555,6 +632,7 @@ struct BoundaryData<Msg> {
     hits: Vec<Hit<Msg>>,
     long_presses: Vec<Hit<Msg>>,
     dismisses: Vec<Msg>,
+    pop_scopes: Vec<Msg>,
     /// What the widgets in it do to a selection (milestone 856: these were not kept).
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     interactives: Vec<(WidgetId, Rect)>,
@@ -591,6 +669,7 @@ struct BoundaryData<Msg> {
     page_text: Vec<crate::PageText>,
     semantics: SemanticsBuf,
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    orientations: Vec<crate::DeviceOrientations>,
     /// The lifted primitives painted in the subtree and not put back yet, each with its place
     /// **relative to the subtree's first primitive**.
     lifted: Vec<(usize, Vec<Primitive>)>,
@@ -628,6 +707,7 @@ struct Snapshot {
     hits: usize,
     long_presses: usize,
     dismisses: usize,
+    pop_scopes: usize,
     focusables: usize,
     scrollables: usize,
     draggables: usize,
@@ -641,6 +721,7 @@ struct Snapshot {
     page_text: usize,
     semantics: usize,
     system_ui: usize,
+    orientations: usize,
     edit_actions: usize,
     interactives: usize,
     scopes: usize,
@@ -701,6 +782,7 @@ struct BarrierBase {
     interactives: usize,
     semantics: usize,
     dismisses: usize,
+    pop_scopes: usize,
     page_lists: usize,
 }
 
@@ -786,6 +868,7 @@ fn plain_node<Msg>(widget: &dyn Widget<Msg>) -> bool {
         // Only *whether*, never *what*: these two ask if the widget windows its
         // children at all, and a size it will not read is the honest argument.
         || widget.virtual_list(Size::ZERO).is_some()
+        || widget.virtual_grid().is_some()
         || widget.sliver_view().is_some()
         || widget.page_view().is_some()
         || widget.overflow_box().is_some()
@@ -1007,6 +1090,9 @@ pub struct Focusable {
     /// What a tap outside it does to the focus while it holds it
     /// ([`Widget::tap_outside`], under the theme in force there; milestone 750).
     pub tap_outside: crate::TapOutside,
+    /// The visible box of the nearest enclosing [tap region](Widget::tap_region), when there
+    /// is one (milestone 959): a tap inside it is not a tap outside this stop.
+    pub tap_region: Option<Rect>,
 }
 
 /// The **interface** of one frame: what the walk over a widget tree produced.
@@ -1025,6 +1111,9 @@ pub struct Ui<Msg = crate::callback::Callback> {
     long_presses: Vec<Hit<Msg>>,
     /// Overlay dismissal messages, from the bottom to the **top**.
     dismisses: Vec<Msg>,
+    /// What the system's Back sends instead of going back, from the bottom to the **top**:
+    /// the refusing [`crate::PopScope`]s on screen (milestone 945).
+    pop_scopes: Vec<Msg>,
     /// The buttons of a selection bar that carry no message, and the editing action each
     /// performs (milestone 568) — what the shell resolves a press on one to.
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
@@ -1106,6 +1195,8 @@ pub struct Ui<Msg = crate::callback::Callback> {
     semantics_spans: Vec<u32>,
     /// The regions saying what the system bars over them should look like (paint order).
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    /// The orientation preferences declared, in paint order (the last is the innermost).
+    orientations: Vec<crate::DeviceOrientations>,
     /// Boxes whose children ran outside them, with the edge and the amount.
     overflows: Vec<Overflowing>,
     /// Shortcut and action scopes, in the order the walk closed them — innermost first
@@ -1274,6 +1365,13 @@ impl<Msg: Clone> Ui<Msg> {
         navigation_bar: Point,
     ) -> crate::SystemUiOverlayStyle {
         crate::system_ui::style_under(&self.system_ui, status_bar, navigation_bar)
+    }
+
+    /// The orientations this frame allows the screen to be held in: the innermost
+    /// [`PreferredOrientations`](crate::PreferredOrientations) shown — the one painted last — or
+    /// `None` when none is, and the platform's own rule applies.
+    pub fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
+        self.orientations.last().copied()
     }
 
     /// `true` when a widget animates continuously (the framework must redraw).
@@ -1761,6 +1859,13 @@ impl<Msg: Clone> Ui<Msg> {
         self.dismisses.last().cloned()
     }
 
+    /// What the system's **Back** sends instead of going back (milestone 945): the message
+    /// of the last refusing [`crate::PopScope`] built, or `None` when Back may go back. The
+    /// shell asks after [`Ui::top_dismiss`] and before the router; Escape never asks.
+    pub fn top_pop_scope(&self) -> Option<Msg> {
+        self.pop_scopes.last().cloned()
+    }
+
     /// **Whether a pointer now at `pointer` changes a hover card** (milestone 809): it came onto
     /// or left one's anchor or card, or a finger touched outside an open one. The shell asks
     /// after every pointer event and draws a frame when it does — the card's delay starts there.
@@ -1939,6 +2044,17 @@ impl<Msg: Clone> Ui<Msg> {
             .iter()
             .find(|f| f.id == id)
             .map_or(crate::TapOutside::Unfocus, |f| f.tap_outside)
+    }
+
+    /// Whether `point` lies in the [tap region](Widget::tap_region) around the focus stop
+    /// `id` (milestone 959): a tap there, on the field's own clear button or prefix, is not a
+    /// tap outside it.
+    pub fn in_tap_region_of(&self, id: WidgetId, point: Point) -> bool {
+        self.focusables
+            .iter()
+            .find(|f| f.id == id)
+            .and_then(|f| f.tap_region)
+            .is_some_and(|region| region.contains(point))
     }
 
     /// Topmost focusable widget containing `point`: (id, its bounds).
@@ -2354,6 +2470,17 @@ impl<Msg: Clone> Ui<Msg> {
     /// The area `id`, when it is present this frame.
     pub fn scroll_region(&self, id: WidgetId) -> Option<Scrollable> {
         self.scrollables.iter().find(|area| area.id == id).copied()
+    }
+
+    /// The [`NestedScrollView`](crate::NestedScrollView) area that shares its gestures with
+    /// area `id` (milestone 912): the one whose body it is in, when it scrolls down the way
+    /// the view does.
+    pub fn nested_outer(&self, id: WidgetId) -> Option<Scrollable> {
+        let inner = self.scroll_region(id)?;
+        if inner.axis != crate::scroll::Axis::Vertical || inner.reverse_y {
+            return None;
+        }
+        self.scroll_region(inner.nested?)
     }
 
     /// SingleChildScrollView bounds `(id, max_x, max_y)` of every scrollable area.
@@ -3360,6 +3487,14 @@ fn build_layout_node<'a, Msg>(
             let cid = child_id(id, 0, content);
             let nested = NestedTree::new(runtime, (cid, Nested::Viewport));
             let measure: frus_layout::MeasureFn<'a> = Box::new(move |w, h| {
+                let pad = widget.scroll_padding();
+                // The content is drawn **inside** the viewport's padding, so it is held to
+                // what the padding leaves of the offered box, not to the box itself: held to
+                // the whole width, a paragraph wraps into fewer lines than it is drawn with
+                // and the viewport comes out that much short of it.
+                let (offered_w, offered_h) = (w, h);
+                let w = w.map(|w| (w - pad.left - pad.right).max(0.0));
+                let h = h.map(|h| (h - pad.top - pad.bottom).max(0.0));
                 // The content is unconstrained on every axis that scrolls — that is what
                 // scrolling means — and on the one being measured. What is left is an axis
                 // with a real number on it, and the content is held to it.
@@ -3387,7 +3522,6 @@ fn build_layout_node<'a, Msg>(
                         )
                     },
                 );
-                let pad = widget.scroll_padding();
                 // **Only the hugged axis is answered.** On the axis that scrolls, a
                 // viewport is precisely *not* as big as its content — answering with the
                 // content's size there would make a flexible viewport ask for the whole
@@ -3400,14 +3534,14 @@ fn build_layout_node<'a, Msg>(
                     if hug_x {
                         whole_x
                     } else if clamp_x {
-                        whole_x.min(w.unwrap_or(f32::INFINITY))
+                        whole_x.min(offered_w.unwrap_or(f32::INFINITY))
                     } else {
                         0.0
                     },
                     if hug_y {
                         whole_y
                     } else if clamp_y {
-                        whole_y.min(h.unwrap_or(f32::INFINITY))
+                        whole_y.min(offered_h.unwrap_or(f32::INFINITY))
                     } else {
                         0.0
                     },
@@ -3487,6 +3621,7 @@ fn build_layout_node<'a, Msg>(
         || widget.fitted().is_some()
         || widget.navigator().is_some()
         || widget.virtual_list(Size::ZERO).is_some()
+        || widget.virtual_grid().is_some()
         || widget.sliver_view().is_some()
         || widget.page_view().is_some()
         || widget.stack()
@@ -3931,6 +4066,7 @@ struct Builder<'a, Msg> {
     hits: Vec<Hit<Msg>>,
     long_presses: Vec<Hit<Msg>>,
     dismisses: Vec<Msg>,
+    pop_scopes: Vec<Msg>,
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     toolbars: Vec<Rect>,
     overlay_cover: Vec<Rect>,
@@ -3961,6 +4097,8 @@ struct Builder<'a, Msg> {
     focus_group: Option<WidgetId>,
     /// The nearest enclosing [`crate::AutofillGroup`]: the form a field is part of.
     autofill_group: Option<WidgetId>,
+    /// The visible box of the nearest enclosing tap region ([`Widget::tap_region`]).
+    tap_region: Option<Rect>,
     /// Shortcut and action scopes closed so far this frame.
     scopes: Vec<Scope<Msg>>,
     /// Keystroke listeners, with the focus stops they cover.
@@ -4073,6 +4211,9 @@ struct Builder<'a, Msg> {
     /// its physics refuses. Saved and restored around the subtree, so sibling areas do
     /// not inherit one another's.
     refresh_host: Option<WidgetId>,
+    /// The [`crate::NestedScrollView`] whose body is being walked, if any: every scroll area
+    /// registered in it records it, like [`Builder::refresh_host`] (milestone 912).
+    nest_host: Option<WidgetId>,
     /// The scroll region currently being walked, if any: the nearest one enclosing
     /// whatever the walk is looking at. Focus stops record it so the shell can reveal
     /// them, and nested regions record one another. Saved and restored around the
@@ -4097,6 +4238,8 @@ struct Builder<'a, Msg> {
     /// The parts of the screen saying what the system bars over them should look like,
     /// with their boxes, in paint order.
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
+    /// The orientation preferences declared, in paint order.
+    orientations: Vec<crate::DeviceOrientations>,
     /// Boxes whose children did not fit, screen-positioned, from every sub-root walked
     /// this frame.
     overflows: std::cell::RefCell<Vec<Overflowing>>,
@@ -4347,7 +4490,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.region_bar_placed,
         )
             .hash(h);
-        (self.scroll_host, self.refresh_host, self.hero_screen).hash(h);
+        (
+            self.scroll_host,
+            self.refresh_host,
+            self.nest_host,
+            self.hero_screen,
+        )
+            .hash(h);
         (self.runtime.page_text, self.runtime.focus_visible).hash(h);
         crate::ScrollConfiguration::of().hash(h);
     }
@@ -4438,6 +4587,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             hits: self.hits.len(),
             long_presses: self.long_presses.len(),
             dismisses: self.dismisses.len(),
+            pop_scopes: self.pop_scopes.len(),
             focusables: self.focusables.len(),
             scrollables: self.scrollables.len(),
             draggables: self.draggables.len(),
@@ -4451,6 +4601,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             page_text: self.page_text.len(),
             semantics: self.semantics.len(),
             system_ui: self.system_ui.len(),
+            orientations: self.orientations.len(),
             edit_actions: self.edit_actions.len(),
             interactives: self.interactives.len(),
             scopes: self.scopes.len(),
@@ -4547,6 +4698,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             hits,
             long_presses,
             dismisses: self.dismisses[snap.dismisses..].to_vec(),
+            pop_scopes: self.pop_scopes[snap.pop_scopes..].to_vec(),
             edit_actions: self.edit_actions[snap.edit_actions..].to_vec(),
             interactives: self.interactives[snap.interactives..].to_vec(),
             scopes: self.scopes[snap.scopes..]
@@ -4577,6 +4729,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             page_text: self.page_text[snap.page_text..].to_vec(),
             semantics: self.semantics.tail(snap.semantics),
             system_ui: self.system_ui[snap.system_ui..].to_vec(),
+            orientations: self.orientations[snap.orientations..].to_vec(),
             lifted,
         })
     }
@@ -4611,6 +4764,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.hits.extend(data.hits.iter().map(hit));
         self.long_presses.extend(data.long_presses.iter().map(hit));
         self.dismisses.extend(data.dismisses.iter().cloned());
+        self.pop_scopes.extend(data.pop_scopes.iter().cloned());
         self.edit_actions.extend(data.edit_actions.iter().cloned());
         self.interactives
             .extend(data.interactives.iter().map(|(id, r)| (*id, mv(*r))));
@@ -4638,6 +4792,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .extend(data.focusables.iter().map(|f| Focusable {
                 rect: mv(f.rect),
                 bounds: mv(f.bounds),
+                tap_region: f.tap_region.map(mv),
                 ..*f
             }));
         // A moved boundary holds none (see `capture_since`): a scroll area's viewport is
@@ -4689,6 +4844,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         self.system_ui
             .extend(data.system_ui.iter().map(|(r, style)| (mv(*r), *style)));
+        // An orientation preference has no box to move: it travels as it is, in walk order.
+        self.orientations.extend(data.orientations.iter().copied());
         if let Some(drawn) = data.drawn {
             let drawn = mv(drawn);
             self.drawn = Some(self.drawn.map_or(drawn, |d| d.union(drawn)));
@@ -4729,6 +4886,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
     fn barrier_base(&self) -> BarrierBase {
         BarrierBase {
             dismisses: self.dismisses.len(),
+            pop_scopes: self.pop_scopes.len(),
             scene: self.scene.primitives().len(),
             hits: self.hits.len(),
             long_presses: self.long_presses.len(),
@@ -5018,6 +5176,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // A page held out of the input path — one under another in a navigator — does
             // not answer Back either (milestone 786).
             self.dismisses.truncate(base.dismisses);
+            self.pop_scopes.truncate(base.pop_scopes);
             // The modal focus scope is an index **into** `focusables`. A barrier that cut
             // away the focusable it pointed at would leave it dangling past the end, and
             // every later slice of the pool would then be empty — no focusable at all,
@@ -5192,6 +5351,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         if widget.autofill_group() {
             self.autofill_group = Some(id);
         }
+        // The tap region a field sits in, scoped the same way (milestone 959): its visible box.
+        let outer_tap_region = self.tap_region;
+        if widget.tap_region() {
+            let rect = rects[*index].translate(translation.0, translation.1);
+            self.tap_region = Some(rect.intersect(clip));
+        }
         // The focus stops this subtree contains start here; the walk is depth-first, so
         // they are contiguous and the range closes below.
         let stops_before = self.focusables.len();
@@ -5204,6 +5369,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         ) = outer;
         self.backdrop_group = outer_group;
         self.autofill_group = outer_form;
+        self.tap_region = outer_tap_region;
         self.page_heading = outer_heading;
         self.close_scope(widget, stops_before);
     }
@@ -5807,7 +5973,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .get(*index)
             .copied()
             .map(|r| r.translate(translation.0, translation.1));
-        let outer = scoped_theme(widget, id, self.runtime, &self.theme)
+        // The theme the subtree was laid out under, then the one it asks to be painted
+        // under, if it asks: only this walk swaps in the second.
+        let scoped = scoped_theme(widget, id, self.runtime, &self.theme);
+        let painted = widget.paint_theme_override(scoped.as_deref().unwrap_or(&self.theme));
+        let outer = painted
+            .or(scoped)
             .map(|theme| std::mem::replace(&mut self.theme, std::rc::Rc::from(theme)));
         // The node that turns the texts under it selectable together is a selection area:
         // the texts it registers below belong to it, until the walk leaves it.
@@ -5945,6 +6116,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // with its box: the shell asks which ones lie under each bar (#46).
         if let Some(style) = widget.system_ui_style() {
             self.system_ui.push((draw_rect, style));
+        }
+        // A subtree saying which ways up the screen may be held; the shell takes the last.
+        if let Some(orientations) = widget.preferred_orientations() {
+            self.orientations.push(orientations);
         }
         // The ink a tap left on this surface: over the surface's own paint, under its
         // children — where a material surface puts it. The box is recorded too, so the
@@ -6126,6 +6301,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 group: self.focus_group,
                 autofocus: widget.autofocus(),
                 tap_outside: widget.tap_outside(&self.theme),
+                tap_region: self.tap_region,
             });
         }
         if visible.width > 0.0 && visible.height > 0.0 {
@@ -6179,6 +6355,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             if let Some(msg) = widget.back_dismiss() {
                 self.dismisses.push(msg);
             }
+            // A page that refuses to be left by Back (milestone 945).
+            if let Some(msg) = widget.pop_scope() {
+                self.pop_scopes.push(msg);
+            }
             if let Some(msg) = widget.on_long_press() {
                 self.long_presses.push(Hit {
                     id,
@@ -6229,12 +6409,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             axis: crate::scroll::Axis::Vertical,
                             physics: region_physics(widget, &self.theme),
                             keyboard_dismiss: region_keyboard_dismiss(widget),
+                            scrollbar_timing: scrollbar_timing(&self.theme),
                             overscroll: crate::ScrollConfiguration::of()
                                 .overscroll_indicator(&self.theme),
                             fling: crate::ScrollConfiguration::of()
                                 .velocity_tracker(&self.theme)
                                 .strategy(),
                             refresh: self.refresh_host,
+                            nested: self.nest_host,
                             page: None,
                             reverse_x: false,
                             reverse_y: false,
@@ -6520,12 +6702,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 overscroll: None,
                 fling: frus_core::VelocityStrategy::Regression,
                 refresh: None,
+                nested: None,
                 page: None,
                 reverse_x: reverse.0,
                 reverse_y: reverse.1,
                 host: None,
                 keep_visible: None,
                 keyboard_dismiss: Default::default(),
+                scrollbar_timing: scrollbar_timing(&self.theme),
             };
             // What the content asks to be kept in view — a tab bar's selected tab — in
             // the content's own coordinates, which is the only frame it can speak in.
@@ -6574,11 +6758,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 axis,
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: None,
                 reverse_x: reverse.0,
                 reverse_y: reverse.1,
@@ -6636,6 +6822,121 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         offset: offset_x,
                         max: max_x,
                         reverse: reverse.0,
+                        asked: widget.scrollbars(),
+                        visible: widget.thumb_visibility(),
+                    },
+                );
+            }
+        } else if let Some(grid) = widget.virtual_grid() {
+            // A grid virtualised along both axes (milestone 926): only the cells that reach
+            // into the window are built, laid out at their row's height and their column's
+            // width, and walked where the two offsets put them.
+            let viewport = draw_rect;
+            let content_clip = clip.intersect(viewport);
+            let rows = grid.rows_lines();
+            let columns = grid.columns_lines();
+            let max_x = (columns.total() - viewport.width).max(0.0);
+            let max_y = (rows.total() - viewport.height).max(0.0);
+            let (offset_x, offset_y) = self
+                .runtime
+                .scroll_offset_within(id, (max_x, max_y))
+                .unwrap_or((0.0, 0.0));
+            self.scrollables.push(Scrollable {
+                id,
+                viewport,
+                max_x,
+                max_y,
+                axis: crate::scroll::Axis::Both,
+                physics: region_physics(widget, &self.theme),
+                keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
+                overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
+                fling: crate::ScrollConfiguration::of()
+                    .velocity_tracker(&self.theme)
+                    .strategy(),
+                refresh: self.refresh_host,
+                page: None,
+                reverse_x: false,
+                reverse_y: false,
+                host: self.scroll_host,
+                nested: self.nest_host,
+                keep_visible: None,
+            });
+            self.semantics.note_scroll(
+                id,
+                viewport.intersect(clip),
+                frus_core::SemanticsScroll {
+                    offset: (offset_x, offset_y),
+                    max: (max_x, max_y),
+                },
+            );
+            let runtime: &'a Runtime = self.runtime;
+            let outer = self.scroll_host.replace(id);
+            if content_clip.width > 0.0 && content_clip.height > 0.0 {
+                // The window, in the grid's own coordinates.
+                let left = content_clip.x - viewport.x + offset_x;
+                let top = content_clip.y - viewport.y + offset_y;
+                for row in rows.range(top, top + content_clip.height) {
+                    for column in columns.range(left, left + content_clip.width) {
+                        let cell = (grid.build)(row, column);
+                        let index = row.wrapping_mul(grid.columns).wrapping_add(column);
+                        let cell_id = child_id(id, index, cell.as_ref());
+                        let (width, height) = (columns.extent(column), rows.extent(row));
+                        let cell_rects = {
+                            let _row = runtime.states.enter_row(cell_id, true);
+                            build_deferred_at(cell.as_ref(), cell_id, &self.theme, runtime);
+                            self.cached_rects(
+                                cell_id,
+                                cell.as_ref(),
+                                Constraints {
+                                    tight: true,
+                                    ..Constraints::scroll(width, height, false, false)
+                                },
+                            )
+                        };
+                        let cell = self.keep(cell, cell_id);
+                        let mut cell_index = 0;
+                        let _row = runtime.states.enter_row(cell_id, false);
+                        self.walk(
+                            cell,
+                            cell_id,
+                            (
+                                viewport.x + columns.start(column) - offset_x,
+                                viewport.y + rows.start(row) - offset_y,
+                            ),
+                            content_clip,
+                            &cell_rects,
+                            &mut cell_index,
+                        );
+                    }
+                }
+            }
+            self.scroll_host = outer;
+            self.scene.set_clip(clip);
+            self.add_overscroll_glow(id, viewport);
+            if max_y > 0.0 {
+                self.add_scrollbar(
+                    id,
+                    viewport,
+                    Bar {
+                        vertical: true,
+                        offset: offset_y,
+                        max: max_y,
+                        reverse: false,
+                        asked: widget.scrollbars(),
+                        visible: widget.thumb_visibility(),
+                    },
+                );
+            }
+            if max_x > 0.0 {
+                self.add_scrollbar(
+                    id,
+                    viewport,
+                    Bar {
+                        vertical: false,
+                        offset: offset_x,
+                        max: max_x,
+                        reverse: false,
                         asked: widget.scrollbars(),
                         visible: widget.thumb_visibility(),
                     },
@@ -6743,11 +7044,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 },
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: None,
                 reverse_x: across && reverse,
                 reverse_y: !across && reverse,
@@ -7174,11 +7477,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 },
                 physics: region_physics(widget, &self.theme),
                 keyboard_dismiss: region_keyboard_dismiss(widget),
+                scrollbar_timing: scrollbar_timing(&self.theme),
                 overscroll: crate::ScrollConfiguration::of().overscroll_indicator(&self.theme),
                 fling: crate::ScrollConfiguration::of()
                     .velocity_tracker(&self.theme)
                     .strategy(),
                 refresh: self.refresh_host,
+                nested: self.nest_host,
                 page: Some(snap),
                 reverse_x: snap.horizontal && reverse,
                 reverse_y: !snap.horizontal && reverse,
@@ -7223,7 +7528,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // over the horizon are dropped below — before they are built.
                 let (first, last) = match pages.wheel {
                     Some(wheel) => {
-                        let span = wheel.radius(viewport_along) * std::f32::consts::FRAC_PI_2;
+                        let span = wheel.horizon(viewport_along);
                         let extra = (span / snap.extent).ceil().max(0.0) as usize + 1;
                         (first.saturating_sub(extra), (last + extra).min(pages.count))
                     }
@@ -7288,24 +7593,89 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     if let Some((row, flat)) = on_wheel {
                         // The row's own centre on screen: the scale is about it, so a row
                         // shrinks in place rather than creeping towards a corner.
-                        let centre = Point::new(
-                            viewport.x + viewport.width / 2.0,
-                            viewport.y + viewport_along / 2.0 + flat,
-                        );
+                        let geometry = pages.wheel.unwrap_or_default();
+                        // The cylinder's axis, moved across the wheel by its off-axis
+                        // fraction (milestone 917): rows recede towards it.
+                        let axis_x =
+                            viewport.x + viewport.width * (0.5 + geometry.off_axis_fraction);
+                        let middle = viewport.y + viewport_along / 2.0;
+                        // The row's own centre on screen: the scale is about it, so a row
+                        // shrinks in place rather than creeping towards a corner.
+                        let centre = Point::new(axis_x, middle + flat);
                         let matrix = Affine::scale(row.scale_x, row.scale_y)
                             .about(centre)
                             // And then up or down to where the cylinder actually put it.
                             .then(Affine::translation(0.0, row.offset - flat));
                         let group = self.split_scene(before);
-                        self.scene.push_primitive(Primitive::Layer {
-                            primitives: group,
-                            opacity: row.opacity.clamp(0.0, 1.0),
-                            clip: content_clip,
+                        let opacity = row.opacity.clamp(0.0, 1.0);
+                        let owner = id.child(index).as_u64();
+                        let layer = |primitives, opacity, clip, matrix| Primitive::Layer {
+                            primitives,
+                            opacity,
+                            clip,
                             clip_shape: ClipShape::Rect,
                             transform: Some(LayerTransform::new(matrix)),
                             filter: LayerFilter::NONE,
-                            owner: id.child(index).as_u64(),
-                        });
+                            owner,
+                        };
+                        let dim = geometry.off_centre_opacity.clamp(0.0, 1.0);
+                        let magnification = geometry.magnification.max(0.1);
+                        if dim >= 1.0 && (magnification - 1.0).abs() < 1e-6 {
+                            self.scene
+                                .push_primitive(layer(group, opacity, content_clip, matrix));
+                        } else {
+                            // The middle row's band, dimmed outside and magnified inside
+                            // (milestones 916 and 917), as the reference's picker paints it: a
+                            // row touching the band is drawn twice, flat and magnified within
+                            // it and on the cylinder, dimmed, past it, so its own lines are
+                            // cut by the band's edge.
+                            let tall = snap.extent * magnification;
+                            let band =
+                                Rect::new(viewport.x, middle - tall / 2.0, viewport.width, tall);
+                            // Where the row's top is on the unrolled strip: the reference
+                            // decides with it which rows touch the band.
+                            let top = middle + flat - snap.extent / 2.0;
+                            let touches = top >= band.y - tall && top <= band.y + band.height;
+                            if touches {
+                                let outside = if top <= band.y {
+                                    Rect::new(
+                                        viewport.x,
+                                        viewport.y,
+                                        viewport.width,
+                                        band.y - viewport.y,
+                                    )
+                                } else {
+                                    let below = band.y + band.height;
+                                    Rect::new(
+                                        viewport.x,
+                                        below,
+                                        viewport.width,
+                                        viewport.y + viewport_along - below,
+                                    )
+                                };
+                                let magnify = Affine::scale(magnification, magnification)
+                                    .about(Point::new(axis_x, middle));
+                                self.scene.push_primitive(layer(
+                                    group.clone(),
+                                    1.0,
+                                    content_clip.intersect(band),
+                                    magnify,
+                                ));
+                                self.scene.push_primitive(layer(
+                                    group,
+                                    opacity * dim,
+                                    content_clip.intersect(outside),
+                                    matrix,
+                                ));
+                            } else {
+                                self.scene.push_primitive(layer(
+                                    group,
+                                    opacity * dim,
+                                    content_clip,
+                                    matrix,
+                                ));
+                            }
+                        }
                         self.transform_interaction_registries(&base, matrix);
                     }
                 }
@@ -7827,16 +8197,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // A pinned one — a persistent rich tooltip — shows for as long as it is
                 // told to (milestone 786).
                 Placement::Tooltip => {
-                    // A mouse shows a tooltip the moment it hovers the anchor. A finger
-                    // hovers its anchor while it is pressed down, so without this gate a
-                    // tooltip would flash on every tap; it waits instead until the finger
-                    // has rested past the long-press delay (`touch_dwell_elapsed`), as the
-                    // reference shows a tooltip on a hold and not on a tap.
-                    let input = &self.runtime.input;
-                    let anchor_hovered = input.hovered == Some(id.child(0));
-                    let shown =
-                        anchor_hovered && (!input.pointer_touch || input.touch_dwell_elapsed);
-                    widget.overlay_pinned() || shown
+                    widget.overlay_pinned()
+                        || self.tooltip_shown(widget, id, draw_rect.intersect(clip))
                 }
                 // A hover card, while the pointer has rested on it (milestone 809).
                 Placement::Card(..) => self.card_open(
@@ -8544,6 +8906,43 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         intent.open
     }
 
+    /// **Whether a tooltip's bubble shows this frame**: the application's word if it gave
+    /// one, else the runtime's record of the pointer on its child, moved on to this frame's
+    /// time. A mouse shows it after resting the wait duration and hides it the exit duration
+    /// after leaving. A finger hovers its child while it is pressed down, so a bubble shown
+    /// on every press would flash on every tap; it waits instead for the long press
+    /// (`touch_dwell_elapsed`), or for the tap in the tap mode, and stays the show duration
+    /// once the finger lifts. A delay still running asks for the next frame.
+    ///
+    /// The pointer is on the child when the child is the hovered press target, or — for a
+    /// child that is none, an icon or a label — when it is inside the child's `visible` box
+    /// and no press target is hovered at all: one that is (a dialog's scrim, a button over
+    /// the spot) is in front.
+    fn tooltip_shown(&mut self, widget: &dyn Widget<Msg>, id: WidgetId, visible: Rect) -> bool {
+        let timing = widget.tooltip_timing().unwrap_or_default();
+        if let Some(open) = timing.open {
+            return open;
+        }
+        let delays = timing.resolve(&self.theme);
+        let runtime = self.runtime;
+        let input = &runtime.input;
+        let inside = input.pointer.is_some_and(|p| visible.contains(p));
+        let tip = crate::tooltip::TipInput {
+            over: input.hovered == Some(id.child(0)) || (input.hovered.is_none() && inside),
+            present: input.pointer.is_some(),
+            touch: input.pointer_touch,
+            held: input.touch_dwell_elapsed,
+        };
+        let mut tooltips = runtime.tooltips.borrow_mut();
+        let intent = tooltips.entry(id).or_default();
+        // No paint cache to tell: a widget with an overlay is never part of a kept subtree
+        // (`plain_node`), so the walk passes every tooltip every frame.
+        if crate::tooltip::step_tip(intent, tip, runtime.time, delays) {
+            self.wants_animation = true;
+        }
+        intent.shown
+    }
+
     /// Registers a region the mouse enters and leaves, as far as it shows (milestone 583).
     fn register_hover_region(
         &mut self,
@@ -9162,29 +9561,74 @@ impl<Msg: Clone> Builder<'_, Msg> {
         // page; a permanent bar over the content is an affordance for a pointer that
         // cannot feel the edges. This drew one everywhere, on both axes, always.
         let behavior = crate::ScrollConfiguration::of().scrollbars(&self.theme);
-        if asked.unwrap_or(behavior) == crate::physics::Scrollbars::Never {
+        // A theme can ask for bars where the platform has none (a `CupertinoScrollbar`
+        // round a list on a phone); the area's own word still comes first.
+        let themed = self.theme.widgets.scrollbar.shown.map(|shown| {
+            if shown {
+                crate::physics::Scrollbars::Always
+            } else {
+                crate::physics::Scrollbars::Never
+            }
+        });
+        if asked.or(themed).unwrap_or(behavior) == crate::physics::Scrollbars::Never {
             return;
         }
+        // **In the Apple style** (milestone 923) the thumb is thinner, held clear of the
+        // track's ends too, grows while it is held, and is one colour.
+        let apple = apple_scrollbar(&self.theme);
+        let bar = &self.theme.widgets.scrollbar;
+        let end_margin =
+            bar.main_axis_margin
+                .unwrap_or(if apple { APPLE_MAIN_AXIS_MARGIN } else { 0.0 });
         let (track_start, track_len, content_len) = if vertical {
-            (viewport.y, viewport.height, viewport.height + max)
+            (
+                viewport.y + end_margin,
+                (viewport.height - 2.0 * end_margin).max(0.0),
+                viewport.height + max,
+            )
         } else {
-            (viewport.x, viewport.width, viewport.width + max)
+            (
+                viewport.x + end_margin,
+                (viewport.width - 2.0 * end_margin).max(0.0),
+                viewport.width + max,
+            )
         };
+        let fade = self.runtime.scrollbar_fade_of(id);
         // Every metric below is `theme ?? framework`. There is no per-call override for a
         // scrollbar — it is drawn by the walk, not by a widget a caller configured — so
         // the chain is two terms here rather than three.
-        let bar = &self.theme.widgets.scrollbar;
         // **Under an Android theme, the platform's own bar** (`scrollbar.dart:331`): half
         // as thick, flush with the edge, square-ended, an opaque grey at rest, and not
         // something a pointer takes hold of. The theme's platform decides it, as the
         // reference's does, so a theme set to Android draws it on any device.
-        let android = self.theme.platform == frus_core::TargetPlatform::Android;
-        let bar_size = bar
-            .thickness
-            .unwrap_or(if android { BAR_SIZE / 2.0 } else { BAR_SIZE });
-        let bar_margin = bar.margin.unwrap_or(if android { 0.0 } else { BAR_MARGIN });
+        let android = self.theme.platform == frus_core::TargetPlatform::Android && !apple;
+        let resting_size = bar.thickness.unwrap_or(if apple {
+            APPLE_BAR_SIZE
+        } else if android {
+            BAR_SIZE / 2.0
+        } else {
+            BAR_SIZE
+        });
+        let held_size = bar.thickness_while_dragging.unwrap_or(if apple {
+            APPLE_BAR_SIZE_HELD
+        } else {
+            resting_size
+        });
+        // A held thumb grows to its held size over a tenth of a second.
+        let grip = fade.grip.clamp(0.0, 1.0);
+        let bar_size = resting_size + (held_size - resting_size) * grip;
+        let bar_margin = bar.margin.unwrap_or(if apple {
+            APPLE_BAR_MARGIN
+        } else if android {
+            0.0
+        } else {
+            BAR_MARGIN
+        });
+        let min_thumb =
+            bar.min_thumb_length
+                .unwrap_or(if apple { APPLE_MIN_THUMB } else { MIN_THUMB });
         let thumb_len = (track_len * track_len / content_len)
-            .max(bar.min_thumb_length.unwrap_or(MIN_THUMB))
+            .max(min_thumb)
             .min(track_len);
         let travel = track_len - thumb_len;
         // Along a reversed axis the numbers run the other way, so the thumb does too:
@@ -9238,7 +9682,6 @@ impl<Msg: Clone> Builder<'_, Msg> {
         // **How present the bar is**, this frame. It arrives when the area moves and goes
         // again once the area has been still long enough; an area nobody has scrolled has
         // none at all. Unless it was asked to stay (`scrollbar.dart:214`).
-        let fade = self.runtime.scrollbar_fade_of(id);
         let opacity = if visible.unwrap_or(false) {
             1.0
         } else {
@@ -9280,17 +9723,33 @@ impl<Msg: Clone> Builder<'_, Msg> {
         } else {
             base.fade(rest)
         };
-        let color = if self.runtime.scrollbar_dragged == Some(id) {
+        let color = if apple && bar.thumb_color.is_none() && bar.opacity.is_none() {
+            // The Apple thumb is one colour, held or not (`cupertino/scrollbar.dart:21`).
+            APPLE_THUMB.resolve(&self.theme)
+        } else if self.runtime.scrollbar_dragged == Some(id) {
             base.fade(grabbed)
         } else {
             idle.lerp(base.fade(warm), fade.hover.clamp(0.0, 1.0))
         };
+        let resting_radius = bar.radius.unwrap_or(if apple {
+            APPLE_BAR_RADIUS
+        } else if android {
+            0.0
+        } else {
+            resting_size * 0.5
+        });
+        let held_radius = bar.radius_while_dragging.unwrap_or(if apple {
+            APPLE_BAR_RADIUS_HELD
+        } else if bar.radius.is_some() || android {
+            resting_radius
+        } else {
+            held_size * 0.5
+        });
         if opacity > 0.0 {
             self.scene.draw_rect(
                 thumb,
                 color.fade(opacity),
-                bar.radius
-                    .unwrap_or(if android { 0.0 } else { bar_size * 0.5 }),
+                resting_radius + (held_radius - resting_radius) * grip,
                 0.0,
                 Color::TRANSPARENT,
             );
@@ -9459,6 +9918,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         hits: Vec::new(),
         long_presses: Vec::new(),
         dismisses: Vec::new(),
+        pop_scopes: Vec::new(),
         edit_actions: Vec::new(),
         toolbars: Vec::new(),
         overlay_cover: Vec::new(),
@@ -9502,6 +9962,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         inspector: inspect.then(Vec::new),
         depth: 0,
         refresh_host: None,
+        nest_host: None,
         scroll_host: None,
         hero_screen: None,
         heroes: Vec::new(),
@@ -9510,6 +9971,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         sheets: Vec::new(),
         semantics: SemanticsBuf::default(),
         system_ui: Vec::new(),
+        orientations: Vec::new(),
         focus_excluded: false,
         page_heading: false,
         touch_clip: None,
@@ -9518,6 +9980,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         focus_order: None,
         focus_group: None,
         autofill_group: None,
+        tap_region: None,
         scopes: Vec::new(),
         listeners: Vec::new(),
         row_keys: Vec::new(),
@@ -9557,6 +10020,11 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
             .borrow_mut()
             .retain(|id, intent| seen.contains(id) || intent.open || intent.over);
     }
+    // A tooltip at rest keeps nothing a fresh record does not: it is forgotten.
+    runtime
+        .tooltips
+        .borrow_mut()
+        .retain(|_, intent| intent.over || intent.shown);
 
     // End of frame: forget the layout roots and repaint boundaries of widgets that have gone,
     // and freeze the caches' diagnostic counters.
@@ -9588,6 +10056,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         hits: builder.hits,
         long_presses: builder.long_presses,
         dismisses: builder.dismisses,
+        pop_scopes: builder.pop_scopes,
         edit_actions: builder.edit_actions,
         toolbars: builder.toolbars,
         overlay_cover: builder.overlay_cover,
@@ -9622,6 +10091,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         semantics: builder.semantics.nodes,
         semantics_spans: builder.semantics.spans,
         system_ui: builder.system_ui,
+        orientations: builder.orientations,
         overflows: builder.overflows.into_inner(),
         scopes: builder.scopes,
         listeners: builder.listeners,
@@ -11436,12 +11906,14 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // Inside: nothing.
         assert_eq!(
@@ -11487,12 +11959,14 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: true,
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // A box below the window: the content must move **up** by 60 either way. On a
         // reversed axis a rising offset pushes the content down (`content_origin` is
@@ -11517,12 +11991,14 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             host: None,
             keep_visible: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         };
         // A box at 400..500 has its middle at 450; the window's is at 150.
         assert_eq!(

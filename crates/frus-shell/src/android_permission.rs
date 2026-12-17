@@ -96,9 +96,8 @@ fn with_bridge<T>(
 
 fn names<'a>(
     env: &mut JNIEnv<'a>,
-    permission: Permission,
+    wanted: &[&str],
 ) -> Result<JObjectArray<'a>, jni::errors::Error> {
-    let wanted = android_names(permission);
     let array = env.new_object_array(wanted.len() as i32, "java/lang/String", JObject::null())?;
     for (index, name) in wanted.iter().enumerate() {
         let name = env.new_string(name)?;
@@ -107,16 +106,41 @@ fn names<'a>(
     Ok(array)
 }
 
+/// Android permissions asked together, and how their codes make one.
+#[derive(Clone, Copy)]
+struct Wanted {
+    names: &'static [&'static str],
+    combine: fn(&[i32]) -> i32,
+}
+
+impl Wanted {
+    /// What stands for `permission` on this device's version of Android.
+    fn of(permission: Permission) -> Wanted {
+        Wanted {
+            names: android_names(permission, sdk()),
+            combine: match permission {
+                // Granted by either of its two.
+                Permission::Location => |codes| combine(Permission::Location, codes),
+                Permission::LocationAlways if sdk() < 29 => {
+                    |codes| combine(Permission::Location, codes)
+                }
+                // Every one of the others.
+                _ => |codes| combine(Permission::Camera, codes),
+            },
+        }
+    }
+}
+
 fn code(
     env: &mut JNIEnv,
     class: &JClass,
     activity: &JObject,
-    permission: Permission,
+    wanted: Wanted,
 ) -> Result<i32, jni::errors::Error> {
     // Each Android permission on its own: the location is granted by either of its two, so
     // the codes are combined by `combine` rather than by the Java side's "every one".
     let mut codes = Vec::new();
-    for name in android_names(permission) {
+    for name in wanted.names {
         let one = env.new_object_array(1, "java/lang/String", JObject::null())?;
         let name = env.new_string(name)?;
         env.set_object_array_element(&one, 0, name)?;
@@ -130,23 +154,27 @@ fn code(
             .i()?,
         );
     }
-    Ok(combine(permission, &codes))
+    Ok((wanted.combine)(&codes))
 }
 
 /// Where `permission` stands.
 pub(crate) fn status(permission: Permission) -> PermissionStatus {
-    // Notifications before Android 13 need no permission: the manifest does not name it, and
-    // they are on unless the person turned them off for the application.
-    if permission == Permission::Notifications && sdk() < 33 {
+    // Nothing to ask on this version: notifications before Android 13 (on unless the person
+    // turned them off), Bluetooth before 12, the activity before 10.
+    if android_names(permission, sdk()).is_empty() {
         return PermissionStatus::Granted;
     }
-    let answer = with_bridge(|env, class, activity| code(env, class, activity, permission));
+    status_of(Wanted::of(permission), &permission.to_string())
+}
+
+fn status_of(wanted: Wanted, what: &str) -> PermissionStatus {
+    let answer = with_bridge(|env, class, activity| code(env, class, activity, wanted));
     match answer {
         Some(-3) => {
             log::warn!(
-                "{permission} is refused without asking: the application's manifest does not ask \
+                "{what} is refused without asking: the application's manifest does not ask \
                  for {}",
-                android_names(permission).join(" and ")
+                wanted.names.join(" and ")
             );
             PermissionStatus::Blocked
         }
@@ -162,12 +190,41 @@ pub(crate) async fn request(permission: Permission) -> PermissionStatus {
 }
 
 fn request_blocking(permission: Permission) -> PermissionStatus {
-    let before = status(permission);
+    if android_names(permission, sdk()).is_empty() {
+        return PermissionStatus::Granted;
+    }
+    // Android asks for the background location only once the location is granted, and only
+    // on its own (from Android 11, in its settings page).
+    if permission == Permission::LocationAlways
+        && sdk() >= 29
+        && status(Permission::Location) != PermissionStatus::Granted
+        && request_blocking(Permission::Location) != PermissionStatus::Granted
+    {
+        return status(permission);
+    }
+    ask(Wanted::of(permission), &permission.to_string())
+}
+
+/// Asks for every one of `names` (Bluetooth's, milestone 941) when there is something to ask,
+/// and waits for the answer, blocking the calling thread: never call it on the interface's.
+#[cfg(feature = "ble")]
+pub(crate) fn ask_every(names: &'static [&'static str], what: &str) -> PermissionStatus {
+    ask(
+        Wanted {
+            names,
+            combine: |codes| combine(Permission::Camera, codes),
+        },
+        what,
+    )
+}
+
+fn ask(wanted: Wanted, what: &str) -> PermissionStatus {
+    let before = status_of(wanted, what);
     if !matches!(before, PermissionStatus::Ask | PermissionStatus::Denied) {
         return before;
     }
     let asked = with_bridge(|env, class, activity| {
-        let names = names(env, permission)?;
+        let names = names(env, wanted.names)?;
         env.call_static_method(
             class,
             "ask",
@@ -183,7 +240,7 @@ fn request_blocking(permission: Permission) -> PermissionStatus {
     let mut was_away = false;
     loop {
         let seen = with_bridge(|env, class, activity| {
-            let granted = code(env, class, activity, permission)? == 1;
+            let granted = code(env, class, activity, wanted)? == 1;
             let focused = env
                 .call_static_method(
                     class,
@@ -203,7 +260,7 @@ fn request_blocking(permission: Permission) -> PermissionStatus {
             Question::Settled | Question::Unanswered => break,
         }
     }
-    status(permission)
+    status_of(wanted, what)
 }
 
 /// Opens the application's page in the system's settings.
@@ -222,11 +279,19 @@ pub(crate) fn open_settings() {
     }
 }
 
-/// The device's Android version, as its API level.
-fn sdk() -> i32 {
-    with_bridge(|env, _, _| {
+/// The device's Android version, as its API level: read once.
+pub(crate) fn sdk() -> i32 {
+    static SDK: OnceLock<i32> = OnceLock::new();
+    if let Some(&sdk) = SDK.get() {
+        return sdk;
+    }
+    let sdk = with_bridge(|env, _, _| {
         env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
             .i()
     })
-    .unwrap_or(0)
+    .unwrap_or(0);
+    if sdk > 0 {
+        let _ = SDK.set(sdk);
+    }
+    sdk
 }

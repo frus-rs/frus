@@ -18,13 +18,36 @@ use wasm_bindgen_futures::JsFuture;
 use crate::permission::from_browser;
 use crate::{Permission, PermissionStatus};
 
-/// The name the browser's permissions know `permission` by.
-fn browser_name(permission: Permission) -> &'static str {
+/// The name the browser's permissions know `permission` by; `None` for what a page is not
+/// asked for ahead (see [`without_question`]).
+fn browser_name(permission: Permission) -> Option<&'static str> {
     match permission {
-        Permission::Camera => "camera",
-        Permission::Microphone => "microphone",
-        Permission::Location => "geolocation",
-        Permission::Notifications => "notifications",
+        Permission::Camera => Some("camera"),
+        Permission::Microphone => Some("microphone"),
+        Permission::Location => Some("geolocation"),
+        Permission::Notifications => Some("notifications"),
+        _ => None,
+    }
+}
+
+/// What a page has without a question ahead, or cannot have at all: Bluetooth is asked in the
+/// browser's own device chooser, each time, so there is nothing to grant before (granted where
+/// the browser has Bluetooth); photos come through a file chooser, which is the consent; a page
+/// has no contacts, calendar, activity or background.
+fn without_question(permission: Permission) -> PermissionStatus {
+    match permission {
+        Permission::Bluetooth => {
+            let has = get(&js_sys::global(), "navigator")
+                .and_then(|navigator| get(&navigator, "bluetooth"))
+                .is_some();
+            if has {
+                PermissionStatus::Granted
+            } else {
+                PermissionStatus::Unavailable
+            }
+        }
+        Permission::Photos => PermissionStatus::Granted,
+        _ => PermissionStatus::Unavailable,
     }
 }
 
@@ -51,6 +74,9 @@ fn secure() -> bool {
 
 /// Where `permission` stands, from `navigator.permissions`.
 pub(crate) async fn status(permission: Permission) -> PermissionStatus {
+    let Some(name) = browser_name(permission) else {
+        return without_question(permission);
+    };
     if permission != Permission::Notifications && !secure() {
         return PermissionStatus::Unavailable;
     }
@@ -64,7 +90,7 @@ pub(crate) async fn status(permission: Permission) -> PermissionStatus {
     let _ = Reflect::set(
         &descriptor,
         &JsValue::from_str("name"),
-        &JsValue::from_str(browser_name(permission)),
+        &JsValue::from_str(name),
     );
     let Some(asked) = call(&permissions, "query", &[descriptor.into()]) else {
         return PermissionStatus::Ask;
@@ -92,6 +118,9 @@ pub(crate) async fn request(permission: Permission) -> PermissionStatus {
         Permission::Microphone => media("audio").await,
         Permission::Location => position().await,
         Permission::Notifications => notifications().await,
+        // Nothing is asked ahead for the others (`without_question`): the status was the
+        // answer, and it is not `Ask`.
+        _ => None,
     };
     match answered {
         Some(status) => status,

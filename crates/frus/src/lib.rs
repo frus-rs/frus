@@ -81,17 +81,24 @@ pub struct GuideCamera;
 #[cfg(all(doctest, feature = "video"))]
 #[doc = include_str!("../../../docs/guide/video.md")]
 pub struct GuideVideo;
+#[cfg(all(doctest, feature = "audio"))]
+#[doc = include_str!("../../../docs/guide/audio.md")]
+pub struct GuideAudio;
 #[cfg(all(doctest, feature = "purchases"))]
 #[doc = include_str!("../../../docs/guide/purchases.md")]
 pub struct GuidePurchases;
 #[cfg(all(
     doctest,
     feature = "file-dialogs",
+    feature = "file-picker",
     feature = "notifications",
     feature = "tray",
     feature = "taskbar",
     feature = "global-shortcuts",
-    feature = "secure-store"
+    feature = "secure-store",
+    feature = "passkeys",
+    feature = "ble",
+    feature = "attestation"
 ))]
 #[doc = include_str!("../../../docs/guide/platform.md")]
 pub struct GuidePlatform;
@@ -138,7 +145,7 @@ pub use frus_widgets::*;
 // lifecycle).
 pub use frus_shell::{
     app_data_dir, AppIcon, Application, Command, FrusApp, GlobalShortcut, Lifecycle, RemoteData,
-    Subscription, Taskbar, TaskbarProgress, Tray, DECORATIVE_FRAME_RATE,
+    Subscription, Taskbar, TaskbarProgress, Tray, Window, DECORATIVE_FRAME_RATE,
 };
 
 // Headless entry points and the jobs that run them with no window (milestone 828).
@@ -217,6 +224,21 @@ pub use frus_shell::{FrameObserver, SurfaceFormat, SurfaceFrame, TextureSurface}
 ))]
 pub use frus_shell::FileDialog;
 
+/// **Picking files and photos on every platform** (feature `file-picker`, milestone 907): a
+/// [`FilePicker`] shows the system's picker (the document or photo picker on Android, a file
+/// input on the web, the open dialog on the desktops) and answers [`PickedFile`]s to read.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
+/// for photo in frus::FilePicker::new().images().pick().await? {
+///     let bytes = photo.read().await?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "file-picker")]
+pub use frus_shell::{FileKind, FilePicker, PickError, PickedFile};
+
 /// **frus's own wgpu**: the version the renderer draws with, for a [`GpuPass`]. An application
 /// uses `frus::wgpu` rather than depending on `wgpu` itself, so the two never disagree.
 pub use frus_shell::wgpu;
@@ -238,6 +260,12 @@ pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification
 
 // Secrets kept by the system (feature `secure-store`, milestone 776): `secure_store()`. The
 // preferences, `prefs()`, come with the widgets.
+/// **The build's defines, typed** (milestone 964): `#[frus::env] struct Env { api_url: &'static
+/// str, retries: u16 }` reads each field from `frus run --define KEY=VALUE` (a flavor's
+/// `defines`, `--define-from-file`), checks it at compile time, and gives `Env::get()` and
+/// constants (`Env::RETRIES`). `#[obfuscate]` on a text field stores it encrypted, so `strings`
+/// on the binary does not find it: obfuscation, not secrecy. See the build variants guide.
+pub use frus_macros::env;
 /// **A plugin declared once** (milestone 864): `#[frus::plugin] pub trait BatteryApi { async fn
 /// battery() -> Battery; #[event] fn battery_changes() -> Battery; }` writes the functions an
 /// application calls (`battery()`, an `Invoke<Battery>`; `battery_changes()`, an
@@ -252,6 +280,13 @@ pub use frus_macros::plugin;
 /// one visible. It is obfuscation, not secrecy — the key is in the binary, so a debugger or a
 /// proxy still recovers the value; keep real secrets on a server. See the hardening guide.
 pub use frus_macros::{obfuscate_strings, obfuscated};
+
+/// **A file of the application, compiled into it** (milestone 968):
+/// `frus::embed_asset!("assets/logo.png")` is its bytes, a `&'static [u8]` for `Image::memory`,
+/// `SvgPicture::memory`, `Lottie::memory` or `VideoPlayerController::asset`, the path taken
+/// from the crate's root; `embed_asset!("…", obfuscate)` stores it encrypted and decrypts it on
+/// first use. Obfuscation, not secrecy. See the hardening guide.
+pub use frus_macros::embed_asset;
 
 /// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
 ///
@@ -269,6 +304,75 @@ macro_rules! plain {
         $literal
     };
 }
+/// **Key attestation** (feature `attestation`, milestone 943): `frus::attestation::DeviceKey`
+/// makes a signing key in the device's secure hardware with the server's challenge sealed into
+/// its certificate, answers the chain for the server to check, then signs requests with it.
+///
+/// ```no_run
+/// # async fn f(challenge: Vec<u8>) -> Result<(), frus::attestation::AttestationError> {
+/// let key = frus::attestation::DeviceKey::new("session");
+/// let attested = key.attest(&challenge).await?;
+/// let signature = key.sign(b"request").await?;
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "attestation")]
+pub use frus_shell::attestation;
+/// **Bluetooth Low Energy** (feature `ble`, milestone 940): `frus::ble::scan(filter)` hears
+/// the devices around, `frus::ble::connect(&device)` opens one, whose GATT characteristics are
+/// then read, written and followed.
+///
+/// ```no_run
+/// use frus::ble::{self, ScanFilter, Uuid};
+///
+/// # async fn f() -> Result<(), ble::BleError> {
+/// let battery = Uuid::from_u16(0x180F);
+/// let device = ble::scan(ScanFilter::new().service(battery)).next().await?;
+/// let peripheral = ble::connect(&device.device).await?;
+/// let level = peripheral.read(battery, Uuid::from_u16(0x2A19)).await?;
+/// println!("{}%", level.first().copied().unwrap_or(0));
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "ble")]
+pub use frus_shell::ble;
+/// **Adding an event to the calendar** (milestone 936): `frus::calendar::add_event(&event)`
+/// opens the calendar's event editor on Android and an `.ics` file elsewhere;
+/// `Event::to_ics()` gives the iCalendar text.
+///
+/// ```no_run
+/// use std::time::{Duration, SystemTime};
+/// use frus::calendar::{add_event, Event};
+///
+/// let start = SystemTime::now() + Duration::from_secs(3600);
+/// let _ = add_event(&Event::new("Call Ada", start, start + Duration::from_secs(900)));
+/// ```
+pub use frus_shell::calendar;
+/// **Picking a contact** (milestone 935): `frus::contacts::pick(&[Field::Phone])` opens the
+/// system's contact picker and answers what the user picked; no permission is needed.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::contacts::ContactsError> {
+/// use frus::contacts::Field;
+/// if let Some(contact) = frus::contacts::pick(&[Field::Name, Field::Phone]).await? {
+///     println!("{:?}", contact.phones);
+/// }
+/// # Ok(()) }
+/// ```
+pub use frus_shell::contacts;
+/// **Game controllers** (milestone 933): `frus::gamepad::watch()` for their events,
+/// `gamepads()` and `state(id)` for a game that reads its input once a frame.
+///
+/// ```no_run
+/// use frus::gamepad::{self, Button};
+///
+/// for pad in gamepad::gamepads() {
+///     let jump = gamepad::state(pad.id).is_some_and(|s| s.pressed(Button::South));
+///     # let _ = jump;
+/// }
+/// ```
+pub use frus_shell::gamepad;
+/// **Where the device is** (milestone 896): `frus::geolocation::current_position()` once, or
+/// `watch_position()` as it changes. Ask for [`Permission::Location`] first.
+pub use frus_shell::geolocation;
 /// **Haptic feedback** (milestone 777): `frus::haptics::light()`, `medium()`, `heavy()`,
 /// `selection()`, `success()`, `warning()`, `error()` and `vibrate(duration)`.
 ///
@@ -276,6 +380,37 @@ macro_rules! plain {
 /// let _ = frus::haptics::success();
 /// ```
 pub use frus_shell::haptics;
+/// **Local authentication** (milestone 900): the system's check that the device's owner is
+/// there, a fingerprint, a face or the screen lock, before something sensitive.
+///
+/// ```no_run
+/// # async fn f() {
+/// if frus::local_auth::authenticate("Show your saved cards").await.is_ok() { /* … */ }
+/// # }
+/// ```
+pub use frus_shell::local_auth;
+/// **NFC tags** (milestone 934): `frus::nfc::scan()` to read the tags held to the device,
+/// `write(&message)` to write an NDEF message to the next one, `availability()`.
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::nfc::NfcError> {
+/// let tag = frus::nfc::scan().next().await?;
+/// println!("{}", tag.id_hex());
+/// # Ok(()) }
+/// ```
+pub use frus_shell::nfc;
+/// **Passkeys** (feature `passkeys`, milestone 938): `frus::passkeys::create(options)` and
+/// `frus::passkeys::get(options)` take the WebAuthn options' JSON a server makes and answer
+/// the JSON it checks, through the system's own sheet.
+///
+/// ```no_run
+/// # async fn f(options: String) -> Result<(), frus::passkeys::PasskeyError> {
+/// let response = frus::passkeys::get(&options).await?;
+/// println!("{response}");
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "passkeys")]
+pub use frus_shell::passkeys;
 /// **Calling the platform yourself** (milestone 839): `frus::platform::android::with_env` and
 /// `JavaProxy` on Android, `frus::platform::web::window()` on the web, and
 /// [`platform::channel`] to bring what a system callback learned to the interface's thread.
@@ -284,6 +419,30 @@ pub use frus_shell::platform;
 /// (Kotlin or Java, Swift, JavaScript, Rust or C), and its event streams, on every platform:
 /// `PLUGIN.invoke("level", &()).await`, `PLUGIN.events("changed")`.
 pub use frus_shell::plugin;
+/// **Printing** (milestone 937): `frus::printing::print_pdf(name, &pdf)` opens the system's
+/// print dialog for a PDF document and answers whether it was sent or cancelled.
+///
+/// ```no_run
+/// # async fn f(pdf: Vec<u8>) -> Result<(), frus::printing::PrintError> {
+/// let outcome = frus::printing::print_pdf("Invoice 2041", &pdf).await?;
+/// println!("{outcome:?}");
+/// # Ok(()) }
+/// ```
+pub use frus_shell::printing;
+/// **The motion sensors** (milestone 901): the accelerometer, the gyroscope, the magnetometer
+/// and the barometer, read as they report.
+///
+/// ```no_run
+/// # async fn f() {
+/// let mut watch = frus::sensors::watch(frus::sensors::Sensor::Gyroscope);
+/// if let Ok(turn) = watch.next().await { let _ = turn.z; }
+/// # }
+/// ```
+pub use frus_shell::sensors;
+/// **Showing and hiding the system bars** (milestone 898):
+/// `frus::system_chrome::set_enabled_system_ui_mode(SystemUiMode::ImmersiveSticky)` for a game
+/// or a video played full screen, `SystemUiMode::EdgeToEdge` to bring the bars back.
+pub use frus_shell::system_chrome;
 pub use frus_shell::HapticsError;
 #[cfg(feature = "secure-store")]
 pub use frus_shell::{secure_store, SecureStore, SecureStoreError};
@@ -364,6 +523,31 @@ pub use frus_shell::{image_cache, ImageCache};
 /// ```
 #[cfg(feature = "sqlite")]
 pub use frus_shell::{database, params, Database, DatabaseBuilder, DatabaseError};
+
+/// **Audio playback** (feature `audio`, milestone 902): an [`AudioPlayer`] plays a sound from
+/// the application's bytes, a file or the network with the platform's media player. Android,
+/// Windows and the Web; elsewhere it answers [`AudioError::Unsupported`](VideoError::Unsupported).
+///
+/// ```no_run
+/// let note = frus::AudioPlayer::file("voice-note.m4a");
+/// note.play();
+/// ```
+#[cfg(feature = "audio")]
+pub use frus_shell::{AudioError, AudioPlayer, AudioPlayerValue};
+/// **Recording from the microphone** (feature `audio`, milestone 903): an [`AudioRecorder`]
+/// records AAC into an `.m4a` file (on the web, the browser's format, in memory), to keep, send
+/// or play back. Android, Windows and the Web; elsewhere [`RecordError::Unsupported`].
+///
+/// ```no_run
+/// # async fn f() -> Result<(), frus::RecordError> {
+/// let recorder = frus::AudioRecorder::new();
+/// recorder.start(frus::app_data_dir().unwrap().join("note.m4a")).await?;
+/// let note = recorder.stop().await?;
+/// note.player().play();
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "audio")]
+pub use frus_shell::{AudioRecorder, RecordConfig, RecordError, Recording};
 
 /// **Video playback** (feature `video`, milestone 797): a [`VideoPlayerController`] plays a
 /// clip from the application's bytes, a file or the network with the platform's player;

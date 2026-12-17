@@ -33,7 +33,7 @@ mod shaping;
 pub use grapheme::{
     grapheme_after, grapheme_before, grapheme_floor, grapheme_stops, grapheme_stops_of,
 };
-pub use outline::{outline_paragraph, outline_text, OutlineStyle, OutlinedLine};
+pub use outline::{outline_paragraph, outline_text, OutlineStyle, OutlinedGlyph, OutlinedLine};
 pub use shaping::{default_locale, set_default_locale, shaped};
 
 /// The default line-height to font-size ratio.
@@ -87,6 +87,11 @@ const DEJAVU_MONO: &[u8] = frus_macros::include_font!("../assets/DejaVuSansMono.
 const NOTO_ARABIC: &[u8] = frus_macros::include_font!("../assets/NotoNaskhArabic-Regular.ttf");
 #[cfg(feature = "bundled-arabic")]
 const NOTO_ARABIC_BOLD: &[u8] = frus_macros::include_font!("../assets/NotoNaskhArabic-Bold.ttf");
+/// The monochrome emoji (milestone 927), the last resort for an emoji where the platform has
+/// no colour emoji face — the web, a desktop without one installed. Loaded after everything
+/// else, so a platform's colour face, found first, is the one drawn wherever there is one.
+#[cfg(feature = "bundled-emoji")]
+const NOTO_EMOJI: &[u8] = frus_macros::include_font!("../assets/NotoEmoji.ttf");
 
 /// The bundled fonts' internal family names; they must match the TTFs.
 #[cfg(feature = "bundled-sans")]
@@ -360,7 +365,10 @@ impl Loaded {
     /// there, nor any face of the application's, nor a generic sans the platform answers
     /// for. Only Android gets here with a build that dropped `bundled-sans`, and it is
     /// the cue to take the platform's own sans from disk.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(
+        target_os = "android",
+        all(test, feature = "bundled-sans", feature = "bundled-italic")
+    ))]
     fn wants_platform_sans(&self, requested: Option<&str>) -> bool {
         let named = requested.is_some_and(|name| {
             match_family(name, &self.families, &self.app)
@@ -954,6 +962,10 @@ fn build_font_system() -> FontSystem {
     for face in EXTRA_FONTS.lock().expect("font registry").iter() {
         db.load_font_data(face.clone());
     }
+    // The monochrome emoji last: an emoji goes to the first face whose name says `Emoji`,
+    // and a platform's colour face, or one the application registered, comes before it.
+    #[cfg(feature = "bundled-emoji")]
+    db.load_font_data(NOTO_EMOJI.to_vec());
     // Nothing loaded draws default text: the platform's own sans, rather than a blank
     // screen.
     #[cfg(target_os = "android")]
@@ -2402,11 +2414,16 @@ mod tests {
     /// A character no font has is named in the log, once (milestone 823).
     #[test]
     fn a_character_no_font_has_is_named_once() {
-        // U+0378 is unassigned: no font has a glyph for it, on any system.
-        let _ = super::measure("a\u{0378}b", 16.0);
-        let _ = super::measure("\u{0378}\u{0378}", 17.0);
+        // U+1FFFE is a noncharacter: Unicode never assigns it, so no font has a glyph for it.
+        // An unassigned code point is not enough: Unifont's sample fonts draw a placeholder
+        // for every one of those (U+0378 among them).
+        let _ = super::measure("a\u{1FFFE}b", 16.0);
+        let _ = super::measure("\u{1FFFE}\u{1FFFE}", 17.0);
         let warned = super::WARNED.lock().unwrap();
-        let named: Vec<_> = warned.iter().filter(|m| m.starts_with("U+0378 ")).collect();
+        let named: Vec<_> = warned
+            .iter()
+            .filter(|m| m.starts_with("U+1FFFE "))
+            .collect();
         assert_eq!(named.len(), 1, "{warned:?}");
         assert!(named[0].contains("frus help fonts"));
     }
@@ -2968,6 +2985,82 @@ mod tests {
         assert_ne!(glyph, 0, "and is a real glyph, not the empty box");
     }
 
+    /// The face and glyph the emoji in `text` is drawn with, in a font system over `db`.
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn emoji_glyph(
+        db: cosmic_text::fontdb::Database,
+        text: &str,
+        emoji: char,
+    ) -> (cosmic_text::fontdb::ID, u16) {
+        let mut fs = FontSystem::new_with_locale_and_db("en-TG".to_string(), db);
+        let at = text.find(emoji).expect("the emoji");
+        let mut buffer = Buffer::new(&mut fs, Metrics::new(40.0, 48.0));
+        buffer.set_size(None, None);
+        buffer.set_text(
+            text,
+            &Attrs::new().family(family_for(text)),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fs, false);
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .find(|glyph| glyph.start == at)
+            .map(|glyph| (glyph.font_id, glyph.glyph_id))
+            .expect("a glyph for the emoji")
+    }
+
+    /// **With no colour emoji face, the bundled one draws the emoji** (milestone 927): the web's
+    /// arrangement — the bundled faces and nothing from the platform — where an emoji was a box.
+    #[test]
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn with_no_platform_emoji_face_the_bundled_one_draws_the_emoji() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(DEJAVU_SANS.to_vec());
+        db.load_font_data(NOTO_EMOJI.to_vec());
+        db.set_sans_serif_family(SANS_FAMILY);
+        let bundled = db
+            .faces()
+            .find(|face| face.post_script_name.contains("Emoji"))
+            .map(|face| face.id)
+            .expect("the bundled emoji face");
+        // The waving hand, the party popper, the pizza: none of them in the text face.
+        for emoji in ['\u{1F44B}', '\u{1F389}', '\u{1F355}'] {
+            let (font, glyph) = emoji_glyph(db.clone(), &format!("Hi {emoji} there"), emoji);
+            assert_eq!(font, bundled, "{emoji} from the bundled face");
+            assert_ne!(glyph, 0, "{emoji} is a real glyph, not the box");
+        }
+        // The text face's own emoticons keep coming from it, a real glyph either way.
+        let (_, glyph) = emoji_glyph(db, "Hi \u{1F600}", '\u{1F600}');
+        assert_ne!(glyph, 0);
+    }
+
+    /// **A platform's colour face wins over the bundled one** (milestone 927), loaded first as
+    /// the font system loads them: the bundled face is only the last resort. It needs a colour
+    /// emoji font to load; Windows ships one, and elsewhere the test says so and passes.
+    #[test]
+    #[cfg(all(feature = "bundled-sans", feature = "bundled-emoji"))]
+    fn a_platform_colour_face_wins_over_the_bundled_emoji() {
+        let colour = std::path::Path::new("C:\\Windows\\Fonts\\seguiemj.ttf");
+        if !colour.exists() {
+            eprintln!("no colour emoji font at {}; skipped", colour.display());
+            return;
+        }
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_file(colour).expect("the colour emoji font");
+        db.load_font_data(DEJAVU_SANS.to_vec());
+        db.load_font_data(NOTO_EMOJI.to_vec());
+        db.set_sans_serif_family(SANS_FAMILY);
+        let platform = db
+            .faces()
+            .find(|face| face.post_script_name.contains("Segoe"))
+            .map(|face| face.id)
+            .expect("the colour face");
+        let (font, _) = emoji_glyph(db, "Hi \u{1F44B}", '\u{1F44B}');
+        assert_eq!(font, platform, "the colour face, not the bundled one");
+    }
+
     /// The escape key's symbol on an Apple keyboard, `⎋` (U+238B), which shortcut labels draw:
     /// the bundled sans has no glyph for it, and with no system font (Android, the web) it must
     /// still come out as a real glyph, from the bundled monospace face, never as a box.
@@ -3428,6 +3521,7 @@ mod tests {
     }
 
     /// The families each glyph of `text` was shaped in, in order, under `attrs`.
+    #[cfg(all(feature = "bundled-arabic", feature = "bundled-mono"))]
     fn glyph_families(text: &str, attrs: &Attrs<'_>) -> Vec<String> {
         let mut font_system = font_system().lock().expect("FontSystem lock");
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
@@ -3453,6 +3547,7 @@ mod tests {
     /// none, come from the family named after it — here the monospaced one — rather than
     /// from wherever the platform's lists would have sent them.
     #[test]
+    #[cfg(all(feature = "bundled-arabic", feature = "bundled-mono"))]
     fn missing_characters_are_drawn_in_the_fallback_families() {
         use frus_core::FontFamily;
         const AFTER: &[FontFamily] = &[FontFamily::Monospace];

@@ -292,12 +292,14 @@ mod tests {
             overscroll: Some(crate::OverscrollIndicator::Glow),
             fling: frus_core::VelocityStrategy::Regression,
             refresh: None,
+            nested: None,
             page: None,
             reverse_x: false,
             reverse_y: false,
             keep_visible: None,
             host: None,
             keyboard_dismiss: Default::default(),
+            scrollbar_timing: Default::default(),
         }
     }
 

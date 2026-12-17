@@ -11,7 +11,13 @@
 # FrusIntents.java, what an intent that opens the application carries, milestone 801;
 # FrusTextServices.java, the spell checker and the "process text" actions, milestone 829;
 # FrusProxy.java, Java calling Rust through any interface, milestone 839;
-# FrusMemory.java, the system's memory signals, milestone 840) into one
+# FrusMemory.java, the system's memory signals, milestone 840; FrusNfc.java, NFC tags,
+# milestone 934; FrusContacts.java, the contact picker, milestone 935; FrusPrint.java,
+# printing, milestone 937; FrusPasskey.java, passkeys, milestone 938; FrusBle.java,
+# Bluetooth Low Energy, milestone 941; FrusSensors.java, the motion sensors, milestone 901;
+# FrusLocation.java, where the device is, milestone 896; FrusTrust.java, the system trust
+# store for the HTTP client, milestone 899; FrusBiometrics.java, the check of the device's
+# owner, milestone 900) into one
 # embedded dex, and the web views of milestone 799 (dev.frus.webview) into a second one.
 # Only re-run this when a Java file changes; the resulting dex is checked in
 # (crates/frus-shell/assets/frus_input.dex) so that `cargo apk` never needs javac.

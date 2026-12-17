@@ -87,6 +87,10 @@ These need no JNI, no platform code and no setup; each is one call, re-exported 
   Foundation on Windows, `<video>` on the web — and `VideoPlayer`, `VideoProgressIndicator` and
   `VideoControls` show and drive it. No JNI to write. macOS, Linux and iOS answer
   `VideoError::Unsupported` for now. See [the guide](guide/video.md).
+- **Playing sound**: `frus::AudioPlayer::file(..)` (or `asset`, `network_url`; feature `audio`)
+  plays music, a voice note or a sound effect with the same platform players, with no picture:
+  `play`, `pause`, `stop`, `seek_to`, volume, looping and speed. `frus::AudioRecorder` records
+  from the microphone into an `.m4a`. See [the guide](guide/audio.md).
 - **Video, camera and native pictures**: `frus::textures().create()` gives a texture any
   thread pushes RGBA, BGRA, NV12 or I420 frames into, and `frus::Texture::new(id)` shows it
   (every platform). On Android, `frus::TextureSurface` is a `Surface` for `MediaCodec`,

@@ -410,6 +410,10 @@ pub(crate) enum SliverKind<Msg> {
     Padding(Insets, Box<Sliver<Msg>>),
     Fill(SliverFillRemaining<Msg>),
     Header(HeaderSpec<Msg>),
+    /// The body of a [`NestedScrollView`](crate::NestedScrollView): as long as the viewport
+    /// less what the pinned headers keep of it, and the scroll areas inside it share their
+    /// gestures with the view (milestone 912).
+    Body(Box<dyn Widget<Msg>>),
 }
 
 /// **A single widget as a piece** of a [`CustomScrollView`]: a banner above a list, a

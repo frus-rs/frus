@@ -1172,9 +1172,16 @@ mod tests {
             .map(|line| {
                 let bare = line.strip_prefix("# ").unwrap_or(line);
                 if bare.starts_with("[package.metadata.frus.permissions]")
-                    || ["camera", "microphone", "location", "notifications"]
-                        .iter()
-                        .any(|key| bare.starts_with(&format!("{key} = ")))
+                    || [
+                        "camera",
+                        "microphone",
+                        "location",
+                        "notifications",
+                        "nfc",
+                        "bluetooth",
+                    ]
+                    .iter()
+                    .any(|key| bare.starts_with(&format!("{key} = ")))
                 {
                     bare
                 } else {
@@ -1185,7 +1192,7 @@ mod tests {
             .join("\n");
         let app = crate::project::Project::from_manifest(root, &uncommented).unwrap();
         let declared = app.permissions().unwrap();
-        assert_eq!(declared.len(), 4);
+        assert_eq!(declared.len(), 6);
         let plist = crate::bundle::info_plist(
             &app,
             "my-app",
@@ -1198,7 +1205,7 @@ mod tests {
         let added = crate::permissions::android_additions(&uncommented, &wanted)
             .unwrap()
             .unwrap();
-        assert_eq!(added.matches("uses_permission").count(), 5, "{added}");
+        assert_eq!(added.matches("uses_permission").count(), 10, "{added}");
     }
 
     /// **A debug run is smooth**: `frus run` builds in debug, and without this the renderer,
@@ -1319,6 +1326,12 @@ mod tests {
         assert!(dir.join("res/mipmap-xxxhdpi/ic_launcher.png").is_file());
         assert!(dir.join(".github/workflows/ci.yml").is_file());
         assert!(!dir.join(TEMPLATE_CONFIG).exists());
+        // The values of the build stay out of the repository, the example in (milestone 966).
+        let gitignore = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(
+            crate::env::ignore_lines(&gitignore).is_empty(),
+            "{gitignore}"
+        );
     }
 
     #[test]

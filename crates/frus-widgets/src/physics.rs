@@ -512,6 +512,20 @@ impl ScrollPhysics {
         velocity: f32,
         extent: f32,
     ) -> Option<Ballistic> {
+        self.item_ballistic_resting(metrics, velocity, extent, |item| item)
+    }
+
+    /// [`item_ballistic`](Self::item_ballistic), coming to rest only on the rows `rest`
+    /// allows (milestone 917): it is given the row the release would settle on and answers
+    /// the row to settle on instead. A date picker's day wheel spun to the 31st of February
+    /// settles on the 28th.
+    pub fn item_ballistic_resting(
+        self,
+        metrics: ScrollMetrics,
+        velocity: f32,
+        extent: f32,
+        rest: impl Fn(f32) -> f32,
+    ) -> Option<Ballistic> {
         let tolerance = self.tolerance();
         let velocity = velocity.clamp(-self.max_fling_velocity(), self.max_fling_velocity());
         let extent = extent.max(1.0);
@@ -527,7 +541,12 @@ impl ScrollPhysics {
         let natural = self.ballistic(metrics, velocity);
         let natural_end = natural.as_ref().map_or(metrics.pixels, Ballistic::final_x);
         // Ending on an edge anyway: the ordinary physics already puts it there.
-        if natural.is_some() && (natural_end == metrics.min || natural_end == metrics.max) {
+        // Unless that edge's row is not one it may rest on.
+        let edge_row = (natural_end / extent).round().max(0.0);
+        if natural.is_some()
+            && (natural_end == metrics.min || natural_end == metrics.max)
+            && rest(edge_row) == edge_row
+        {
             return land(natural, natural_end);
         }
         let item_of = |offset: f32| {
@@ -535,7 +554,7 @@ impl ScrollPhysics {
                 .round()
                 .max(0.0)
         };
-        let settling_item = item_of(natural_end);
+        let settling_item = rest(item_of(natural_end));
         let settling = (settling_item * extent).clamp(metrics.min, metrics.max);
         // Already there, and still.
         if velocity.abs() < tolerance.velocity
@@ -543,8 +562,13 @@ impl ScrollPhysics {
         {
             return None;
         }
-        // Too slow to leave the row it is on: spring back to it.
-        if settling_item == item_of(metrics.pixels) || velocity.abs() <= tolerance.velocity {
+        // Too slow to leave the row it is on, or sent back against the release to a row it
+        // may rest on: spring there.
+        let against = (settling - metrics.pixels) * velocity < 0.0;
+        if settling_item == item_of(metrics.pixels)
+            || velocity.abs() <= tolerance.velocity
+            || against
+        {
             let spring =
                 SpringSimulation::new(self.spring(), metrics.pixels, settling, velocity, tolerance);
             return Some(Ballistic::Spring(spring).landing_on(settling));
@@ -1195,6 +1219,41 @@ mod tests {
             .item_ballistic(out, 300.0, ROW)
             .unwrap();
         assert_eq!(settle(sim).0, max);
+    }
+
+    /// **A fling rests only on a row it is allowed** (milestone 917): where the ordinary
+    /// fling would stop, moved to the nearest allowed row — rolling on to it when it is
+    /// ahead, sprung back to it when the release ran past — and exactly there.
+    #[test]
+    fn a_fling_rests_only_on_an_allowed_row() {
+        let allowed = |row: f32| row.min(32.0);
+        for physics in [ScrollPhysics::BOUNCING, ScrollPhysics::CLAMPING] {
+            // Ahead of the start, past the last allowed row: settles on it, never beyond.
+            let start = rows(30.0 * ROW);
+            let natural = physics.ballistic(start, 1500.0).unwrap().final_x();
+            assert!(
+                natural > 33.0 * ROW,
+                "the fling alone goes further: {natural}"
+            );
+            let sim = physics
+                .item_ballistic_resting(start, 1500.0, ROW, allowed)
+                .unwrap();
+            let (rest, overshoot) = settle(sim);
+            assert_eq!(rest, 32.0 * ROW, "{physics:?}");
+            assert!(overshoot <= 0.0, "never past the row: {overshoot}");
+            // Released beyond the allowed rows and still heading on: sent back.
+            let past = rows(34.0 * ROW);
+            let back = physics
+                .item_ballistic_resting(past, 300.0, ROW, allowed)
+                .unwrap();
+            assert_eq!(settle(back).0, 32.0 * ROW, "{physics:?}");
+            // Any row allowed: the plain rule.
+            let plain = physics.item_ballistic(start, 1500.0, ROW).unwrap();
+            let same = physics
+                .item_ballistic_resting(start, 1500.0, ROW, |row| row)
+                .unwrap();
+            assert_eq!(plain.final_x(), same.final_x());
+        }
     }
 
     // --- The second deceleration profile (milestone 499) ---

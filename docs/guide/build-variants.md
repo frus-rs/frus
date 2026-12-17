@@ -63,11 +63,112 @@ const API_URL: &str = frus::define!("API_URL", "https://example.com");
 ```
 
 A file is a JSON object (`{"API_URL": "https://…", "RETRIES": 3}`) or a `.env` file
-(`API_URL=https://…`, `#` comments). A key is letters, digits and `_`. When a key is given
-twice, a value typed on the command line wins over a file's, and a file's over a flavor's.
+(`API_URL=https://…`, `#` comments). A key is letters, digits and `_`.
 
 A define is compiled into the program: never put a secret there that the person running the
 program must not read.
+
+### The project's `.env` files
+
+Beside `Cargo.toml`, a `.env` file gives every build its values, and `.env.<flavor>` those of
+one flavor, with no flag: `frus run --flavor dev` reads `.env`, then `.env.dev`. The two flavors
+almost every application has take either name: `.env.dev` or `.env.development`, `.env.prod` or
+`.env.production`; keep one of the two. The build says which files it read:
+
+```text
+Defines read from .env, .env.dev.
+```
+
+When a key is given twice, the later of these wins: a flavor's `defines` in `Cargo.toml`,
+`.env`, `.env.<flavor>`, a file given with `--define-from-file`, a value typed with `--define`.
+Keep the files out of version control and commit a `.env.example` with the keys alone.
+
+### Every value, typed
+
+`#[frus::env]` reads them all at once into a struct, each field from the key of its name in
+capitals:
+
+```rust,ignore
+#[frus::env]
+pub struct Env {
+    pub api_url: &'static str, // API_URL
+    pub retries: u16,          // RETRIES
+    #[default("false")]
+    pub debug: bool,           // DEBUG, false when not given
+    #[key("SENTRY")]
+    pub sentry_dsn: Option<&'static str>, // SENTRY, None when not given
+}
+
+let url = Env::get().api_url;
+const RETRIES: u16 = Env::RETRIES;
+```
+
+A field is a `&'static str`, a `String`, a `bool` (`true`, `false`, `1` or `0`), an integer, an
+`f32` or an `f64`, or an `Option` of one. The build checks every key: one that is not given and
+has no `#[default("…")]`, or a value that is not of the field's type, stops it with an error
+that names the key:
+
+```text
+error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it with a line
+`RETRIES=…` in the project's `.env` (or `.env.<flavor>`), with `frus run --define RETRIES=…`
+(or `frus build`), or in a flavor's `defines`; or write `#[default("…")]` on the field
+```
+
+`Env::get()` is the whole struct, made once. Every field but a `String` or a float is also a
+constant named by its key (`Env::API_URL`), usable where a constant is. Read anything else, a
+list or an address, as a `String` and parse it.
+
+### Obfuscated values
+
+A value read this way is written into the binary in plain text, where `strings` or `grep`
+finds it. `#[obfuscate]` on a text field (`&'static str`, `String`, or an `Option` of one), or
+`#[frus::env(obfuscate)]` for every text field, stores it encrypted with a key made for each
+build, and decrypts it the first time it is read:
+
+```rust,ignore
+#[frus::env(obfuscate)]
+pub struct Env {
+    pub api_url: &'static str, // hidden
+    pub maps_key: String,      // hidden
+    pub retries: u16,          // a number: still the constant Env::RETRIES
+}
+```
+
+An obfuscated field is read from `Env::get()`: it has no constant, which would be plain bytes
+wherever it is used. `FRUS_OBFUSCATION_SEED` makes the encryption the same from build to build,
+for a reproducible build (see the hardening guide).
+
+**This is obfuscation, not secrecy.** The key ships in the same binary as the value, because
+the application must decrypt it to use it: anyone who runs the program with a debugger, reads
+its memory or watches its connections sees the value. It keeps a key or an address from a
+passive look at the package. A real secret belongs on a server, never in the application.
+
+### The keys, listed and checked
+
+```sh
+frus env init
+frus env check
+frus env check --flavor prod --define-from-file "$RUNNER_TEMP/prod.env"
+```
+
+`frus env init` reads the `#[frus::env]` structs in `src/` and writes `.env.example`: every key
+with no value, its type in a comment, the keys with a default or an `Option` commented out. It
+adds `.env`, `.env.*` and `!.env.example` to `.gitignore`. Run it again when the keys change;
+`frus create` writes the same `.gitignore`.
+
+`frus env check` gives each flavor the values its build would get, from the same sources in the
+same order, and names every required key none of them gives and every value the build would
+refuse:
+
+```text
+ok    flavor dev (from .env, .env.dev)
+FAIL  flavor prod (from .env)
+  RETRIES is not given (u16, no default)
+```
+
+It fails when there is one, so a step in CI finds a production key the release machine lacks
+before a build starts. Without `--flavor` it checks every flavor of `Cargo.toml`, or the build
+without a flavor when there is none.
 
 ## Flavors
 

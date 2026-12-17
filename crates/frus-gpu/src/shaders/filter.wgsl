@@ -78,12 +78,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return sum / total;
     }
 
+    // Dilate and erode take whole pixels: the neighbours up to the radius rounded, each
+    // read at its centre, where the sampler returns it unblended. A fractional step would
+    // read blends of a pixel and the next, and leave a soft edge where a hard one belongs.
+    // Past `TAPS` pixels the step grows to whole pixels more, and skips some.
+    let reach = floor(params.radius + 0.5);
+    let stride = max(1.0, ceil(reach / f32(TAPS)));
+    let pixel = params.dir * texel;
+
     if (params.kind < 1.5) {
         // Dilate: the brightest neighbour wins, per channel, alpha included — so a
         // shape grows outwards.
         var acc = center;
         for (var i: i32 = 1; i <= TAPS; i = i + 1) {
-            let o = offset * f32(i);
+            let d = f32(i) * stride;
+            if (d > reach) {
+                break;
+            }
+            let o = pixel * d;
             acc = max(acc, textureSample(tex, samp, in.uv + o));
             acc = max(acc, textureSample(tex, samp, in.uv - o));
         }
@@ -95,7 +107,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // should not be eaten away by an imaginary transparent border.
     var acc = center;
     for (var i: i32 = 1; i <= TAPS; i = i + 1) {
-        let o = offset * f32(i);
+        let d = f32(i) * stride;
+        if (d > reach) {
+            break;
+        }
+        let o = pixel * d;
         acc = min(acc, textureSample(tex, samp, in.uv + o));
         acc = min(acc, textureSample(tex, samp, in.uv - o));
     }

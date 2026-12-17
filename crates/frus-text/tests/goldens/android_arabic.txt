@@ -1,0 +1,32 @@
+# U+0627 U+0644 U+0639 U+0631 U+0628 U+064A U+0629
+3 Noto Naskh Arabic @0 x=213.2 dx=0.0 dy=0.0 w=23.8
+449 Noto Naskh Arabic @2 x=192.0 dx=0.0 dy=0.0 w=21.2
+309 Noto Naskh Arabic @4 x=150.6 dx=0.0 dy=0.0 w=41.4
+212 Noto Naskh Arabic @6 x=110.2 dx=0.0 dy=0.0 w=40.4
+38 Noto Naskh Arabic @8 x=82.7 dx=0.0 dy=0.0 w=27.5
+576 Noto Naskh Arabic @10 x=46.7 dx=0.0 dy=0.0 w=36.0
+533 Noto Naskh Arabic @12 x=0.0 dx=0.0 dy=0.0 w=46.7
+# U+0644 U+0627 U+0020 U+0628 U+064A U+062A U+0020 U+0645 U+062D U+0645 U+062F
+450 Noto Naskh Arabic @0 x=390.3 dx=0.0 dy=0.0 w=51.8
+6 Noto Naskh Arabic @2 x=390.3 dx=0.0 dy=0.0 w=0.0
+1364 Noto Naskh Arabic @4 x=368.2 dx=0.0 dy=0.0 w=22.1
+38 Noto Naskh Arabic @5 x=340.7 dx=0.0 dy=0.0 w=27.5
+576 Noto Naskh Arabic @7 x=304.7 dx=0.0 dy=0.0 w=36.0
+54 Noto Naskh Arabic @9 x=223.0 dx=0.0 dy=0.0 w=81.7
+1364 Noto Naskh Arabic @11 x=200.9 dx=0.0 dy=0.0 w=22.1
+485 Noto Naskh Arabic @12 x=155.3 dx=0.0 dy=0.0 w=45.6
+139 Noto Naskh Arabic @14 x=88.7 dx=0.0 dy=0.0 w=66.6
+484 Noto Naskh Arabic @16 x=47.4 dx=0.0 dy=0.0 w=41.3
+182 Noto Naskh Arabic @18 x=0.0 dx=0.0 dy=0.0 w=47.4
+# U+0628 U+0650 U+0633 U+0652 U+0645 U+0650 U+0020 U+0627 U+0644 U+0644 U+0651 U+064E U+0647 U+0650
+38 Noto Naskh Arabic @0 x=260.2 dx=0.0 dy=0.0 w=27.5
+1424 Noto Naskh Arabic @0 x=260.2 dx=0.1 dy=-0.2 w=0.0
+249 Noto Naskh Arabic @4 x=193.9 dx=0.0 dy=0.0 w=66.3
+1436 Noto Naskh Arabic @4 x=193.9 dx=0.3 dy=0.0 w=0.0
+483 Noto Naskh Arabic @8 x=141.1 dx=0.0 dy=0.0 w=52.8
+1424 Noto Naskh Arabic @8 x=141.1 dx=0.3 dy=-0.1 w=0.0
+1364 Noto Naskh Arabic @12 x=119.0 dx=0.0 dy=0.0 w=22.1
+3 Noto Naskh Arabic @13 x=95.2 dx=0.0 dy=0.0 w=23.8
+1062 Noto Naskh Arabic @15 x=0.0 dx=0.0 dy=0.0 w=95.2
+1418 Noto Naskh Arabic @15 x=0.0 dx=0.5 dy=0.1 w=0.0
+1424 Noto Naskh Arabic @15 x=0.0 dx=0.2 dy=-0.1 w=0.0
