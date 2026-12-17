@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **The web's accessibility checked with a real screen reader** (J970, #18). The demo's task
+  list, in Edge with Narrator and the keyboard only:
+  - the buttons say what they do;
+  - each task's checkbox says its task and its state, and the new state each time it is toggled;
+  - a task added is announced.
+
+  No code changed (`docs/milestone-970.md`).
 - **Hot patches see the same web state as the rest of frus** (J955). Twelve functions of the
   web's Bluetooth, NFC and game controllers, and of the background jobs, touched a
   thread-local without `#[inline(never)]`, so a hot-patched application could have carried its
