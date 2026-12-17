@@ -853,6 +853,13 @@ macro_rules! forward_transparent {
                 self.inner.anim_text_style()
             }
 
+            fn paint_theme_override(
+                &self,
+                laid_out: &$crate::theme::Theme,
+            ) -> Option<Box<$crate::theme::Theme>> {
+                self.inner.paint_theme_override(laid_out)
+            }
+
             fn anim_transform(&self) -> Option<$crate::runtime::TransformValues> {
                 self.inner.anim_transform()
             }

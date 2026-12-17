@@ -507,8 +507,13 @@ any release may break.
   a spring to the next. A tap chooses a segment; a drag carries the thumb from segment to
   segment, shrunk a little while held, and letting go chooses where it rests. The hairlines
   between segments fade beside the thumb, labels are 13 points and semibold when chosen, and
-  `disabled_segments` greys some out. `momentary(true)` keeps no thumb, for segments that are
+  `disabled_segments` greys some out. Every label is measured semibold, chosen or not, so
+  choosing a segment never changes the control's width (J969, found on a phone). `momentary(true)` keeps no thumb, for segments that are
   actions. Thumb and track colours and the padding are overridable.
+- **`Widget::paint_theme_override`** (J969). The theme a subtree is painted under, given the
+  one it was laid out under: a box sized for one look and drawn in another, as a label
+  measured in its boldest weight and painted in the weight it has now. Layout, hit testing and
+  the relayout cache never see it; transparent wrappers forward it.
 - **`frus::embed_asset!`** (J968, audit T-105). A file of the application, named from the
   crate's root, compiled in as the `&'static [u8]` `Image::memory`, `SvgPicture::memory`,
   `Lottie::memory` and `VideoPlayerController::asset` take; `embed_asset!("…", obfuscate)`

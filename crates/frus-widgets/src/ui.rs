@@ -5973,7 +5973,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .get(*index)
             .copied()
             .map(|r| r.translate(translation.0, translation.1));
-        let outer = scoped_theme(widget, id, self.runtime, &self.theme)
+        // The theme the subtree was laid out under, then the one it asks to be painted
+        // under, if it asks: only this walk swaps in the second.
+        let scoped = scoped_theme(widget, id, self.runtime, &self.theme);
+        let painted = widget.paint_theme_override(scoped.as_deref().unwrap_or(&self.theme));
+        let outer = painted
+            .or(scoped)
             .map(|theme| std::mem::replace(&mut self.theme, std::rc::Rc::from(theme)));
         // The node that turns the texts under it selectable together is a selection area:
         // the texts it registers below belong to it, until the walk leaves it.

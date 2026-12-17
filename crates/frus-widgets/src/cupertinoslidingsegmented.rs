@@ -8,7 +8,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frus_core::{BorderRadius, Color, Curve, FontWeight, Insets, Rect, Scene, TextStyle};
+use frus_core::{
+    BorderRadius, Color, Curve, FontWeight, Insets, Rect, Scene, TextAlign, TextStyle,
+};
 use frus_layout::{Align, Dimension, FlexDirection, Justify, Style};
 
 use crate::cupertinocolors::{CupertinoColors, CupertinoDynamicColor};
@@ -187,26 +189,11 @@ fn build<Msg: Clone + 'static>(parts: Parts<Msg>) -> Box<dyn Widget<Msg>> {
         .map(|(index, label)| {
             let enabled = !disabled[index];
             let chosen = shown == Some(index);
-            let weight = if chosen {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Medium
+            let label = Label {
+                enabled,
+                chosen,
+                children: vec![label],
             };
-            let label = crate::Themed::tweak(
-                move |t| {
-                    let color = if enabled {
-                        CupertinoColors::LABEL.resolve(t)
-                    } else {
-                        DISABLED_COLOR
-                    };
-                    let style = TextStyle::NONE.size(FONT_SIZE).weight(weight).color(color);
-                    t.widgets.text = t
-                        .widgets
-                        .text
-                        .merge(DefaultTextStyle::from_text_style(style));
-                },
-                label,
-            );
             Box::new(Segment {
                 index,
                 count,
@@ -236,6 +223,67 @@ fn pitch(width: f32, padding: Insets, count: usize) -> (f32, f32, f32) {
     let inner = (width - padding.left - padding.right).max(0.0);
     let segment = ((inner - SEPARATOR_WIDTH * (n - 1.0)) / n).max(0.0);
     (padding.left, segment, segment + SEPARATOR_WIDTH)
+}
+
+/// A segment's label: laid out **semibold** whether it is chosen or not, and painted
+/// medium, centred in that room, when it is not (`:224-232`). Its box is then the same
+/// chosen or not, so choosing another segment never widens the control or moves what is
+/// beside it.
+struct Label<Msg> {
+    enabled: bool,
+    chosen: bool,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg> Label<Msg> {
+    /// The inherited theme with the labels' type over it, in `weight`.
+    fn typed(&self, inherited: &Theme, weight: FontWeight, align: Option<TextAlign>) -> Theme {
+        let mut t = inherited.clone();
+        let color = if self.enabled {
+            CupertinoColors::LABEL.resolve(&t)
+        } else {
+            DISABLED_COLOR
+        };
+        let style = TextStyle::NONE.size(FONT_SIZE).weight(weight).color(color);
+        let mut text = DefaultTextStyle::from_text_style(style);
+        text.align = align.or(text.align);
+        t.widgets.text = t.widgets.text.merge(text);
+        t
+    }
+}
+
+impl<Msg> Widget<Msg> for Label<Msg> {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Row,
+            justify: Justify::Center,
+            align: Align::Center,
+            ..Default::default()
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn theme_override(&self, inherited: &Theme) -> Option<Box<Theme>> {
+        Some(Box::new(self.typed(inherited, FontWeight::SemiBold, None)))
+    }
+
+    fn paint_theme_override(&self, laid_out: &Theme) -> Option<Box<Theme>> {
+        (!self.chosen)
+            .then(|| Box::new(self.typed(laid_out, FontWeight::Medium, Some(TextAlign::Center))))
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "CupertinoSlidingSegmentLabel"
+    }
 }
 
 /// The track: the grey fill, the hairlines and the thumb, under its segments.
@@ -694,35 +742,82 @@ mod tests {
     #[test]
     fn the_labels_are_thirteen_points_semibold_when_chosen() {
         let theme = Theme::light();
-        let root = control(Some(0)).disabled_segments([2]);
         let ui = lay(control(Some(0)).disabled_segments([2]), &theme);
         let all = ui.scene().all();
         let texts: Vec<_> = all
             .iter()
             .filter_map(|p| match p {
                 Primitive::Text {
-                    text, size, color, ..
-                } => Some((text.clone(), *size, *color)),
+                    text,
+                    size,
+                    color,
+                    weight,
+                    ..
+                } => Some((text.clone(), *size, *color, *weight)),
                 _ => None,
             })
             .collect();
-        for (_, size, _) in &texts {
+        for (_, size, _, _) in &texts {
             assert_eq!(*size, FONT_SIZE);
         }
         assert_eq!(texts[0].2, CupertinoColors::LABEL.resolve(&theme));
         assert_eq!(texts[2].2, DISABLED_COLOR);
-        // The weights, read off the widgets' styles.
-        let segments = Widget::<Msg>::children(&root);
-        assert_eq!(segments.len(), 3);
-        let weight = |i: usize| {
-            let mut t = theme.clone();
-            if let Some(changed) = segments[i].children()[0].theme_override(&t) {
-                t = *changed;
-            }
-            t.widgets.text.style.weight
+        // The weights the words are drawn in.
+        assert_eq!(texts[0].3, FontWeight::SemiBold);
+        assert_eq!(texts[1].3, FontWeight::Medium);
+        assert_eq!(texts[2].3, FontWeight::Medium);
+    }
+
+    /// **Choosing a segment never changes the control's width** (`:224-232`): every label
+    /// is measured semibold, chosen or not, so the bolder word of the chosen segment takes
+    /// no more room than it was given. Unsized, the control hugs its labels; it hugs them
+    /// the same whichever is chosen, and so does every segment.
+    #[test]
+    fn choosing_a_segment_never_changes_the_width() {
+        let theme = Theme::light();
+        let laid = |selected: Option<usize>| {
+            let free = crate::Aligned::new(
+                crate::AlignmentGeometry::Physical(crate::Alignment::CENTER),
+                CupertinoSlidingSegmentedControl::<Msg>::new(selected)
+                    .segment(Text::new("Time"))
+                    .segment(Text::new("Both"))
+                    .segment(Text::new("Timer"))
+                    .segment(Text::new("Pulse"))
+                    .on_value_changed(Msg::Pick),
+            );
+            let ui = build_ui(&free, Size::new(W, 200.0), &Runtime::default(), &theme);
+            let track = rects(&ui)[0].0;
+            let words: Vec<(String, Point, Option<f32>)> = ui
+                .scene()
+                .all()
+                .into_iter()
+                .filter_map(|p| match p {
+                    Primitive::Text {
+                        text,
+                        position,
+                        max_width,
+                        ..
+                    } => Some((text.clone(), *position, *max_width)),
+                    _ => None,
+                })
+                .collect();
+            (track, words)
         };
-        assert_eq!(weight(0), Some(FontWeight::SemiBold));
-        assert_eq!(weight(1), Some(FontWeight::Medium));
+        let (none, _) = laid(None);
+        for chosen in 0..4 {
+            let (track, words) = laid(Some(chosen));
+            assert_eq!(track, none, "with segment {chosen} chosen");
+            // A medium word sits centred in the room its semibold self takes: its box
+            // starts where the semibold one does and is as wide.
+            let (_, at, width) = &words[(chosen + 1) % 4];
+            let (_, bold_at, bold_width) = &laid(Some((chosen + 1) % 4)).1[(chosen + 1) % 4];
+            assert_eq!(
+                (at, width),
+                (bold_at, bold_width),
+                "segment {}",
+                (chosen + 1) % 4
+            );
+        }
     }
 
     /// **A tap on another segment sends it**; one on the chosen segment, a disabled one or

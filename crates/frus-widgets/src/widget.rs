@@ -1646,6 +1646,18 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// The theme this widget's subtree is **painted** under, given the one it was laid
+    /// out under (its [`theme_override`](Self::theme_override) already applied). `None`,
+    /// the default, paints it under the theme it was laid out under.
+    ///
+    /// For a subtree whose box must not move when its look does: a label is measured in
+    /// the boldest weight it will take and painted in the weight it has now, so choosing
+    /// it never pushes its neighbours aside. Layout, hit testing and the relayout cache
+    /// never see this theme; only the paint walk does.
+    fn paint_theme_override(&self, _laid_out: &Theme) -> Option<Box<Theme>> {
+        None
+    }
+
     /// The **surface** this widget imposes on itself and its subtree, given the one it
     /// inherits. `None` — the default — means "whatever came down from above", which is
     /// what every widget but [`MediaScope`](crate::MediaScope) answers.
@@ -2372,6 +2384,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn theme_override(&self, inherited: &Theme) -> Option<Box<Theme>> {
         (**self).theme_override(inherited)
+    }
+    fn paint_theme_override(&self, laid_out: &Theme) -> Option<Box<Theme>> {
+        (**self).paint_theme_override(laid_out)
     }
     fn media_override(&self, inherited: crate::MediaQuery) -> Option<crate::MediaQuery> {
         (**self).media_override(inherited)
