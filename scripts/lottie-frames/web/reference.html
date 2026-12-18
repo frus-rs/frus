@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lottie frames, reference</title>
+    <!-- The same frames as index.html, drawn by the reference player (lottie-web, its SVG
+         renderer), for scripts/lottie-frames-check.py (milestone 975). The check puts
+         lottie.min.js, samples.json (the animations' names, in order) and samples/ beside it. -->
+    <style>
+      html, body { margin: 0; background: #fff; overflow: hidden; }
+      .cell { position: absolute; width: 160px; height: 160px; }
+    </style>
+    <script src="lottie.min.js"></script>
+  </head>
+  <body>
+    <script>
+      const CELL = 160, MOMENTS = 4;
+      // As frus's `frame`: k thirds of the way from the first frame to the last, whole frames.
+      const frame = (first, end, k) => {
+        const last = Math.max(end - 1, first);
+        return first + Math.round((last - first) * k / (MOMENTS - 1));
+      };
+      (async () => {
+        const names = await (await fetch('samples.json')).json();
+        const loading = [];
+        for (const [row, name] of names.entries()) {
+          const source = await (await fetch('samples/' + encodeURIComponent(name))).text();
+          for (let k = 0; k < MOMENTS; k++) {
+            const data = JSON.parse(source);
+            const cell = document.createElement('div');
+            cell.className = 'cell';
+            cell.style.left = k * CELL + 'px';
+            cell.style.top = row * CELL + 'px';
+            document.body.appendChild(cell);
+            const animation = lottie.loadAnimation({
+              container: cell, renderer: 'svg', loop: false, autoplay: false, animationData: data,
+              rendererSettings: { preserveAspectRatio: 'xMidYMid meet' },
+            });
+            loading.push(new Promise((done) => animation.addEventListener('DOMLoaded', () => {
+              // goToAndStop counts from the animation's first frame.
+              animation.goToAndStop(frame(data.ip, data.op, k) - data.ip, true);
+              done();
+            })));
+          }
+        }
+        await Promise.all(loading);
+        window.framesReady = true;
+      })().catch((e) => { window.framesError = String(e); });
+    </script>
+  </body>
+</html>

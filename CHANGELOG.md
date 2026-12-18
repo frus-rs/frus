@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **A Lottie gradient's own opacity is drawn** (J975, #304). velato left out a gradient fill's
+  or stroke's opacity, so a gradient meant to fade drew opaque. frus now multiplies the
+  gradient's opacity stops by it when the file is read, keyframe by keyframe when it is
+  animated. `Animation::unsupported()` also names the even-odd fill rule and the masks drawn as
+  plain clips (added together, subtracted, inverted, faded or expanded).
+- **Lottie animations checked against the reference player** (J975, #304).
+  `scripts/lottie-frames/` draws animations at four frames in a grid, and
+  `scripts/lottie-frames-check.py` compares them with lottie-web in the same headless browser.
+  The animations and the player are downloaded by whoever runs the check, not kept in the repo.
 - **No focus ring around a web application** (J974). The browser drew its focus ring, a thin
   dark and white frame, around the whole canvas from the moment the page opened until the first
   click. The canvas now has no outline; the application draws its own focus.

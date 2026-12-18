@@ -140,6 +140,7 @@ fn normalize_layers(
         if let Some(Value::Object(ks)) = layer.get_mut("ks") {
             transform(ks, notes, true)?;
         }
+        masks(layer, notes);
         if let Some(Value::Array(shapes)) = layer.get_mut("shapes") {
             normalize_shapes(shapes, notes)?;
         }
@@ -192,10 +193,184 @@ fn normalize_shapes(shapes: &mut Vec<Value>, notes: &mut Vec<&'static str>) -> R
                 }
             }
             Some("tr") => transform(shape, notes, false)?,
+            Some(kind @ ("fl" | "gf" | "gs")) => {
+                // velato fills every shape non-zero, whatever its rule (`"r"`, 2 for even-odd).
+                if kind != "gs" && shape.get("r").and_then(Value::as_u64) == Some(2) {
+                    note(notes, "even-odd fill rule");
+                }
+                if kind != "fl" {
+                    gradient_opacity(shape);
+                }
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What velato does not draw of a layer's masks (`"masksProperties"`): it clips the layer to
+/// each mask's path in turn, so one added mask, and masks that intersect, are drawn as the file
+/// means; masks that add up, subtract, are inverted, faded or expanded are not.
+fn masks(layer: &Map<String, Value>, notes: &mut Vec<&'static str>) {
+    let Some(Value::Array(masks)) = layer.get("masksProperties") else {
+        return;
+    };
+    let mut added = 0;
+    for mask in masks {
+        let mode = mask.get("mode").and_then(Value::as_str).unwrap_or("a");
+        match mode {
+            "a" => added += 1,
+            "i" => {}
+            _ => note(notes, "mask mode"),
+        }
+        if mask.get("inv").and_then(Value::as_bool) == Some(true) {
+            note(notes, "inverted mask");
+        }
+        let fixed_at = |key: &str, value: f64| {
+            mask.get(key).and_then(|p| p.get("k")).is_none_or(|k| {
+                let k = k.as_f64().or_else(|| k.as_array()?.first()?.as_f64());
+                k == Some(value)
+            })
+        };
+        if !fixed_at("o", 100.0) {
+            note(notes, "mask opacity");
+        }
+        if !fixed_at("x", 0.0) {
+            note(notes, "mask expansion");
+        }
+    }
+    if added > 1 {
+        note(notes, "mask mode");
+    }
+}
+
+/// A gradient's own opacity (`"o"`), which velato does not apply, carried by its opacity stops,
+/// which it does: the stops a gradient's colours (`"g"`) may end with, offset and opacity
+/// pairs, are multiplied by it, or made (`0` and `1`, at that opacity) where there are none.
+///
+/// An animated opacity over fixed colours makes the colours animated, a keyframe at each of the
+/// opacity's with its timing and easing: the stops then change as the opacity would have. Over
+/// colours that are animated too, each colour keyframe takes the opacity at its time, and in
+/// between the two are interpolated together, not each by its own easing.
+fn gradient_opacity(shape: &mut Map<String, Value>) {
+    let Some(opacity) = shape.get("o").and_then(|o| o.get("k")).cloned() else {
+        return;
+    };
+    let count = shape
+        .get("g")
+        .and_then(|g| g.get("p"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let Some(colors) = shape.get_mut("g").and_then(|g| g.get_mut("k")) else {
+        return;
+    };
+    let Some(k) = colors.get("k").cloned() else {
+        return;
+    };
+    if is_keyframes(&opacity) {
+        let frames = opacity.as_array().unwrap();
+        if is_keyframes(&k) {
+            let mut k = k;
+            for frame in k.as_array_mut().unwrap() {
+                let at = frame.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                let alpha = opacity_at(frames, at) / 100.0;
+                scale_keyframe(frame, count, alpha);
+            }
+            colors["k"] = k;
+        } else {
+            let Some(stops) = k.as_array() else {
+                return;
+            };
+            let mut previous = 100.0;
+            let keyframes: Vec<Value> = frames
+                .iter()
+                .map(|frame| {
+                    let mut frame = frame.clone();
+                    let value = scalar(frame.get("s")).unwrap_or(previous);
+                    previous = value;
+                    frame["s"] = Value::Array(scaled(stops, count, value / 100.0));
+                    if let Some(end) = scalar(frame.get("e")) {
+                        frame["e"] = Value::Array(scaled(stops, count, end / 100.0));
+                    }
+                    frame
+                })
+                .collect();
+            colors["a"] = json!(1);
+            colors["k"] = Value::Array(keyframes);
+        }
+    } else {
+        let alpha = scalar(Some(&opacity)).unwrap_or(100.0) / 100.0;
+        if alpha >= 1.0 {
+            return;
+        }
+        let mut k = k;
+        if is_keyframes(&k) {
+            for frame in k.as_array_mut().unwrap() {
+                scale_keyframe(frame, count, alpha);
+            }
+        } else if let Some(stops) = k.as_array() {
+            k = Value::Array(scaled(stops, count, alpha));
+        }
+        colors["k"] = k;
+    }
+    shape.insert("o".to_string(), json!({"a": 0, "k": 100}));
+}
+
+/// A number, or the first of an array of them.
+fn scalar(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    value
+        .as_f64()
+        .or_else(|| value.as_array()?.first()?.as_f64())
+}
+
+/// `stops` (`count` colours, then opacity pairs) with every opacity multiplied by `alpha`.
+fn scaled(stops: &[Value], count: usize, alpha: f64) -> Vec<Value> {
+    let mut out = stops.to_vec();
+    let colours = 4 * count;
+    if out.len() <= colours {
+        out.extend([json!(0), json!(alpha), json!(1), json!(alpha)]);
+    } else {
+        for pair in out[colours..].chunks_mut(2) {
+            if let [_, opacity] = pair {
+                *opacity = json!(opacity.as_f64().unwrap_or(1.0) * alpha);
+            }
+        }
+    }
+    out
+}
+
+/// A colour keyframe's stops (its start, and its end where it has one) faded by `alpha`.
+fn scale_keyframe(frame: &mut Value, count: usize, alpha: f64) {
+    for key in ["s", "e"] {
+        if let Some(Value::Array(stops)) = frame.get(key) {
+            let faded = scaled(stops, count, alpha);
+            frame[key] = Value::Array(faded);
+        }
+    }
+}
+
+/// An animated opacity's value at frame `at`, between its keyframes in a straight line (their
+/// easing left out), held where a keyframe holds.
+fn opacity_at(frames: &[Value], at: f64) -> f64 {
+    let time = |f: &Value| f.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut previous: Option<(f64, f64, bool)> = None;
+    for frame in frames {
+        let t = time(frame);
+        let value = scalar(frame.get("s"))
+            .or(previous.map(|p| p.1))
+            .unwrap_or(100.0);
+        if t >= at {
+            return match previous {
+                Some((t0, v0, hold)) if !hold && t > t0 => v0 + (value - v0) * (at - t0) / (t - t0),
+                Some((_, v0, _)) => v0,
+                None => value,
+            };
+        }
+        let hold = frame.get("h").and_then(Value::as_u64) == Some(1);
+        previous = Some((t, value, hold));
+    }
+    previous.map_or(100.0, |p| p.1)
 }
 
 /// Whether `shape` is a path (`"sh"`) whose Bézier — or any keyframe's — has no vertex.
@@ -371,5 +546,123 @@ mod tests {
             "the empty path is gone"
         );
         assert!(notes.contains(&"text") && notes.contains(&"blend mode add or hard mix"));
+    }
+
+    fn gradient(o: Value, k: Value) -> Value {
+        let (v, _) = normalized(json!({"layers":[{"ty":4,"ks":{},"shapes":[
+            {"ty":"gf","r":1,"o":o,"g":{"p":2,"k":k}}
+        ]}]}));
+        v["layers"][0]["shapes"][0].clone()
+    }
+
+    #[test]
+    fn a_gradients_opacity_becomes_its_opacity_stops() {
+        // No opacity stops: two are made, at the gradient's opacity.
+        let g = gradient(json!({"a":0,"k":50}), json!({"a":0,"k":[0,0,0,0,1,1,1,1]}));
+        assert_eq!(
+            g["g"]["k"]["k"],
+            json!([0, 0, 0, 0, 1, 1, 1, 1, 0, 0.5, 1, 0.5])
+        );
+        assert_eq!(
+            g["o"],
+            json!({"a":0,"k":100}),
+            "the opacity is now in the stops"
+        );
+
+        // Opacity stops already there are multiplied.
+        let g = gradient(
+            json!({"a":0,"k":50}),
+            json!({"a":0,"k":[0,0,0,0,1,1,1,1,0,1,1,0.5]}),
+        );
+        assert_eq!(
+            g["g"]["k"]["k"],
+            json!([0, 0, 0, 0, 1, 1, 1, 1, 0, 0.5, 1, 0.25])
+        );
+
+        // Opaque: nothing changes.
+        let g = gradient(json!({"a":0,"k":100}), json!({"a":0,"k":[0,0,0,0,1,1,1,1]}));
+        assert_eq!(g["g"]["k"]["k"], json!([0, 0, 0, 0, 1, 1, 1, 1]));
+    }
+
+    #[test]
+    fn an_animated_gradient_opacity_animates_the_stops() {
+        // Over fixed colours: a colour keyframe per opacity keyframe, same timing.
+        let g = gradient(
+            json!({"a":1,"k":[{"t":0,"s":[0],"o":{"x":[0.3],"y":[0]},"i":{"x":[0.7],"y":[1]}},{"t":10,"s":[100]}]}),
+            json!({"a":0,"k":[0,0,0,0,1,1,1,1]}),
+        );
+        let frames = &g["g"]["k"];
+        assert_eq!(frames["a"], json!(1));
+        assert_eq!(frames["k"][0]["t"], json!(0));
+        assert_eq!(
+            frames["k"][0]["s"],
+            json!([0, 0, 0, 0, 1, 1, 1, 1, 0, 0.0, 1, 0.0])
+        );
+        assert_eq!(frames["k"][0]["o"]["x"], json!([0.3]), "the easing is kept");
+        assert_eq!(
+            frames["k"][1]["s"],
+            json!([0, 0, 0, 0, 1, 1, 1, 1, 0, 1.0, 1, 1.0])
+        );
+
+        // Over animated colours: each colour keyframe takes the opacity at its time.
+        let g = gradient(
+            json!({"a":1,"k":[{"t":0,"s":[0]},{"t":10,"s":[100]}]}),
+            json!({"a":1,"k":[
+                {"t":5,"s":[0,0,0,0,1,1,1,1]},
+                {"t":20,"s":[0,1,1,1,1,0,0,0]}
+            ]}),
+        );
+        let frames = &g["g"]["k"]["k"];
+        assert_eq!(
+            frames[0]["s"],
+            json!([0, 0, 0, 0, 1, 1, 1, 1, 0, 0.5, 1, 0.5])
+        );
+        assert_eq!(
+            frames[1]["s"],
+            json!([0, 1, 1, 1, 1, 0, 0, 0, 0, 1.0, 1, 1.0])
+        );
+    }
+
+    #[test]
+    fn an_animated_opacity_is_read_between_its_keyframes() {
+        let frames = [
+            json!({"t":0,"s":[0]}),
+            json!({"t":10,"s":[100],"h":1}),
+            json!({"t":20,"s":[0]}),
+        ];
+        assert_eq!(opacity_at(&frames, -5.0), 0.0);
+        assert_eq!(opacity_at(&frames, 5.0), 50.0);
+        assert_eq!(opacity_at(&frames, 15.0), 100.0, "held");
+        assert_eq!(opacity_at(&frames, 30.0), 0.0);
+    }
+
+    #[test]
+    fn fill_rules_and_masks_velato_ignores_are_named() {
+        let (_, notes) = normalized(json!({"layers":[{"ty":4,"ks":{},
+            "masksProperties":[
+                {"mode":"a","inv":false,"o":{"a":0,"k":100},"x":{"a":0,"k":0}},
+                {"mode":"i"}
+            ],
+            "shapes":[{"ty":"fl","r":1},{"ty":"gs"}]}]}));
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let (_, notes) = normalized(json!({"layers":[{"ty":4,"ks":{},
+            "masksProperties":[
+                {"mode":"s","inv":true,"o":{"a":0,"k":50},"x":{"a":0,"k":4}}
+            ],
+            "shapes":[{"ty":"fl","r":2}]}]}));
+        for note in [
+            "even-odd fill rule",
+            "mask mode",
+            "inverted mask",
+            "mask opacity",
+            "mask expansion",
+        ] {
+            assert!(notes.contains(&note), "{note}: {notes:?}");
+        }
+
+        let (_, notes) = normalized(json!({"layers":[{"ty":4,"ks":{},
+            "masksProperties":[{"mode":"a"},{"mode":"a"}]}]}));
+        assert_eq!(notes, ["mask mode"], "two masks that add up");
     }
 }
