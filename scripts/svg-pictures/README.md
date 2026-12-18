@@ -32,5 +32,27 @@ python3 scripts/svg-pictures-check.py png page.png target/svg-pictures-ref 160 0
 
 `python3 scripts/svg-pictures-check.py png <screenshot> <refs> <cell pixels> <x> <y>` compares a
 screenshot taken another way, its first cell at `(x, y)`, with references made at the cell's
-size in pixels. A phone is not done yet: six cells do not fit across its screen at its scale,
-so the grid needs a layout that does first.
+size in pixels.
+
+## On a phone
+
+Layout is in whole logical pixels, so on a screen whose scale is not a whole number the cells
+are not 160 physical pixels: the application picks the largest side under 160 that is a whole
+number of both kinds of pixel, and a top below the status bar that is too (`Grid::at`). It
+prints them to the log:
+
+```sh
+cd scripts/svg-pictures
+cargo apk build --release --lib          # with a release signing key; see below
+adb install -r <apk>
+adb shell am start -n dev.frus.svgpictures/android.app.NativeActivity
+adb logcat -d | grep svg-pictures:       # "cells 153 pixels a side from (0, 102)" at scale 2.55
+adb shell screencap -p /sdcard/shot.png && adb pull /sdcard/shot.png
+cargo run --release --features references --bin references -- ../../target/svg-pictures-ref-153 153
+cd ../..
+python3 scripts/svg-pictures-check.py png shot.png target/svg-pictures-ref-153 153 0 102
+```
+
+`cargo apk build --release` needs `[package.metadata.android.signing.release]` in
+`Cargo.toml`, pointing at a key of your own (the debug keystore will do); it is not kept in the
+repo. A debug build needs none but is far larger.

@@ -11287,6 +11287,13 @@ mod tests {
             .collect()
     }
 
+    /// A theme for the desktop `bars_runtime` stands for: Linux, whatever this test runs on.
+    /// On macOS a theme built for the host is an Apple one, whose scrollbar is the
+    /// Apple bar, and the numbers these tests check are the default bar's.
+    fn desktop(theme: Theme) -> Theme {
+        theme.with_platform(frus_core::TargetPlatform::Linux)
+    }
+
     /// A runtime, and a scroll behaviour in force for as long as the guard lives, that
     /// draws scrollbars — one that follows a desktop — or does not.
     fn bars_runtime(how: Scrollbars) -> (Runtime, crate::ScrollBehaviorGuard) {
@@ -11310,7 +11317,7 @@ mod tests {
             &area.thumb_visibility(true),
             Size::new(200.0, 100.0),
             &runtime,
-            &Theme::dark(),
+            &desktop(Theme::dark()),
         );
         painted(&ui)
     }
@@ -11430,7 +11437,12 @@ mod tests {
 
         // Nothing to drag, either: a bar that is not drawn is not a target.
         let (runtime, _bars) = bars_runtime(Scrollbars::Never);
-        let ui = build_ui(&tall(), Size::new(200.0, 100.0), &runtime, &Theme::dark());
+        let ui = build_ui(
+            &tall(),
+            Size::new(200.0, 100.0),
+            &runtime,
+            &desktop(Theme::dark()),
+        );
         assert!(ui.scrollbars().is_empty());
     }
 
@@ -11446,7 +11458,7 @@ mod tests {
     fn a_bar_reads_the_scheme_s_brightness_and_not_its_luminance() {
         use crate::media::Brightness;
         let dimmed = |brightness| {
-            let mut theme = Theme::light();
+            let mut theme = desktop(Theme::light());
             theme.scheme.surface = Color::rgb8(110, 110, 110);
             theme.scheme.brightness = brightness;
             theme
@@ -11487,7 +11499,7 @@ mod tests {
     #[test]
     fn a_theme_reaches_every_number_the_scrollbar_is_made_of() {
         const THUMB: Color = Color::rgb(0.2, 0.7, 0.9);
-        let mut theme = Theme::dark();
+        let mut theme = desktop(Theme::dark());
         theme.widgets.scrollbar.thickness = Some(14.0);
         theme.widgets.scrollbar.margin = Some(5.0);
         theme.widgets.scrollbar.min_thumb_length = Some(90.0);
@@ -11549,7 +11561,10 @@ mod tests {
         let plain = bars(tall(), Scrollbars::Always);
         let (thumb, color) = plain[0];
         assert!((thumb.width - BAR_SIZE).abs() < 0.01);
-        assert_eq!(color, Theme::dark().scheme.on_surface.fade(THUMB_ON_DARK));
+        assert_eq!(
+            color,
+            desktop(Theme::dark()).scheme.on_surface.fade(THUMB_ON_DARK)
+        );
     }
 
     /// **And it is a thumb and nothing else** (`scrollbar.dart:281`): the reference's
@@ -11572,7 +11587,7 @@ mod tests {
             thumb.height >= MIN_THUMB,
             "and never shorter than a pointer can catch: {thumb:?}"
         );
-        let theme = Theme::dark();
+        let theme = desktop(Theme::dark());
         assert_eq!(color, theme.scheme.on_surface.fade(THUMB_ON_DARK));
     }
 
@@ -11587,7 +11602,12 @@ mod tests {
             .height(100.0)
             .child(Container::<()>::new().width(1000.0).height(100.0));
         let (runtime, _bars) = bars_runtime(Scrollbars::Always);
-        let ui = build_ui(&strip, Size::new(200.0, 100.0), &runtime, &Theme::dark());
+        let ui = build_ui(
+            &strip,
+            Size::new(200.0, 100.0),
+            &runtime,
+            &desktop(Theme::dark()),
+        );
         assert!(
             ui.scrollbars().is_empty(),
             "a desktop draws none across, either"
@@ -11620,7 +11640,12 @@ mod tests {
     #[test]
     fn an_untouched_area_shows_no_bar_but_can_still_be_reached_for() {
         let (runtime, _bars) = bars_runtime(Scrollbars::Always);
-        let ui = build_ui(&tall(), Size::new(200.0, 100.0), &runtime, &Theme::dark());
+        let ui = build_ui(
+            &tall(),
+            Size::new(200.0, 100.0),
+            &runtime,
+            &desktop(Theme::dark()),
+        );
         assert_eq!(painted(&ui), vec![], "nothing is painted for it");
 
         let bar = *ui.scrollbars().first().expect("registered all the same");
@@ -11653,7 +11678,7 @@ mod tests {
             &tall().thumb_visibility(true),
             Size::new(200.0, 100.0),
             &runtime,
-            &Theme::dark(),
+            &desktop(Theme::dark()),
         );
         assert_eq!(painted(&ui).len(), 1, "there without being scrolled to");
         assert_eq!(ui.scrollbars()[0].opacity, 1.0);
@@ -11672,13 +11697,13 @@ mod tests {
                 &tall().thumb_visibility(true),
                 Size::new(200.0, 100.0),
                 &runtime,
-                &Theme::dark(),
+                &desktop(Theme::dark()),
             );
             let id = ui.scrollbars()[0].id;
             (id, painted(&ui)[0].1)
         };
 
-        let theme = Theme::dark();
+        let theme = desktop(Theme::dark());
         let (id, resting) = build(&|_| {});
         assert_eq!(resting, theme.scheme.on_surface.fade(THUMB_ON_DARK));
 

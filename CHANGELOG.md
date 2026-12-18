@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **SVG pictures checked on a phone** (J977, #303). `scripts/svg-pictures/` now places its
+  cells on whole physical pixels at any scale (153 pixels at 2.55), so a phone's screenshot can
+  be compared with resvg. On the test phone 14 of the 17 pictures agree. The three patterns
+  show faint seams where their tiles meet between pixels; drawing a pattern as a repeated
+  bitmap of its tile is left to #575.
 - **frus's copy of velato** (J976, #304). Lottie files are now read by `frus-velato`, a copy
   of velato 0.12 imported as `velato`, as `frus-cosmic-text` is for cosmic-text. Its changes
   are listed in its README and marked `frus` in its source:
