@@ -541,7 +541,7 @@ A plugin is versioned like any crate, and its declaration is its interface:
   (`#[serde(default)]`), is a minor version.
 - Renaming or removing one, changing a parameter's or an answer's type, or adding a field a side
   must send, is a major version: an older native side would answer `unimplemented` or `codec`.
-- Depend on frus with a range that matches the frus the plugin was tested with (`frus = "0.6"`);
+- Depend on frus with a range that matches the frus the plugin was tested with (`frus = "0.7"`);
   the wire format carries a version byte, and a newer one is refused by name, never misread.
 
 ## Publishing

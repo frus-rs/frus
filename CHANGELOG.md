@@ -13,6 +13,48 @@ any release may break.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+The device itself, an HTTP client, plugins of their own, and the Apple-style widget set. A frus
+application now reaches the device's sensors, radios and system services; talks to servers
+through a full HTTP client; ships its own native code as a plugin on every platform; and draws
+SVG pictures and Lottie animations as the browser and the reference player do. In short:
+
+- **The device**: playing and recording sound, the camera on Linux, motion sensors, the
+  pedometer, body sensors and the heart rate, geolocation, Bluetooth Low Energy (`ble`), NFC
+  tags, game controllers, local authentication, passkeys (`passkeys`), key attestation, printing,
+  adding a calendar event, picking a contact, picking files and photos on every platform,
+  preferred orientations, and system bars that hide, divide and are painted by frus.
+- **Dio, the HTTP client** (`net`, JSON with `json`): interceptors, cancellation, multipart
+  bodies, progress, downloads, streams, transformers, cookies and certificate pinning, checked
+  against Android's trust store.
+- **Plugins**: a crate declares its platform side once and the build takes it in, with named,
+  typed calls between Rust and Java or Kotlin, Swift, JavaScript or desktop Rust on all six
+  platforms; `frus create --template plugin` makes one; hot reload follows a plugin's native
+  code.
+- **Widgets**: the Apple-style set (`CupertinoPicker`, `CupertinoDatePicker`,
+  `CupertinoTimerPicker`, `CupertinoSlider`, `CupertinoSlidingSegmentedControl`,
+  `CupertinoTextField`, `CupertinoSearchTextField`, list and form sections, `CupertinoScrollbar`,
+  `CupertinoContextMenu`), `NestedScrollView`, `TwoDimensionalScrollView`, `Flow`, `PopScope`,
+  `TweenAnimationBuilder`, `AnimatedImage`, separated lists, form autovalidation, the text
+  magnifier and tap regions.
+- **Pictures**: every SVG filter, blend modes, patterns drawn once and repeated, SVG text laid out
+  in full; Lottie text animators; GIF, WebP and AVIF pictures. SVG pictures are checked against a
+  browser and on a phone, Lottie animations against the reference player, in `frus-velato`, frus's
+  copy of velato.
+- **Build configuration**: `#[frus::env]` types the build's defines, the project's `.env` files
+  are read, `frus env init` and `frus env check` manage them, build values can be obfuscated and
+  `frus::embed_asset!` embeds a file.
+- **Speed and the web**: a change lays out and paints only what changed and gives the rest back;
+  memory is returned when the system is short of it; on the web, WebGL 2 where WebGPU fails, a
+  screen reader that reads and touches the whole page, background jobs, and real text for every
+  route.
+- **Tools**: a terminal workbench when `frus` is run bare; `frus mcp` serves resources, prompts
+  and progress; hot reload on Linux needs no system OpenSSL.
+
+Two crates are new on crates.io: `frus-velato` and `frus-tui`. Plugin authors: the `windows`
+crates are at 0.101 and the tray at 0.27 (J870).
+
 - **SVG patterns drawn once and repeated** (J978, #575). A pattern's tile is now drawn once
   into a texture and repeated by the composite shader, so its tiles show no seam where they
   meet between pixels and do not drift at fractional scales. The new `LayerTile` filter
@@ -8865,7 +8907,8 @@ For releases, use this shape:
 ### Security
 -->
 
-[Unreleased]: https://github.com/frus-rs/frus/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/frus-rs/frus/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/frus-rs/frus/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/frus-rs/frus/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/frus-rs/frus/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/frus-rs/frus/compare/v0.3.0...v0.4.0

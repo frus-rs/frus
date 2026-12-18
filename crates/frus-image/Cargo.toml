@@ -24,7 +24,7 @@ webp = ["image/webp"]
 avif = ["dep:rav1d"]
 
 [dependencies]
-frus-core = { path = "../frus-core", version = "0.6" }
+frus-core = { path = "../frus-core", version = "0.7" }
 image.workspace = true
 jpeg-decoder.workspace = true
 
