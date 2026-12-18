@@ -28,6 +28,8 @@ images = ["dep:frus-image"]
 # neither, and each decoder is weight. Either one brings `images` with it.
 gif = ["images", "frus-image/gif"]
 webp = ["images", "frus-image/webp"]
+# AVIF pictures (milestone 973), still ones, everywhere but the web and 32-bit ARM. Off by default.
+avif = ["images", "frus-image/avif"]
 # SVG pictures (`SvgPicture`), drawn as vector paths. Off by default: the parser is weight an
 # application without SVG artwork should not carry.
 svg = ["dep:frus-svg"]

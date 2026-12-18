@@ -1,6 +1,6 @@
 [package]
 name = "frus-image"
-description = "frus — image decoding (PNG/JPEG, optional GIF/WebP, animated frames) into ImageData"
+description = "frus — image decoding (PNG/JPEG, optional GIF/WebP/AVIF, animated frames) into ImageData"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/frus-image"
-keywords = ["image", "png", "jpeg", "gui"]
+keywords = ["image", "png", "jpeg", "avif", "gui"]
 categories = ["multimedia::images", "gui"]
 
 [features]
@@ -18,11 +18,20 @@ categories = ["multimedia::images", "gui"]
 gif = ["image/gif"]
 # WebP pictures, lossy, lossless and animated (milestone 908). Off by default, as `gif` is.
 webp = ["image/webp"]
+# AVIF pictures, still ones (milestone 973), decoded by rav1d. Off by default, as `gif` is. Not
+# on the web, 32-bit ARM or RISC-V, where rav1d does not build on a stable compiler: there an
+# AVIF is refused, as without the feature (see `build.rs`).
+avif = ["dep:rav1d"]
 
 [dependencies]
 frus-core = { path = "../frus-core", version = "0.6" }
 image.workspace = true
 jpeg-decoder.workspace = true
+
+[target.'cfg(not(any(target_family = "wasm", target_arch = "arm", target_arch = "riscv32", target_arch = "riscv64")))'.dependencies]
+# The AV1 decoder for `avif`: the Rust port of dav1d, without its assembly so that it needs no
+# assembler, with 8-bit and 10/12-bit pictures.
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"], optional = true }
 
 [dev-dependencies]
 # Writes the animated PNGs the frame tests read: `image` has no APNG encoder. Already in the

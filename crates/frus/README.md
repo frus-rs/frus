@@ -52,7 +52,8 @@ and `frus create my_app` (`cargo install frus-cli`) starts a project from it.
 `net` and `json` add HTTP and typed JSON, and `file-dialogs` the system's open, save and
 folder dialogs on the desktop (`FileDialog`). The `bundled-*` features (all on by default)
 choose the fonts compiled in, and `icons-outlined`, `icons-rounded` and `icons-sharp` add
-icon styles. `images` (default) decodes embedded PNG and JPEG; `gif` and `webp` add GIF and WebP.
+icon styles. `images` (default) decodes embedded PNG and JPEG; `gif`, `webp` and `avif` add GIF,
+WebP and AVIF (AVIF not on the web or 32-bit ARM).
 
 ## Part of frus
 
