@@ -377,15 +377,16 @@ pub enum ClipShape {
 }
 
 impl ClipShape {
-    /// Follows a **per-axis** scaling of the layer (DPI, paint scale): only a
-    /// rounded radius changes, by the average of the two factors, since it has no
-    /// axis. The ellipse follows its `clip`, and the rectangle has nothing to scale.
+    /// Follows a **per-axis** scaling of the layer (DPI, paint scale): a rounded radius
+    /// changes by the average of the two factors, since it has no axis, and a path is
+    /// stretched along each. The ellipse follows its `clip`, and the rectangle has nothing to
+    /// scale.
     pub fn scaled_xy(self, sx: f32, sy: f32) -> ClipShape {
         match self {
             ClipShape::RRect(br) => ClipShape::RRect(br.scale((sx + sy) * 0.5)),
-            // The path is in absolute coordinates, so DPI scaling follows it
-            // (uniformly — at DPI, `sx == sy`).
-            ClipShape::Path(p) => ClipShape::Path(p.scaled((sx + sy) * 0.5)),
+            // The path is in absolute coordinates, so it is stretched with the layer, along
+            // each axis (milestone 978; it used to take the average of the two).
+            ClipShape::Path(p) => ClipShape::Path(p.scaled_xy(sx, sy)),
             other => other,
         }
     }
@@ -595,9 +596,9 @@ impl Primitive {
     }
 
     /// Scales the geometry **per axis** (`sx` horizontal, `sy` vertical).
-    /// Rectangles and images stretch exactly; **scalar** quantities (corner radius,
-    /// border, blur, path) follow the average of the two factors, having no axis of
-    /// their own; font size follows `sy` and wrap width follows `sx` — approximations
+    /// Rectangles, images and paths stretch exactly; **scalar** quantities (corner radius,
+    /// border, blur, a stroke's width) follow the average of the two factors, having no axis
+    /// of their own; font size follows `sy` and wrap width follows `sx` — approximations
     /// with no consequence when `sx == sy`, as with a uniform scale or DPI. This is
     /// the basis of **non-uniform** subtree scaling.
     pub fn scaled_xy(&self, sx: f32, sy: f32) -> Primitive {
@@ -708,7 +709,9 @@ impl Primitive {
                 clip,
                 owner,
             } => Primitive::Path {
-                path: path.scaled(avg),
+                // Stretched along each axis, as a rectangle is (milestone 978): a pattern's
+                // tile drawn to a whole number of pixels on each side must fill them.
+                path: path.scaled_xy(sx, sy),
                 fill,
                 gradient: gradient.map(|g| g.scaled_xy(sx, sy)),
                 stroke: stroke.map(|s| Stroke::new(s.color, s.width * avg)),
@@ -952,8 +955,16 @@ impl Primitive {
                 }
             }
             Primitive::Layer {
-                primitives, filter, ..
+                primitives,
+                filter,
+                clip,
+                ..
             } => {
+                // A pattern's tile covers its clip, wherever its one tile lies (milestone
+                // 978).
+                if filter.tile.is_some() {
+                    return *clip;
+                }
                 // A shader or a GPU pass paints its own box, with or without content.
                 let own = filter
                     .shader

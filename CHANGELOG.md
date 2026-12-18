@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **SVG patterns drawn once and repeated** (J978, #575). A pattern's tile is now drawn once
+  into a texture and repeated by the composite shader, so its tiles show no seam where they
+  meet between pixels and do not drift at fractional scales. The new `LayerTile` filter
+  (`LayerFilter::tile`) does this for any layer. Patterns no longer have a copy limit.
+  `Primitive::scaled_xy` and path clip shapes now scale a path by each axis's own factor
+  (`Path::scaled_xy`) instead of their average.
 - **SVG pictures checked on a phone** (J977, #303). `scripts/svg-pictures/` now places its
   cells on whole physical pixels at any scale (153 pixels at 2.55), so a phone's screenshot can
   be compared with resvg. On the test phone 14 of the 17 pictures agree. The three patterns

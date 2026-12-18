@@ -41,7 +41,11 @@ pub enum PathVerb {
 
 impl PathVerb {
     fn scaled(self, f: f32) -> PathVerb {
-        let s = |p: Point| Point::new(p.x * f, p.y * f);
+        self.scaled_xy(f, f)
+    }
+
+    fn scaled_xy(self, fx: f32, fy: f32) -> PathVerb {
+        let s = |p: Point| Point::new(p.x * fx, p.y * fy);
         match self {
             PathVerb::MoveTo(p) => PathVerb::MoveTo(s(p)),
             PathVerb::LineTo(p) => PathVerb::LineTo(s(p)),
@@ -380,6 +384,15 @@ impl Path {
     pub fn scaled(&self, factor: f32) -> Path {
         Path {
             verbs: self.verbs.iter().map(|v| v.scaled(factor)).collect(),
+            fill_rule: self.fill_rule,
+        }
+    }
+
+    /// A copy scaled **per axis** about the origin, `sx` across and `sy` down (milestone
+    /// 978): a path stretched with the rectangles and pictures beside it.
+    pub fn scaled_xy(&self, sx: f32, sy: f32) -> Path {
+        Path {
+            verbs: self.verbs.iter().map(|v| v.scaled_xy(sx, sy)).collect(),
             fill_rule: self.fill_rule,
         }
     }

@@ -11,9 +11,9 @@
 //! What is drawn: paths, with their fill rule; strokes, with their width, caps, joins,
 //! miter limit and dashes (expanded into outlines, which is also what lets a stroke take a
 //! gradient); flat colours, linear and radial gradients with any number of stops, their
-//! spread method and their own transform; **patterns**, their tile drawn again as vectors
-//! wherever it repeats over the shape, in any units, `viewBox` and `patternTransform`, for
-//! fills and strokes alike; group opacity; clip paths; masks, by luminance or by alpha;
+//! spread method and their own transform; **patterns**, their tile drawn once at the size it
+//! is shown at and repeated over the shape, in any units, `viewBox` and `patternTransform`,
+//! for fills and strokes alike; group opacity; clip paths; masks, by luminance or by alpha;
 //! groups blending with what is under them (`mix-blend-mode`); filters built from Gaussian
 //! blurs, drop shadows, offsets, floods, merges, `over`, `in` and `out` composites, blends,
 //! colour matrices and component transfers that are straight lines, dilations and erosions,
@@ -26,10 +26,8 @@
 //! decorations and vertical writing — shaped by frus's own text stack, with the fonts the
 //! application has, and drawn as glyph outlines filled, stroked, transformed and clipped like
 //! any other shape. What is not yet: a filter that needs a bitmap over text or over a
-//! bitmap, a pattern so fine that one shape holds thousands of its tiles (a texture, better
-//! drawn as a bitmap), and a `<textPath>` whose path cannot be found — each is skipped, and
-//! named in [`Svg::unsupported`], so an application can say why a picture looks
-//! incomplete.
+//! bitmap, and a `<textPath>` whose path cannot be found — each is skipped, and named in
+//! [`Svg::unsupported`], so an application can say why a picture looks incomplete.
 //!
 //! Masks and filters are layers of the scene: a mask is a layer meeting the masked group
 //! with `DstIn`, a blur a blurred layer, and so on. Filters mix colours in linear light by
@@ -64,8 +62,8 @@ use std::sync::Arc;
 
 use frus_core::{
     Affine, AlignmentGeometry, BlendMode, BoxFit, ClipShape, Color, ColorFilter, FillRule,
-    GradientRamp, ImageFilter, ImageHandle, LayerFilter, Path, Point, Primitive, RampShape, Rect,
-    Scene, Size, TextDirection, TileMode,
+    GradientRamp, ImageFilter, ImageHandle, LayerFilter, LayerTile, LayerTransform, Path, Point,
+    Primitive, RampShape, Rect, Scene, Size, TextDirection, TileMode,
 };
 use usvg::tiny_skia_path;
 
@@ -145,6 +143,17 @@ enum Item {
         image: ImageHandle,
         transform: Affine,
     },
+    /// A shape filled with a pattern: `tile`, in the tile's own coordinates with the tile
+    /// at `rect`, repeated along the tile's axes, taken to the picture's coordinates by
+    /// `to_root`, wherever `outline` (in the picture's coordinates) covers. The renderer
+    /// draws the tile once and repeats the bitmap (milestone 978).
+    Pattern {
+        tile: Vec<Item>,
+        rect: Rect,
+        to_root: Affine,
+        outline: Path,
+        opacity: f32,
+    },
 }
 
 /// What a group's layer does to its pixels, beyond fading and clipping them.
@@ -160,10 +169,6 @@ struct Effect {
     /// Pixels that only shape another group — a mask — and that a tint must not recolour,
     /// or the mask would change with the theme.
     untinted: bool,
-    /// A rectangle, in the picture's coordinates, the group is cut to with a hard edge: a
-    /// pattern's tile. Copies of a tile meet edge to edge, and two soft edges side by side
-    /// would let what is under them show through as a thin seam.
-    cut: Option<Rect>,
 }
 
 impl Effect {
@@ -172,27 +177,9 @@ impl Effect {
         let (sx, sy) = axis_scales(map);
         Effect {
             image: self.image.map(|filter| filter.scaled_xy(sx, sy)),
-            cut: self.cut.map(|cut| map.apply_rect(cut)),
             ..self
         }
     }
-}
-
-/// Whether `map` keeps rectangles rectangles along the axes: no turn, no shear.
-fn axis_aligned(map: Affine) -> bool {
-    let [_, b, c, _, _, _] = map.m;
-    b.abs() < 1e-6 && c.abs() < 1e-6
-}
-
-/// A rectangle as a closed outline.
-fn rect_outline(r: Rect) -> Path {
-    Path::new()
-        .with_fill_rule(FillRule::NonZero)
-        .move_to(Point::new(r.x, r.y))
-        .line_to(Point::new(r.x + r.width, r.y))
-        .line_to(Point::new(r.x + r.width, r.y + r.height))
-        .line_to(Point::new(r.x, r.y + r.height))
-        .close()
 }
 
 /// How much `map` stretches lengths along each of its axes.
@@ -233,27 +220,30 @@ impl Item {
             Item::Group {
                 opacity,
                 clip,
-                mut effect,
+                effect,
                 items,
-            } => {
-                // A turned rectangle is no longer one: cut along its outline instead.
-                let mut clip = clip;
-                if let (Some(cut), false) = (effect.cut, axis_aligned(map)) {
-                    effect.cut = None;
-                    if clip.is_none() {
-                        clip = Some(rect_outline(cut));
-                    }
-                }
-                Item::Group {
-                    opacity,
-                    clip: clip.map(|clip| mapped(&clip, map)),
-                    effect: effect.mapped(map),
-                    items: items.into_iter().map(|item| item.mapped(map)).collect(),
-                }
-            }
+            } => Item::Group {
+                opacity,
+                clip: clip.map(|clip| mapped(&clip, map)),
+                effect: effect.mapped(map),
+                items: items.into_iter().map(|item| item.mapped(map)).collect(),
+            },
             Item::Image { image, transform } => Item::Image {
                 image,
                 transform: transform.then(map),
+            },
+            Item::Pattern {
+                tile,
+                rect,
+                to_root,
+                outline,
+                opacity,
+            } => Item::Pattern {
+                tile,
+                rect,
+                to_root: to_root.then(map),
+                outline: mapped(&outline, map),
+                opacity,
             },
         }
     }
@@ -330,8 +320,6 @@ impl Svg {
 
     /// The SVG features this picture uses that are not drawn yet, by name (`"filter"` — a
     /// filter that needs a bitmap over text or a bitmap, its group then drawn unfiltered —,
-    /// `"pattern"` — a
-    /// pattern whose tiles over one shape are too many to draw, the shape then left out —,
     /// `"image"` — a broken bitmap, or a GIF or WebP one in a build without its decoder —, and
     /// `"text on a path"` — a `<textPath>` whose path cannot be found, its words then left
     /// out, as a browser does): empty when the whole picture is drawn.
@@ -348,6 +336,7 @@ impl Svg {
                     Item::Shape { .. } => 1,
                     Item::Group { items, .. } => count(items),
                     Item::Image { .. } => 0,
+                    Item::Pattern { tile, .. } => count(tile),
                 })
                 .sum()
         }
@@ -457,11 +446,6 @@ fn paint_items(scene: &mut Scene, items: &[Item], place: Affine, tint: Option<Co
             } => {
                 let start = scene.primitives().len();
                 let tint = if effect.untinted { None } else { tint };
-                // A hard-edged cut is the scene's clip rectangle while the group paints.
-                let outer = scene.current_clip();
-                if let Some(cut) = effect.cut {
-                    scene.set_clip(intersect(outer, place.apply_rect(cut)));
-                }
                 paint_items(scene, items, place, tint);
                 let clip_shape = match clip {
                     Some(clip) => ClipShape::Path(mapped(clip, place)),
@@ -476,13 +460,85 @@ fn paint_items(scene: &mut Scene, items: &[Item], place: Affine, tint: Option<Co
                     ..LayerFilter::NONE
                 };
                 wrap(scene, start, *opacity, clip_shape, filter);
-                scene.set_clip(outer);
             }
             Item::Image { image, transform } => {
                 scene.draw_image_mapped(image, transform.then(place), Color::WHITE)
             }
+            Item::Pattern {
+                tile,
+                rect,
+                to_root,
+                outline,
+                opacity,
+            } => paint_pattern(
+                scene,
+                tile,
+                *rect,
+                to_root.then(place),
+                &mapped(outline, place),
+                *opacity,
+                tint,
+            ),
         }
     }
+}
+
+/// A pattern, as one layer: the tile's content, laid out in the tile's coordinates and cut to
+/// the tile, which the renderer draws once and repeats through `to_target` over `outline`
+/// (milestone 978).
+fn paint_pattern(
+    scene: &mut Scene,
+    tile: &[Item],
+    rect: Rect,
+    to_target: Affine,
+    outline: &Path,
+    opacity: f32,
+    tint: Option<Color>,
+) {
+    let [a, b, c, d, ..] = to_target.m;
+    let Some(bounds) = path_bounds(outline) else {
+        return;
+    };
+    if (a * d - b * c).abs() < 1e-9 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let outer = scene.current_clip();
+    let start = scene.primitives().len();
+    scene.set_clip(rect);
+    paint_items(scene, tile, Affine::IDENTITY, tint);
+    let primitives = scene.split_off(start);
+    scene.set_clip(outer);
+    if primitives.is_empty() {
+        return;
+    }
+    scene.push_primitive(Primitive::Layer {
+        primitives,
+        opacity,
+        clip: intersect(outer, bounds),
+        clip_shape: ClipShape::Path(outline.clone()),
+        transform: Some(LayerTransform::new(to_target)),
+        filter: LayerFilter {
+            tile: Some(LayerTile { rect }),
+            ..LayerFilter::NONE
+        },
+        owner: scene.current_owner(),
+    });
+}
+
+/// The box around a path's points, control points included; `None` for a path with none.
+fn path_bounds(path: &Path) -> Option<Rect> {
+    let mut points = path.verbs().iter().flat_map(|verb| match *verb {
+        frus_core::PathVerb::MoveTo(p) | frus_core::PathVerb::LineTo(p) => vec![p],
+        frus_core::PathVerb::QuadTo { ctrl, to } => vec![ctrl, to],
+        frus_core::PathVerb::CubicTo { c1, c2, to } => vec![c1, c2, to],
+        frus_core::PathVerb::Close => vec![],
+    });
+    let first = points.next()?;
+    let (x0, y0, x1, y1) = points.fold(
+        (first.x, first.y, first.x, first.y),
+        |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)),
+    );
+    Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
 }
 
 /// `path` with every point taken through `map` — an affine map of a Bézier's control
@@ -554,7 +610,7 @@ fn color(c: usvg::Color, alpha: f32) -> Color {
 
 /// A paint in the picture's coordinates, for a shape whose own space goes to the
 /// picture's through `to_root`. `None` for what is not drawn.
-fn paint(paint: &usvg::Paint, opacity: f32, to_root: Affine, cx: &mut Cx) -> Option<(Paint, f32)> {
+fn paint(paint: &usvg::Paint, opacity: f32, to_root: Affine) -> Option<(Paint, f32)> {
     let ramp = |base: &usvg::BaseGradient, shape: RampShape| {
         let tile = match base.spread_method() {
             usvg::SpreadMethod::Pad => TileMode::Clamp,
@@ -597,10 +653,8 @@ fn paint(paint: &usvg::Paint, opacity: f32, to_root: Affine, cx: &mut Cx) -> Opt
             ),
             opacity,
         )),
-        usvg::Paint::Pattern(_) => {
-            cx.push("pattern");
-            None
-        }
+        // A pattern is drawn by `pattern_fill`, before any paint is asked for.
+        usvg::Paint::Pattern(_) => None,
     }
 }
 
@@ -756,9 +810,9 @@ fn path_items(path: &usvg::Path, items: &mut Vec<Item>, cx: &mut Cx) {
         };
         let outline = converted(data, to_root, rule);
         if let usvg::Paint::Pattern(pattern) = fill.paint() {
-            return pattern_fill(pattern, fill.opacity().get(), outline, data, to_root, cx);
+            return pattern_fill(pattern, fill.opacity().get(), outline, to_root, cx);
         }
-        let (paint, opacity) = paint(fill.paint(), fill.opacity().get(), to_root, cx)?;
+        let (paint, opacity) = paint(fill.paint(), fill.opacity().get(), to_root)?;
         Some(Item::Shape {
             path: outline,
             paint,
@@ -770,16 +824,9 @@ fn path_items(path: &usvg::Path, items: &mut Vec<Item>, cx: &mut Cx) {
         // An outline crosses itself where the line turns; non-zero fills it whole.
         let shape = converted(&outline, to_root, FillRule::NonZero);
         if let usvg::Paint::Pattern(pattern) = stroke.paint() {
-            return pattern_fill(
-                pattern,
-                stroke.opacity().get(),
-                shape,
-                &outline,
-                to_root,
-                cx,
-            );
+            return pattern_fill(pattern, stroke.opacity().get(), shape, to_root, cx);
         }
-        let (paint, opacity) = paint(stroke.paint(), stroke.opacity().get(), to_root, cx)?;
+        let (paint, opacity) = paint(stroke.paint(), stroke.opacity().get(), to_root)?;
         Some(Item::Shape {
             path: shape,
             paint,
@@ -794,25 +841,21 @@ fn path_items(path: &usvg::Path, items: &mut Vec<Item>, cx: &mut Cx) {
     items.extend(second);
 }
 
-/// The most copies of a pattern's tile one shape draws, and the most shapes all its copies
-/// hold together: past either, the pattern is not drawn and is named `"pattern"`. A tile far
-/// smaller than its shape is a texture, better drawn as a bitmap.
-const PATTERN_TILES: usize = 4096;
-const PATTERN_SHAPES: usize = 20_000;
-
-/// A shape filled with a pattern: the pattern's tile, drawn again at every place it repeats
-/// over the shape, the whole clipped to the shape's `outline` (in the picture's coordinates).
-/// `data` is the shape in its own coordinates, which `to_root` takes to the picture's.
+/// A shape filled with a pattern: the pattern's tile, repeated over the shape, the whole
+/// clipped to the shape's `outline` (in the picture's coordinates).
 ///
 /// As the reference renderer does: the tile's content is in the tile's own coordinates, its
 /// top left at the origin; the tile is placed at the pattern's `x` and `y` through
 /// `patternTransform`, in the shape's coordinates, and repeats every `width` and `height`
 /// along the tile's axes. What a tile draws past its own rectangle is cut off.
+///
+/// The tile is drawn once and its bitmap repeated (milestone 978). Until then a copy of the
+/// tile's shapes was drawn at each place it repeats, and where two copies met between pixels
+/// the background showed through, a faint seam along every tile edge.
 fn pattern_fill(
     pattern: &usvg::Pattern,
     opacity: f32,
     outline: Path,
-    data: &tiny_skia_path::Path,
     to_root: Affine,
     cx: &mut Cx,
 ) -> Option<Item> {
@@ -821,80 +864,13 @@ fn pattern_fill(
         return None;
     }
     let rect = pattern.rect();
-    let (w, h) = (rect.width(), rect.height());
     let tile_to_shape = Affine::translation(rect.x(), rect.y()).then(affine(pattern.transform()));
-    // The shape's extent in the tile's coordinates: the tiles that meet it.
-    let to_tile = tile_to_shape.inverse();
-    let b = data.bounds();
-    let corners = [
-        (b.left(), b.top()),
-        (b.right(), b.top()),
-        (b.left(), b.bottom()),
-        (b.right(), b.bottom()),
-    ]
-    .map(|(x, y)| to_tile.apply(Point::new(x, y)));
-    let fold = |f: fn(f32, f32) -> f32, axis: fn(&Point) -> f32, start: f32| {
-        corners.iter().map(axis).fold(start, f)
-    };
-    let (x0, x1) = (
-        fold(f32::min, |p| p.x, f32::MAX),
-        fold(f32::max, |p| p.x, f32::MIN),
-    );
-    let (y0, y1) = (
-        fold(f32::min, |p| p.y, f32::MAX),
-        fold(f32::max, |p| p.y, f32::MIN),
-    );
-    let (i0, i1) = ((x0 / w).floor() as i64, (x1 / w).ceil() as i64);
-    let (j0, j1) = ((y0 / h).floor() as i64, (y1 / h).ceil() as i64);
-    let tiles = (i1 - i0).max(0) as usize * (j1 - j0).max(0) as usize;
-    if tiles == 0 {
-        return None;
-    }
-    let shapes = count_shapes(&tile).max(1);
-    if tiles > PATTERN_TILES || tiles.saturating_mul(shapes) > PATTERN_SHAPES {
-        cx.push("pattern");
-        return None;
-    }
-    // A tile whose content stays inside its rectangle needs no cut of its own: its copies
-    // go straight into the shape's layer, one layer for the lot.
-    let reach = pattern.root().layer_bounding_box();
-    const SLACK: f32 = 1e-3;
-    let inside = reach.x() >= -SLACK
-        && reach.y() >= -SLACK
-        && reach.right() <= w + SLACK
-        && reach.bottom() <= h + SLACK;
-    let cell_rect = Rect::new(0.0, 0.0, w, h);
-    let mut items = Vec::new();
-    for j in j0..j1 {
-        for i in i0..i1 {
-            let cell = Affine::translation(i as f32 * w, j as f32 * h)
-                .then(tile_to_shape)
-                .then(to_root);
-            let copies = tile.iter().cloned().map(|item| item.mapped(cell));
-            if inside {
-                items.extend(copies);
-            } else if axis_aligned(cell) {
-                let effect = Effect {
-                    cut: Some(cell.apply_rect(cell_rect)),
-                    ..Effect::default()
-                };
-                items.push(Item::layer(effect, None, copies.collect()));
-            } else {
-                // Turned, the copies' soft edges may show a seam where they meet.
-                let outline = mapped(&rect_outline(cell_rect), cell);
-                items.push(Item::layer(
-                    Effect::default(),
-                    Some(outline),
-                    copies.collect(),
-                ));
-            }
-        }
-    }
-    Some(Item::Group {
+    Some(Item::Pattern {
+        tile,
+        rect: Rect::new(0.0, 0.0, rect.width(), rect.height()),
+        to_root: tile_to_shape.then(to_root),
+        outline,
         opacity,
-        clip: Some(outline),
-        effect: Effect::default(),
-        items,
     })
 }
 
@@ -957,16 +933,6 @@ fn blends(items: &[Item]) -> bool {
         }
         _ => false,
     })
-}
-
-fn count_shapes(items: &[Item]) -> usize {
-    items
-        .iter()
-        .map(|item| match item {
-            Item::Shape { .. } | Item::Image { .. } => 1,
-            Item::Group { items, .. } => count_shapes(items),
-        })
-        .sum()
 }
 
 /// How finely a stroke's curves are followed, as if drawn this many times larger than
@@ -1292,12 +1258,13 @@ mod tests {
             <rect width="5" height="5" filter="url(#f)"/>
             <rect x="5" width="5" height="5" fill="url(#p)"/></svg>"##,
         );
-        assert_eq!(svg.unsupported(), &["pattern"]);
-        // The turbulence is drawn as a bitmap (milestone 939); the pattern, ten thousand
-        // tiles for one square, is not drawn.
+        // The turbulence is drawn as a bitmap (milestone 939), and the pattern, ten thousand
+        // tiles for one square, as one tile repeated (milestone 978): nothing is left out.
+        assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
         let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
-        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn.len(), 2);
         assert!(matches!(&drawn[0], Primitive::Image { .. }), "{drawn:?}");
+        assert!(layer(&drawn[1]).0.tile.is_some(), "{drawn:?}");
     }
 
     #[cfg(feature = "bitmap-filters")]
@@ -1403,8 +1370,9 @@ mod tests {
         assert_eq!(svg.unsupported(), &["filter"]);
     }
 
-    /// **A pattern repeats its tile over the shape** (milestone 930): one copy per place the
-    /// tile meets the shape, each at its period, all in one layer cut to the shape.
+    /// **A pattern repeats its tile over the shape** (milestone 930): one layer, cut to the
+    /// shape, holding the tile once, which the renderer repeats every period along the tile's
+    /// axes (milestone 978).
     #[test]
     fn a_pattern_repeats_its_tile_over_the_shape() {
         let svg = parse(
@@ -1414,31 +1382,28 @@ mod tests {
             <rect x="1" y="1" width="4" height="3" fill="url(#p)"/></svg>"##,
         );
         assert!(svg.unsupported().is_empty(), "{:?}", svg.unsupported());
-        // Columns 0 to 2 and rows 0 to 1 meet the rectangle from (1, 1) to (5, 4).
-        assert_eq!(svg.shape_count(), 6);
-        let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
+        assert_eq!(svg.shape_count(), 1, "the tile's one square");
+        // Painted twice the picture's size: the tile is 4 pixels a side on the target.
+        let drawn = painted(&svg, Rect::new(0.0, 0.0, 20.0, 20.0), BoxFit::Fill);
         assert_eq!(drawn.len(), 1, "one layer: {drawn:?}");
-        let (_, clip, tiles) = layer(&drawn[0]);
+        let (filter, clip, tile) = layer(&drawn[0]);
         assert!(matches!(clip, ClipShape::Path(_)), "cut to the shape");
-        let mut origins: Vec<(i32, i32)> = tiles
-            .iter()
-            .map(|p| match p {
-                Primitive::Path { path, .. } => {
-                    let first = match path.verbs()[0] {
-                        frus_core::PathVerb::MoveTo(p) => p,
-                        _ => panic!(),
-                    };
-                    (first.x.round() as i32, first.y.round() as i32)
-                }
-                p => panic!("a tile's square: {p:?}"),
-            })
-            .collect();
-        origins.sort_unstable();
         assert_eq!(
-            origins,
-            [(0, 0), (0, 2), (2, 0), (2, 2), (4, 0), (4, 2)],
-            "every 2 units, from the tile that holds the shape's corner"
+            filter.tile.map(|t| t.rect),
+            Some(Rect::new(0.0, 0.0, 2.0, 2.0)),
+            "a tile of the pattern's period, in its own units"
         );
+        let Primitive::Layer {
+            transform: Some(t),
+            clip,
+            ..
+        } = &drawn[0]
+        else {
+            panic!("{drawn:?}")
+        };
+        assert_eq!(t.affine.m, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], "to the target");
+        assert_eq!(*clip, Rect::new(2.0, 2.0, 8.0, 6.0), "as far as the shape");
+        assert_eq!(tile.len(), 1, "the square, once: {tile:?}");
     }
 
     /// **The parser's late fit of a pattern's content** (`patternContentUnits` in the shape's
@@ -1453,10 +1418,23 @@ mod tests {
             <rect x="2" y="2" width="6" height="4" fill="url(#p)"/></svg>"##,
         );
         let drawn = painted(&svg, Rect::new(0.0, 0.0, 10.0, 10.0), BoxFit::Fill);
-        let (_, _, tiles) = layer(&drawn[0]);
+        let (filter, _, tiles) = layer(&drawn[0]);
         let Primitive::Path { path, .. } = &tiles[0] else {
             panic!("{tiles:?}")
         };
+        // The tile is the shape's box, placed at its corner; its content is in the tile's
+        // own units.
+        assert_eq!(
+            filter.tile.map(|t| t.rect),
+            Some(Rect::new(0.0, 0.0, 6.0, 4.0))
+        );
+        let Primitive::Layer {
+            transform: Some(t), ..
+        } = &drawn[0]
+        else {
+            panic!("{drawn:?}")
+        };
+        assert_eq!(t.affine.m, [1.0, 0.0, 0.0, 1.0, 2.0, 2.0]);
         let points: Vec<Point> = path
             .verbs()
             .iter()
@@ -1472,11 +1450,11 @@ mod tests {
             .iter()
             .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
         assert!(
-            (x0 - 2.0).abs() < 1e-3 && (x1 - 5.0).abs() < 1e-3,
+            x0.abs() < 1e-3 && (x1 - 3.0).abs() < 1e-3,
             "half the box's width: {x0}..{x1}"
         );
         assert!(
-            (y0 - 2.0).abs() < 1e-3 && (y1 - 4.0).abs() < 1e-3,
+            y0.abs() < 1e-3 && (y1 - 2.0).abs() < 1e-3,
             "half its height: {y0}..{y1}"
         );
     }
@@ -1976,7 +1954,9 @@ mod tests {
         for item in items {
             match item {
                 Item::Shape { path, paint, .. } => out.push((path.clone(), paint.clone())),
-                Item::Group { items, .. } => out.extend(shapes(items)),
+                Item::Group { items, .. } | Item::Pattern { tile: items, .. } => {
+                    out.extend(shapes(items))
+                }
                 Item::Image { .. } => {}
             }
         }
