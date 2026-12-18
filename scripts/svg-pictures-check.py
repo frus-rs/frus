@@ -3,9 +3,10 @@
 
 The desktop test `crates/frus-test/tests/svg.rs` draws each picture with frus and with resvg
 and compares them. This does the same with frus running where the desktop test cannot: in a
-browser (and, from a screenshot, anywhere else). The app in `scripts/svg-pictures/` lays the pictures in a grid; this
-cuts a screenshot of it into cells and compares each with resvg's picture, with the desktop
-test's tolerance: fewer than 2 % of the pixels may differ by more than 40 levels on a channel.
+browser (and, from a screenshot, anywhere else). The app in `scripts/svg-pictures/` lays the
+pictures in a grid; this cuts a screenshot of it into cells and compares each with resvg's
+picture, with the desktop test's tolerance: fewer than 2 % of the pixels may differ by more than
+40 levels on a channel.
 
     pip install websocket-client pillow
     cd scripts/svg-pictures
@@ -15,7 +16,8 @@ test's tolerance: fewer than 2 % of the pixels may differ by more than 40 levels
     # in a browser (headless, scale 1, 160-pixel cells): Edge or Chrome, or Firefox
     python3 scripts/svg-pictures-check.py web <site dir> <refs>
     python3 scripts/svg-pictures-check.py firefox <site dir> <refs>
-    # a screenshot taken elsewhere, its cells <cell> pixels a side from (<x>, <y>):
+    # a screenshot taken elsewhere (a phone: see scripts/svg-pictures/README.md), its cells
+    # <cell> pixels a side from (<x>, <y>):
     python3 scripts/svg-pictures-check.py png <screenshot.png> <refs> <cell> <x> <y>
 
 Needs a browser with WebGPU or WebGL 2 for `web`; WEBGL=1 turns WebGPU off, to check WebGL 2. Set
@@ -175,6 +177,8 @@ def main():
     if len(sys.argv) < 4 or sys.argv[1] not in ("web", "firefox", "png"):
         sys.exit(__doc__)
     keep = os.environ.get("KEEP")
+    if keep:
+        os.makedirs(keep, exist_ok=True)
     if sys.argv[1] in ("web", "firefox"):
         shot = (capture_web if sys.argv[1] == "web" else capture_firefox)(sys.argv[2])
         if keep:
