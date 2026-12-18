@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <filter id="f" x="10" y="10" width="80" height="80" filterUnits="userSpaceOnUse">
+        <feFlood flood-opacity="0" result="BackgroundImageFix"/>
+        <feColorMatrix in="SourceAlpha" type="matrix"
+          values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+        <feOffset dx="3" dy="5"/>
+        <feGaussianBlur stdDeviation="4"/>
+        <feComposite in2="hardAlpha" operator="out"/>
+        <feColorMatrix type="matrix"
+          values="0 0 0 0 0.02 0 0 0 0 0.02 0 0 0 0 0.2 0 0 0 0.8 0"/>
+        <feBlend mode="normal" in2="BackgroundImageFix" result="shadow"/>
+        <feBlend mode="normal" in="SourceGraphic" in2="shadow"/>
+      </filter>
+    </defs>
+    <rect x="25" y="25" width="45" height="40" rx="6" fill="#ffeb3b" fill-opacity="0.4"
+          filter="url(#f)"/>
+</svg>

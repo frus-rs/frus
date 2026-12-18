@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+       viewBox="0 0 100 100">
+    <defs>
+      <rect id="tile" width="16" height="16" transform="rotate(45 8 8)"/>
+      <clipPath id="moved">
+        <rect width="30" height="30" transform="translate(15 10)"/>
+      </clipPath>
+      <clipPath id="scaled">
+        <rect x="40" y="5" width="20" height="15" transform="scale(1.5 2)"/>
+      </clipPath>
+      <clipPath id="used">
+        <circle cx="10" cy="10" r="10" transform="translate(10 50) scale(1.5)"/>
+        <use xlink:href="#tile" x="50" y="55" transform="scale(1.2)"/>
+      </clipPath>
+    </defs>
+    <rect width="100" height="100" fill="#e53935" clip-path="url(#moved)"/>
+    <rect width="100" height="100" fill="#1e88e5" clip-path="url(#scaled)"/>
+    <rect width="100" height="100" fill="#43a047" clip-path="url(#used)"/>
+</svg>

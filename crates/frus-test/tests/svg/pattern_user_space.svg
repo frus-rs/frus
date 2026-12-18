@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <pattern id="checks" width="10" height="10" patternUnits="userSpaceOnUse">
+        <rect width="5" height="5" fill="#3949ab"/>
+        <rect x="5" y="5" width="5" height="5" fill="#e53935"/></pattern>
+      <pattern id="turned" href="#checks" patternTransform="translate(3 2) rotate(30)"/>
+    </defs>
+    <rect x="5" y="5" width="50" height="40" fill="url(#checks)"/>
+    <circle cx="65" cy="68" r="28" fill="url(#turned)"/>
+</svg>
