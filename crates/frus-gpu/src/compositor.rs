@@ -82,6 +82,10 @@ struct CompInstance {
     /// region itself for a layer that is not transformed; the box its transformed region
     /// covers, held to its clip, for one that is (milestone 831).
     quad: [f32; 4],
+    /// A pattern's tile, `[x, y, width, height]` in the layer's flat coordinates, whose
+    /// texture is repeated across the clip; a width of nought for every other layer
+    /// (milestone 978).
+    tile: [f32; 4],
 }
 
 #[repr(C)]
@@ -210,6 +214,9 @@ struct LayerComposite {
     /// An application's shader or GPU pass colouring it, through a pipeline of its own
     /// (milestone 792).
     custom: Option<crate::custom::CustomDraw>,
+    /// A pattern's tile, `[x, y, width, height]` in the layer's flat coordinates: its texture
+    /// holds that one tile and is repeated (milestone 978).
+    tile: Option<[f32; 4]>,
 }
 
 /// **The part of the target a layer can draw on**, in whole pixels: its clip, held to the
@@ -1059,6 +1066,7 @@ impl CompositePainter {
                         .quad
                         .or(l.region)
                         .unwrap_or([0.0, 0.0, w.max(1.0), h.max(1.0)]),
+                    tile: l.tile.unwrap_or([0.0; 4]),
                 }
             })
             .collect();
@@ -1208,7 +1216,7 @@ impl CompositePainter {
 }
 
 pub(crate) fn comp_instance_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
         1 => Float32x4,
         2 => Float32x4,
         3 => Float32x4,
@@ -1216,6 +1224,7 @@ pub(crate) fn comp_instance_layout() -> wgpu::VertexBufferLayout<'static> {
         5 => Float32x4,
         6 => Float32x4,
         7 => Float32x4,
+        8 => Float32x4,
     ];
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<CompInstance>() as wgpu::BufferAddress,
@@ -1530,6 +1539,15 @@ impl Painters {
                 ..
             } = primitive
             {
+                if let Some(tile) = filter.tile {
+                    let entry = self.tile_entry(
+                        device, queue, format, primitives, *opacity, *clip, clip_shape, transform,
+                        filter, tile, w, h,
+                    );
+                    layer_draws.insert(scene_index, draws.len()..draws.len() + 1);
+                    draws.push(entry);
+                    continue;
+                }
                 let region = layer_region(*clip, clip_shape, transform, filter, primitives, w, h);
                 let (rw, rh) = region.map_or((w, h), |r| (r.width as u32, r.height as u32));
                 // A shader filling a box and a GPU pass have no content to render first
@@ -1593,6 +1611,7 @@ impl Painters {
                         region: None,
                         quad: None,
                         custom: None,
+                        tile: None,
                     });
                 } else if filter.blend.is_some() {
                     // A layer that blends reads what is under it: the frame is cut at it
@@ -1831,6 +1850,64 @@ impl Painters {
         queue.submit(std::iter::once(encoder.finish()));
     }
 
+    /// **A pattern's tile, ready to be repeated** (milestone 978): its content drawn once into a
+    /// texture a whole number of texels on each side, four to a pixel of the size the layer's
+    /// transform shows the tile at, and the composite draw that repeats it across the clip.
+    ///
+    /// Whole texels so that the tile's edges are the texture's: a shape running to the edge
+    /// of the tile covers the texels along it entirely, and the copies meet without a seam.
+    /// The tile's content is stretched by at most half a texel on each axis to get there.
+    #[allow(clippy::too_many_arguments)]
+    fn tile_entry(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        primitives: &[Primitive],
+        opacity: f32,
+        clip: Rect,
+        clip_shape: &frus_core::ClipShape,
+        transform: &Option<frus_core::LayerTransform>,
+        filter: &LayerFilter,
+        tile: frus_core::LayerTile,
+        w: u32,
+        h: u32,
+    ) -> LayerComposite {
+        let affine = transform.map_or(frus_core::Affine::IDENTITY, |t| t.affine);
+        let [a, b, c, d, ..] = affine.m;
+        // How long the tile's sides are on the target, in pixels, four times over: the
+        // composite averages four by four samples a pixel, each read from its own texel. A
+        // tile too large for that is drawn at fewer texels a pixel.
+        let max_dim = device.limits().max_texture_dimension_2d.min(4096) as f32;
+        let r = tile.rect;
+        let (on_x, on_y) = (r.width * a.hypot(b), r.height * c.hypot(d));
+        let fine = [4.0_f32, 2.0, 1.0]
+            .into_iter()
+            .find(|f| on_x.max(on_y) * f <= max_dim)
+            .unwrap_or(1.0);
+        let side = |length: f32| (length * fine).round().clamp(1.0, max_dim);
+        let (tw, th) = (side(on_x), side(on_y));
+        let (kx, ky) = (tw / r.width.max(1e-6), th / r.height.max(1e-6));
+        let local: Vec<Primitive> = primitives
+            .iter()
+            .map(|p| p.translated(-r.x, -r.y).scaled_xy(kx, ky))
+            .collect();
+        let texture =
+            self.render_group_into(device, queue, format, &local, tw as u32, th as u32, None, 1);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut entry = self.layer_entry(
+            device, queue, format, view, opacity, clip, clip_shape, transform, filter, w, h,
+        );
+        entry.tile = Some([r.x, r.y, r.width, r.height]);
+        // The quad is the clip's box on the target: the tiles reach no further.
+        let x0 = clip.x.max(0.0).floor();
+        let y0 = clip.y.max(0.0).floor();
+        let x1 = (clip.x + clip.width).min(w as f32).ceil();
+        let y1 = (clip.y + clip.height).min(h as f32).ceil();
+        entry.quad = Some([x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)]);
+        entry
+    }
+
     /// Turns one [`Primitive::Layer`] into the composite draw that puts it on the
     /// screen: its clip shape as an SDF kind plus radii, or a rendered coverage mask
     /// for a free path, and the **inverse** of its transform, since the fragment
@@ -1887,6 +1964,7 @@ impl Painters {
             region: None,
             quad: None,
             custom: None,
+            tile: None,
         }
     }
 
@@ -2291,6 +2369,15 @@ impl Painters {
                 ..
             } = primitive
             {
+                if let Some(tile) = filter.tile {
+                    let entry = self.tile_entry(
+                        device, queue, format, inner, *opacity, *clip, clip_shape, transform,
+                        filter, tile, w, h,
+                    );
+                    nested_of.insert(scene_index, nested.len());
+                    nested.push(entry);
+                    continue;
+                }
                 let region = layer_region(*clip, clip_shape, transform, filter, inner, w, h);
                 let (rw, rh) = region.map_or((w, h), |r| (r.width as u32, r.height as u32));
                 let bare = custom_only(filter, inner);

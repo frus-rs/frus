@@ -73,6 +73,7 @@ struct InstanceInput {
     @location(5) radii: vec4<f32>,   // rrect radii: tl, tr, br, bl
     @location(6) region: vec4<f32>,  // where the texture lies: x, y, width, height (px)
     @location(7) quad: vec4<f32>,    // where the quad is drawn: x, y, width, height (px)
+    @location(8) tile: vec4<f32>,    // a pattern's tile: x, y, width, height (flat px); width 0: none
 };
 
 struct VertexOutput {
@@ -86,6 +87,7 @@ struct VertexOutput {
     @location(6) @interpolate(flat) shape: vec4<f32>,
     @location(7) @interpolate(flat) radii: vec4<f32>,
     @location(8) @interpolate(flat) region: vec4<f32>,
+    @location(9) @interpolate(flat) tile: vec4<f32>,
 };
 
 @vertex
@@ -109,6 +111,7 @@ fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
     out.inv_tr = inst.inv_tr_op.xy;
     out.shape = inst.shape;
     out.radii = inst.radii;
+    out.tile = inst.tile;
     return out;
 }
 
@@ -127,6 +130,31 @@ fn corner_radius(p: vec2<f32>, radii: vec4<f32>) -> f32 {
         return select(radii.w, radii.x, p.y < 0.0); // left: top → tl, bottom → bl
     }
     return select(radii.z, radii.y, p.y < 0.0);     // right: top → tr, bottom → br
+}
+
+// A pattern's tile over the screen pixel centred on `p` (milestone 978): the average of a
+// 4 by 4 grid of samples across the pixel, each taken through the layer's inverse transform to
+// the tile it falls in and read from the nearest texel of a texture drawn four times finer than
+// the screen. That is the pixel's coverage, as a browser's repeating bitmap gives it, without
+// the blur of reading a bitmap whose texels lie between the pixels, and with the texels
+// **wrapping** round at every edge of the tile, so the copies meet without a seam.
+fn tile_sample(p: vec2<f32>, inv_lin: vec4<f32>, inv_tr: vec2<f32>, tile: vec4<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(tex, 0));
+    let fsize = vec2<f32>(size);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 4; j = j + 1) {
+        for (var i = 0; i < 4; i = i + 1) {
+            let q = p + (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5, 0.5)) / 4.0 - vec2<f32>(0.5, 0.5);
+            let src = vec2<f32>(
+                inv_lin.x * q.x + inv_lin.z * q.y + inv_tr.x,
+                inv_lin.y * q.x + inv_lin.w * q.y + inv_tr.y,
+            );
+            let uv = fract((src - tile.xy) / max(tile.zw, vec2<f32>(1e-6, 1e-6)));
+            let texel = min(vec2<i32>(uv * fsize), size - vec2<i32>(1, 1));
+            sum = sum + textureLoad(tex, texel, 0);
+        }
+    }
+    return sum / 16.0;
 }
 
 // linear -> sRGB. The inverse of what the sampler already did for us; needed
@@ -326,12 +354,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         in.inv_lin.y * p.x + in.inv_lin.w * p.y + in.inv_tr.y,
     );
     // The texture holds the region, from its corner.
-    let src_uv = (src_px - in.region.xy) / in.region.zw;
+    let region_uv = (src_px - in.region.xy) / in.region.zw;
+    // Or, for a pattern, one tile, repeated along the tile's axes (milestone 978): the
+    // position within the tile it falls in. The texture has a single level, so the jump
+    // in the sampling position at a tile's edge picks no other.
+    let tiled = in.tile.z > 0.0;
+    let tile_uv = fract((src_px - in.tile.xy) / max(in.tile.zw, vec2<f32>(1e-6, 1e-6)));
+    let src_uv = select(region_uv, tile_uv, tiled);
 
-    // Outside the texture after counter-rotation: nothing, a transparent edge.
-    let in_bounds = f32(
+    // Outside the texture after counter-rotation: nothing, a transparent edge. A tile
+    // reaches everywhere.
+    let in_bounds = select(f32(
         src_uv.x >= 0.0 && src_uv.x <= 1.0 && src_uv.y >= 0.0 && src_uv.y <= 1.0
-    );
+    ), 1.0, tiled);
     // Clip coverage, tested on the screen pixel and **inscribed** in `clip`: a hard
     // rectangle (kind 0), rounded corners (kind 1) or an ellipse (kind 2). The curved
     // shapes are antialiased over roughly 1 px through the signed distance.
@@ -367,7 +402,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The coverage mask: solid white outside ClipPath → a neutral multiplication.
     let mask_a = textureSample(mask, samp, in.uv).a;
     let inside_clip = clip_cov * mask_a;
-    let sample = textureSample(tex, samp, src_uv);
+    var sample = textureSample(tex, samp, src_uv);
+    if (tiled) {
+        sample = tile_sample(p, in.inv_lin, in.inv_tr, in.tile);
+    }
     // What is under the layer, read here, ahead of any branch: a blend needs it.
     let under = textureSample(under_tex, samp, in.uv);
     // The group opacity and every coverage term, as one factor.

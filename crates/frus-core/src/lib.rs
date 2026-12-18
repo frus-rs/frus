@@ -56,8 +56,8 @@ pub use decoration_image::{
 };
 pub use device::{ButtonEdge, Cutout, DeviceFrame, DeviceInsets, DeviceProfile, SideButton};
 pub use filter::{
-    Backdrop, BlendMode, ColorFilter, FractionalMask, ImageFilter, LayerFilter, MaskShader,
-    ShaderMask,
+    Backdrop, BlendMode, ColorFilter, FractionalMask, ImageFilter, LayerFilter, LayerTile,
+    MaskShader, ShaderMask,
 };
 pub use geometry::{
     fits, Affine, Alignment, AlignmentDirectional, AlignmentGeometry, Insets, InsetsDirectional,

@@ -960,8 +960,8 @@ pub use frus_core::{
 };
 /// What a layer does at compositing, for painting a scene by hand.
 pub use frus_core::{
-    FillRule, GradientRamp, LayerFilter, LayerTransform, MaskShader, PathGradient, RampShape,
-    Stroke, TextBlock,
+    FillRule, GradientRamp, LayerFilter, LayerTile, LayerTransform, MaskShader, PathGradient,
+    RampShape, Stroke, TextBlock,
 };
 /// The three gradients and how they tile.
 pub use frus_core::{Gradient, RadialGradient, SweepGradient, TileMode};

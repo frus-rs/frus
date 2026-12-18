@@ -424,17 +424,20 @@ fn text_layout_features_match_the_reference_in_the_same_font() {
     }
 }
 
-/// **Patterns** (milestone 930): a tile drawn again wherever it repeats over the shape, cut to
+/// **Patterns** (milestones 930 and 978): a tile drawn once and repeated over the shape, cut to
 /// the shape.
 ///
 /// The reference draws a tile once into a bitmap of whole pixels and repeats the bitmap, so a
-/// tile 25.6 pixels wide repeats every 26 and drifts from where it belongs; frus repeats the
-/// vectors at the exact period. Every tile here is a whole number of pixels on the canvas
-/// (the picture is drawn 1.6 times its units) so the two agree. A checkerboard in the picture's units over a rectangle, and the same tile turned
-/// by `patternTransform` over a circle.
+/// tile 25.6 pixels wide repeats every 26 and drifts from where it belongs; frus repeats its
+/// tile at the exact period. Every tile here is a whole number of pixels on the canvas (the
+/// picture is drawn 1.6 times its units) so the two agree. A pattern is a layer in frus, so the
+/// reference is laid on white in linear light.
+///
+/// A checkerboard in the picture's units over a rectangle, and the same tile turned by
+/// `patternTransform` over a circle.
 #[test]
 fn patterns_in_user_space_straight_and_turned() {
-    matches_the_reference(
+    matches_the_reference_in_linear_light(
         "pattern_user_space",
         include_str!("svg/pattern_user_space.svg"),
     );
@@ -446,7 +449,7 @@ fn patterns_in_user_space_straight_and_turned() {
 /// into the tile.
 #[test]
 fn patterns_sized_by_their_shape_and_by_a_view_box() {
-    matches_the_reference(
+    matches_the_reference_in_linear_light(
         "pattern_bounding_box",
         include_str!("svg/pattern_bounding_box.svg"),
     );
@@ -455,7 +458,7 @@ fn patterns_sized_by_their_shape_and_by_a_view_box() {
 /// **A tile's content past its rectangle is cut off**, and a pattern paints a stroke too.
 #[test]
 fn a_pattern_cuts_its_tile_and_paints_a_stroke() {
-    matches_the_reference(
+    matches_the_reference_in_linear_light(
         "pattern_overflow_stroke",
         include_str!("svg/pattern_overflow_stroke.svg"),
     );
@@ -531,4 +534,52 @@ fn pixel_filters_drawn_as_bitmaps() {
 #[test]
 fn morphology_dilates_and_erodes() {
     matches_the_reference("morphology", include_str!("svg/morphology.svg"));
+}
+
+/// **A pattern meets itself without a seam** (milestone 978, #575): a tile filled whole, shown
+/// at a scale where every one of its edges falls between pixels, fills its shape with its own
+/// colour and nothing else: square or not, straight or turned.
+///
+/// A tile that is not square is stretched by a different amount along each axis to fill a
+/// whole number of pixels on each, and its shapes must stretch with it: a path scaled by the
+/// average of the two left the last row of the tile part-covered, a line along every edge.
+///
+/// The tiles used to be drawn as copies of their shapes, and where two copies met inside a
+/// pixel each covered part of it: the white underneath showed through, a pale line along every
+/// edge. On a phone at scale 2.55 every pattern was ruled with them.
+#[test]
+fn a_pattern_has_no_seam_between_its_tiles() {
+    for (w, h, turn) in [
+        ("3", "3", ""),
+        ("2.4", "3", ""),
+        ("3", "3", r#" patternTransform="rotate(30)""#),
+    ] {
+        let source = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
+              <defs><pattern id="p" width="{w}" height="{h}" patternUnits="userSpaceOnUse"{turn}>
+                <rect width="{w}" height="{h}" fill="#e53935"/></pattern></defs>
+              <rect x="10" y="10" width="140" height="140" fill="url(#p)"/></svg>"##
+        );
+        // 153 pixels for 160 units: a tile 3 units a side is 2.87 pixels, drawn at 3; one 2.4
+        // units wide is 2.30, drawn at 2, squeezed across and stretched down.
+        let Some(ours) = painted_at(&source, 153) else {
+            return;
+        };
+        let red = [0xe5, 0x39, 0x35];
+        for y in 12..140 {
+            for x in 12..140 {
+                let p = ours.pixel(x, y);
+                let off = (0..3).map(|i| p[i].abs_diff(red[i])).max().unwrap();
+                assert!(
+                    off <= 2,
+                    "a seam at ({x}, {y}): {p:?}, the tile {w} by {h}, {}",
+                    if turn.is_empty() {
+                        "straight"
+                    } else {
+                        "turned"
+                    }
+                );
+            }
+        }
+    }
 }

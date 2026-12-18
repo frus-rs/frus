@@ -620,6 +620,24 @@ pub struct LayerFilter {
     /// **A picture the application draws on the GPU itself** (milestone 792): the layer is
     /// that picture, composited like an image, clipped and transformed like any layer.
     pub external: Option<Box<crate::ExternalPass>>,
+    /// **The layer is one tile of a pattern** (milestone 978): its content is drawn once,
+    /// and repeated across its clip shape. See [`LayerTile`].
+    pub tile: Option<LayerTile>,
+}
+
+/// **One tile of a pattern**, repeated over a layer's clip (milestone 978): what an SVG
+/// `<pattern>` fills a shape with.
+///
+/// The layer's content is the tile's, laid out flat with the tile at `rect`. The renderer draws
+/// it once, into a bitmap a whole number of pixels on each side at the size the layer's
+/// transform shows it at, and the layer's composite repeats that bitmap along the tile's axes,
+/// through the transform, wherever the clip shape covers. Drawing a copy of the tile's shapes
+/// at each place instead leaves a faint seam wherever two copies meet between pixels, each
+/// covering part of the pixel they share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerTile {
+    /// The tile, in the coordinates the layer's content is laid out in.
+    pub rect: Rect,
 }
 
 impl LayerFilter {
@@ -633,6 +651,7 @@ impl LayerFilter {
         blend: None,
         shader: None,
         external: None,
+        tile: None,
     };
 
     /// `true` when this layer asks for no effect, so compositing can take its
@@ -645,6 +664,7 @@ impl LayerFilter {
             && self.blend.is_none()
             && self.shader.is_none()
             && self.external.is_none()
+            && self.tile.is_none()
     }
 
     /// Folds `other` into this filter, keeping what is already set.
@@ -666,10 +686,12 @@ impl LayerFilter {
     ///
     /// A shader or a GPU pass shares with nothing but nothing either: what it paints is
     /// the layer's colour, and an effect beside it would apply before or after it
-    /// depending on which widget it came from.
+    /// depending on which widget it came from. Nor does a pattern's tile, whose content is
+    /// repeated: a filter beside it would apply to one tile or to all of them.
     pub fn merge(self, other: LayerFilter) -> Option<LayerFilter> {
-        let blended =
-            |f: &LayerFilter| f.blend.is_some() || f.shader.is_some() || f.external.is_some();
+        let blended = |f: &LayerFilter| {
+            f.blend.is_some() || f.shader.is_some() || f.external.is_some() || f.tile.is_some()
+        };
         if (blended(&self) && !other.is_none()) || (blended(&other) && !self.is_none()) {
             return None;
         }
@@ -692,6 +714,7 @@ impl LayerFilter {
             blend: self.blend.or(other.blend),
             shader: self.shader.or(other.shader),
             external: self.external.or(other.external),
+            tile: self.tile.or(other.tile),
         })
     }
 
@@ -712,6 +735,9 @@ impl LayerFilter {
             blend: self.blend,
             shader: self.shader.map(|s| Box::new((*s).scaled_xy(sx, sy))),
             external: self.external.map(|e| Box::new((*e).scaled_xy(sx, sy))),
+            tile: self.tile.map(|t| LayerTile {
+                rect: t.rect.scale_xy(sx, sy),
+            }),
         }
     }
 
@@ -725,6 +751,9 @@ impl LayerFilter {
             }),
             shader: self.shader.map(|s| Box::new((*s).translated(dx, dy))),
             external: self.external.map(|e| Box::new((*e).translated(dx, dy))),
+            tile: self.tile.map(|t| LayerTile {
+                rect: t.rect.translate(dx, dy),
+            }),
             ..self
         }
     }
