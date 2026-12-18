@@ -22,8 +22,11 @@
 //! — sampled once a frame. Tracking moves a character and those after it on its line, as the
 //! reference player does. Selectors run by expressions or at random, and the animator
 //! properties other than position, anchor, scale, skew, rotation, opacity, fill colour and
-//! tracking (the stroke's, 3D turns) are not drawn; [`Animation::unsupported`] names what an
-//! animation uses that is not.
+//! tracking (the stroke's, 3D turns) are not drawn. Nor are the even-odd fill rule (every shape
+//! is filled non-zero) and masks beyond one added or several intersected: masks that add up,
+//! subtract or differ, and inverted, faded or expanded ones are drawn as plain clips. A
+//! gradient's own opacity, which velato leaves out, is folded into its opacity stops when the
+//! file is read. [`Animation::unsupported`] names what an animation uses that is not drawn.
 
 #![deny(missing_docs)]
 

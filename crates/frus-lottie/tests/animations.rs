@@ -177,6 +177,26 @@ fn a_gradient_fill_is_a_ramp_across_its_shape() {
 }
 
 #[test]
+fn a_gradients_own_opacity_fades_its_stops() {
+    let shapes = r#"{"ty":"rc","nm":"r","d":1,"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[20,20]},"r":{"a":0,"k":0}},
+        {"ty":"gf","nm":"g","o":{"a":0,"k":50},"r":1,"t":1,"s":{"a":0,"k":[-10,0]},"e":{"a":0,"k":[10,0]},
+         "g":{"p":2,"k":{"a":0,"k":[0,0,0,0,1,1,1,1]}}}"#;
+    let a =
+        Animation::parse(animation(shapes, [50.0, 50.0], [50.0, 50.0], 100.0).as_bytes()).unwrap();
+    let drawn = paths(&painted(&a, 0.0));
+    let Primitive::Path {
+        gradient: Some(PathGradient::Ramp(ramp)),
+        ..
+    } = &drawn[0]
+    else {
+        panic!("a ramp: {drawn:?}")
+    };
+    for stop in &ramp.stops {
+        assert!((stop.1.a - 0.5).abs() < 0.01, "{:?}", ramp.stops);
+    }
+}
+
+#[test]
 fn a_faded_layer_is_painted_faded() {
     let a =
         Animation::parse(animation(SQUARE, [50.0, 50.0], [50.0, 50.0], 50.0).as_bytes()).unwrap();
