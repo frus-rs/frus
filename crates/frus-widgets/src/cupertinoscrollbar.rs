@@ -249,7 +249,8 @@ mod tests {
     #[test]
     fn the_apple_bar_lingers_longer() {
         let _phone = phone();
-        let theme = Theme::light();
+        // Not an Apple theme, or the plain bar would be the Apple one too (as it is on a Mac).
+        let theme = Theme::light().with_platform(TargetPlatform::Android);
         let opacity_after = |root: Box<dyn Widget<()>>, seconds: f32| {
             let mut rt = Runtime::default();
             let ui = build_ui(&root, Size::new(W, H), &rt, &theme);
