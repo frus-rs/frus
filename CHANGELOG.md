@@ -13,11 +13,17 @@ any release may break.
 
 ## [Unreleased]
 
-- **A Lottie gradient's own opacity is drawn** (J975, #304). velato left out a gradient fill's
-  or stroke's opacity, so a gradient meant to fade drew opaque. frus now multiplies the
-  gradient's opacity stops by it when the file is read, keyframe by keyframe when it is
-  animated. `Animation::unsupported()` also names the even-odd fill rule and the masks drawn as
-  plain clips (added together, subtracted, inverted, faded or expanded).
+- **frus's copy of velato** (J976, #304). Lottie files are now read by `frus-velato`, a copy
+  of velato 0.12 imported as `velato`, as `frus-cosmic-text` is for cosmic-text. Its changes
+  are listed in its README and marked `frus` in its source:
+  - the even-odd fill rule;
+  - a gradient's own opacity, animated or not (J975 had folded it into the gradient's stops);
+  - a radial gradient's highlight, which places its focal point;
+  - masks in every mode (added together, subtracted, intersected), inverted, faded and
+    expanded, where velato clipped to each mask's path. A mask whose mode is none no longer
+    hides anything.
+
+  velato's vello backend is left out. The renderer gives `RenderSink::draw` the fill rule.
 - **Lottie animations checked against the reference player** (J975, #304).
   `scripts/lottie-frames/` draws animations at four frames in a grid, and
   `scripts/lottie-frames-check.py` compares them with lottie-web in the same headless browser.

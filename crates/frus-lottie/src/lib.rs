@@ -7,12 +7,14 @@
 //! painted into a [`Scene`] at any size ([`Animation::paint`]). Nothing is rasterised: every
 //! shape is a [`Path`] the renderer tessellates at the size shown.
 //!
-//! [velato] reads the file and evaluates a frame — the layers, their transforms, the shapes and
-//! their animated properties — and draws it through a trait this crate implements over the
-//! scene: fills, strokes (expanded into outlines: widths, caps, joins, dashes), flat colours and
-//! linear and radial gradients, layer opacity, clips and masks, and the blend modes of mattes,
-//! and image layers: a PNG or JPEG embedded in the file is decoded once, when it is parsed, and
-//! one the file names beside it is the application's to give ([`Animation::with_image`]).
+//! [velato] (frus's copy of it, `frus-velato`) reads the file and evaluates a frame — the
+//! layers, their transforms, the shapes and their animated properties — and draws it through a
+//! trait this crate implements over the scene: fills, strokes (expanded into outlines: widths,
+//! caps, joins, dashes), flat colours and linear and radial gradients (with their own opacity
+//! and a radial one's highlight), both fill rules, layer opacity, masks in every mode (inverted,
+//! faded or expanded too), the blend modes of mattes, and image layers: a PNG or JPEG embedded
+//! in the file is decoded once, when it is parsed, and one the file names beside it is the
+//! application's to give ([`Animation::with_image`]).
 //! Text layers are laid out by frus's own text stack, with the fonts the application has,
 //! and drawn as the glyph outlines of each text document — its size, font, justification,
 //! line height, tracking, fill and stroke, in a paragraph box or not, a keyframed document
@@ -22,11 +24,8 @@
 //! — sampled once a frame. Tracking moves a character and those after it on its line, as the
 //! reference player does. Selectors run by expressions or at random, and the animator
 //! properties other than position, anchor, scale, skew, rotation, opacity, fill colour and
-//! tracking (the stroke's, 3D turns) are not drawn. Nor are the even-odd fill rule (every shape
-//! is filled non-zero) and masks beyond one added or several intersected: masks that add up,
-//! subtract or differ, and inverted, faded or expanded ones are drawn as plain clips. A
-//! gradient's own opacity, which velato leaves out, is folded into its opacity stops when the
-//! file is read. [`Animation::unsupported`] names what an animation uses that is not drawn.
+//! tracking (the stroke's, 3D turns) are not drawn; [`Animation::unsupported`] names what an
+//! animation uses that is not.
 
 #![deny(missing_docs)]
 
@@ -506,6 +505,7 @@ impl RenderSink for Sink<'_> {
     fn draw(
         &mut self,
         stroke: Option<&fixed::Stroke>,
+        fill: peniko::Fill,
         transform: kurbo::Affine,
         brush: &fixed::Brush,
         shape: &impl Shape,
@@ -524,7 +524,12 @@ impl RenderSink for Sink<'_> {
                 ),
                 to_screen,
             ),
-            None => converted(shape.path_elements(tolerance), to_screen),
+            None => {
+                converted(shape.path_elements(tolerance), to_screen).with_fill_rule(match fill {
+                    peniko::Fill::EvenOdd => FillRule::EvenOdd,
+                    peniko::Fill::NonZero => FillRule::NonZero,
+                })
+            }
         };
         match brush {
             peniko::Brush::Solid(c) => self.scene.fill_path(&path, color(*c)),

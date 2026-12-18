@@ -72,7 +72,7 @@ frus is four layers of crates. **Dependencies only point downward.** Nothing bel
 
 **`frus-image`** — PNG/JPEG decode to `ImageData`, GIF/WebP/AVIF behind the `gif`/`webp`/`avif` features (AVIF through rav1d, not on the web or 32-bit ARM), and every frame of an animated GIF, WebP or PNG (`decode_frames_at`). Deliberately narrow: fewer formats on by default, smaller dependency tree.
 
-**`frus-lottie`** — Lottie animations evaluated by velato (no vello) and drawn as frus paths through its `RenderSink`; older files normalised first. Behind the `lottie` feature, off by default.
+**`frus-lottie`** — Lottie animations evaluated by frus's copy of velato (`frus-velato`: fill rules, mask modes, gradient opacity and highlight; no vello) and drawn as frus paths through its `RenderSink`; older files normalised first. Behind the `lottie` feature, off by default.
 
 **`frus-svg`** — SVG pictures parsed by usvg and drawn as frus paths (fills, expanded strokes, gradient ramps, clipped layers), so they stay sharp at any size. Behind the `svg` feature, off by default.
 

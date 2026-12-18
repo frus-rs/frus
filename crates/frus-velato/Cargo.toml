@@ -1,0 +1,26 @@
+[package]
+name = "frus-velato"
+description = "frus's copy of velato (Lottie animations parsed and drawn through a sink), with fill rules, mask modes and gradient opacity"
+# velato's own edition, kept as it is.
+edition = "2024"
+rust-version.workspace = true
+version.workspace = true
+# velato's own licence, kept as it is.
+license = "Apache-2.0 OR MIT"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/frus-velato"
+keywords = ["2d", "vector-graphics", "animation", "lottie"]
+categories = ["rendering", "graphics"]
+
+[lib]
+# Imported as `velato`, so the code that uses it reads as it would with the original.
+name = "velato"
+
+[dependencies]
+kurbo = "0.13.0"
+peniko = "0.6.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+serde_repr = "0.1.20"

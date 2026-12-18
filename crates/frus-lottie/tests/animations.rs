@@ -197,6 +197,43 @@ fn a_gradients_own_opacity_fades_its_stops() {
 }
 
 #[test]
+fn a_radial_gradients_highlight_moves_its_focal_point() {
+    // Centred on the shape, 10 units across, its highlight half way along the start-to-end
+    // direction: the ramp starts 5 units right of the centre, (55, 50) on the screen.
+    let shapes = r#"{"ty":"rc","nm":"r","d":1,"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[20,20]},"r":{"a":0,"k":0}},
+        {"ty":"gf","nm":"g","o":{"a":0,"k":100},"r":1,"t":2,"s":{"a":0,"k":[0,0]},"e":{"a":0,"k":[10,0]},
+         "h":{"a":0,"k":50},"a":{"a":0,"k":0},
+         "g":{"p":2,"k":{"a":0,"k":[0,0,0,0,1,1,1,1]}}}"#;
+    let a =
+        Animation::parse(animation(shapes, [50.0, 50.0], [50.0, 50.0], 100.0).as_bytes()).unwrap();
+    let drawn = paths(&painted(&a, 0.0));
+    let Primitive::Path {
+        gradient: Some(PathGradient::Ramp(ramp)),
+        ..
+    } = &drawn[0]
+    else {
+        panic!("a ramp: {drawn:?}")
+    };
+    assert!(ramp.t_at(Point::new(55.0, 50.0)).unwrap() < 0.01);
+    assert!(
+        ramp.t_at(Point::new(50.0, 50.0)).unwrap() > 0.2,
+        "the centre is not the start"
+    );
+}
+
+#[test]
+fn an_even_odd_fill_keeps_its_rule() {
+    let shapes = SQUARE.replace(r#""r":1}"#, r#""r":2}"#);
+    let a =
+        Animation::parse(animation(&shapes, [50.0, 50.0], [50.0, 50.0], 100.0).as_bytes()).unwrap();
+    let drawn = paths(&painted(&a, 0.0));
+    let Primitive::Path { path, .. } = &drawn[0] else {
+        unreachable!()
+    };
+    assert_eq!(path.fill_rule(), FillRule::EvenOdd);
+}
+
+#[test]
 fn a_faded_layer_is_painted_faded() {
     let a =
         Animation::parse(animation(SQUARE, [50.0, 50.0], [50.0, 50.0], 50.0).as_bytes()).unwrap();

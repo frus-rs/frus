@@ -27,6 +27,11 @@ WEBGL=1 python3 scripts/lottie-frames-check.py ...   # frus through WebGL 2
 A cell fails when more than 2 % of its pixels differ by more than 40 levels on a channel.
 `KEEP=<dir>` keeps both screenshots and the cells that differ.
 
-`Animation::unsupported()` names what frus does not draw of an animation. A cell that fails
-for one of those reasons is expected to fail. frus also blends translucent colours in linear
-light, while the reference blends them in sRGB, so a translucent stroke can come out paler.
+Some cells are expected to fail:
+- a cell that uses something `Animation::unsupported()` names, which frus does not draw;
+- a translucent colour: frus blends translucent colours in linear light and the reference
+  player blends them in sRGB, so a translucent stroke can come out paler;
+- an inverted mask on a layer that is not at the composition's origin. lottie-web's SVG
+  renderer builds the inverted mask's rectangle in the layer's own space, so it misses the
+  content and the mask acts as if it were not inverted. frus inverts in the composition's
+  space, as lottie-web's canvas renderer does (milestone 976).
