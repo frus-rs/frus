@@ -286,6 +286,9 @@ pub(crate) struct Pose {
     pub scale: [f64; 2],
     /// In degrees, clockwise.
     pub rotation: f64,
+    /// The skew, in degrees, and the axis it is along, in degrees from `x`.
+    pub skew: f64,
+    pub skew_axis: f64,
     /// In percent.
     pub opacity: f64,
     /// Its fill colour, `None` for the document's.
@@ -293,10 +296,10 @@ pub(crate) struct Pose {
 }
 
 /// The properties of an animator a character takes a share of.
-pub(crate) const PROPERTIES: &[&str] = &["p", "a", "s", "r", "o", "fc"];
+pub(crate) const PROPERTIES: &[&str] = &["p", "a", "s", "r", "o", "fc", "sk", "sa", "t"];
 
 /// The properties an animator may hold that are not drawn.
-pub(crate) const UNDRAWN: &[&str] = &["sk", "sa", "rx", "ry", "t", "sc", "sw", "fh", "fs", "fb"];
+pub(crate) const UNDRAWN: &[&str] = &["rx", "ry", "sc", "sw", "fh", "fs", "fb"];
 
 /// The pose of a character the animators give `shares` (one per animator, in order), with
 /// `base_fill` the document's fill colour.
@@ -311,6 +314,8 @@ pub(crate) fn pose(
         anchor: [0.0, 0.0],
         scale: [100.0, 100.0],
         rotation: 0.0,
+        skew: 0.0,
+        skew_axis: 0.0,
         opacity: 100.0,
         fill: None,
     };
@@ -340,6 +345,11 @@ pub(crate) fn pose(
         if props.get("r").is_some() {
             pose.rotation += at("r", &[0.0])[0] * m;
         }
+        // A share of the skew and of its axis, as the reference player takes them.
+        if props.get("sk").is_some() {
+            pose.skew += at("sk", &[0.0])[0] * m;
+            pose.skew_axis += at("sa", &[0.0])[0] * m;
+        }
         if props.get("o").is_some() {
             pose.opacity += (at("o", &[100.0])[0] - 100.0) * m;
         }
@@ -359,6 +369,25 @@ pub(crate) fn pose(
     }
     pose.opacity = pose.opacity.clamp(0.0, 100.0);
     pose
+}
+
+/// **Tracking** the animators give a character with `shares`: room added after it, in the
+/// text's units, which moves it and every character after it on its line.
+pub(crate) fn tracking(animators: &[&Value], shares: &[f64], frame: f64) -> f64 {
+    animators
+        .iter()
+        .zip(shares)
+        .filter_map(|(animator, m)| {
+            let t = animator.get("a")?.get("t")?;
+            Some(value_at(Some(t), frame, &[0.0])[0] * m)
+        })
+        .sum()
+}
+
+/// The tracking of the animators, all of it: what a centred line's first character is moved
+/// back by, as the reference player moves it.
+pub(crate) fn full_tracking(animators: &[&Value], frame: f64) -> f64 {
+    tracking(animators, &vec![1.0; animators.len()], frame)
 }
 
 #[cfg(test)]
@@ -467,6 +496,7 @@ mod tests {
         assert_eq!(p.offset, [0.0, -10.0]);
         assert_eq!(p.scale, [150.0, 150.0]);
         assert_eq!(p.rotation, 45.0);
+        assert_eq!((p.skew, p.skew_axis), (0.0, 0.0));
         assert_eq!(p.opacity, 50.0);
         assert_eq!(p.fill, Some([0.5, 0.0, 0.5]));
         // None of it: the character as it was.
@@ -474,5 +504,18 @@ mod tests {
         assert_eq!(still.offset, [0.0, 0.0]);
         assert_eq!(still.opacity, 100.0);
         assert_eq!(still.fill, Some([0.0, 0.0, 1.0]));
+    }
+
+    /// **Skew and tracking are shared out too**: half of a 30° skew along a 90° axis, and half
+    /// of 10 units of tracking, summed over the animators.
+    #[test]
+    fn skew_and_tracking_are_shared_out() {
+        let skew = json!({"a": {"sk": {"a": 0, "k": 30}, "sa": {"a": 0, "k": 90}}});
+        let p = pose(&[&skew], &[0.5], 0.0, None);
+        assert_eq!((p.skew, p.skew_axis), (15.0, 45.0));
+        let track = json!({"a": {"t": {"a": 0, "k": 10}}});
+        assert_eq!(tracking(&[&track, &track], &[0.5, 1.0], 0.0), 15.0);
+        assert_eq!(tracking(&[&skew], &[1.0], 0.0), 0.0, "no tracking: none");
+        assert_eq!(full_tracking(&[&track], 0.0), 10.0);
     }
 }

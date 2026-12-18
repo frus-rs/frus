@@ -328,7 +328,7 @@ fn a_character_scales_about_its_middle() {
 }
 
 /// **What a text layer's animators use that is not drawn is named**: a selector run by an
-/// expression, randomness, and properties such as skew; the rest is drawn.
+/// expression, randomness, and properties such as the stroke's width; the rest is drawn.
 #[test]
 fn what_text_animators_use_that_is_not_drawn_is_named() {
     let expression = r#"{"s":{"t":1},"a":{"o":{"a":0,"k":0}}}"#;
@@ -336,12 +336,52 @@ fn what_text_animators_use_that_is_not_drawn_is_named() {
         Animation::parse(animation(&animated("A", expression), [10.0, 100.0]).as_bytes()).unwrap();
     assert_eq!(a.unsupported(), ["text animator selector"]);
     assert_eq!(shown(&a, 0.0).len(), 1, "drawn without it");
-    let skew = r#"{"s":{"t":0},"a":{"sk":{"a":0,"k":20},"o":{"a":0,"k":50}}}"#;
-    let a = Animation::parse(animation(&animated("A", skew), [10.0, 100.0]).as_bytes()).unwrap();
+    let width = r#"{"s":{"t":0},"a":{"sw":{"a":0,"k":20},"o":{"a":0,"k":50}}}"#;
+    let a = Animation::parse(animation(&animated("A", width), [10.0, 100.0]).as_bytes()).unwrap();
     assert_eq!(a.unsupported(), ["text animator property"]);
     let drawn = visible(&painted(&a, 0.0), 1.0);
     assert!(
         (drawn[0].1 - 0.5).abs() < 0.02,
         "the opacity still: {drawn:?}"
+    );
+}
+
+/// **Skew slants each character** (milestone 972): an upright stroke leans, wider for it, its
+/// top and bottom where they were.
+#[test]
+fn skew_slants_each_character() {
+    let one = |animators: &str| {
+        let a = Animation::parse(animation(&animated("I", animators), [100.0, 100.0]).as_bytes())
+            .unwrap();
+        assert!(a.unsupported().is_empty(), "{:?}", a.unsupported());
+        shown(&a, 0.0)[0]
+    };
+    let upright = one(r#"{"s":{"t":0},"a":{"sk":{"a":0,"k":0}}}"#);
+    let slanted = one(r#"{"s":{"t":0},"a":{"sk":{"a":0,"k":30},"sa":{"a":0,"k":0}}}"#);
+    let (w0, w1) = (upright.2 - upright.0, slanted.2 - slanted.0);
+    // tan 30° of a cap height of about 29 is about 17.
+    assert!(w1 - w0 > 12.0, "leaning: {upright:?} {slanted:?}");
+    assert!((slanted.1 - upright.1).abs() < 1.0 && (slanted.3 - upright.3).abs() < 1.0);
+}
+
+/// **Tracking moves each character and those after it** (milestone 972), as the reference
+/// player does: on a left-aligned line the first stays, each one after moves by the tracking
+/// of all before it and its own.
+#[test]
+fn tracking_spreads_the_characters_after_the_first() {
+    let at = |tracking: f32| {
+        let animators = format!(r#"{{"s":{{"t":0}},"a":{{"t":{{"a":0,"k":{tracking}}}}}}}"#);
+        let a = Animation::parse(animation(&animated("HHH", &animators), [10.0, 100.0]).as_bytes())
+            .unwrap();
+        assert!(a.unsupported().is_empty(), "{:?}", a.unsupported());
+        shown(&a, 0.0)
+    };
+    let (still, spread) = (at(0.0), at(20.0));
+    assert_eq!(spread.len(), 3);
+    let moved: Vec<f32> = still.iter().zip(&spread).map(|(a, b)| b.0 - a.0).collect();
+    assert!(moved[0].abs() < 0.5, "the first stays: {moved:?}");
+    assert!(
+        (moved[1] - 20.0).abs() < 0.5 && (moved[2] - 40.0).abs() < 0.5,
+        "{moved:?}"
     );
 }

@@ -60,6 +60,38 @@ pub struct OutlinedLine {
     /// The same outlines glyph by glyph, in the order the line draws them: what an artwork
     /// that moves each letter on its own needs.
     pub glyphs: Vec<OutlinedGlyph>,
+    /// Where the line's font puts its alignment box and its lines, at the size asked for.
+    pub metrics: LineMetrics,
+}
+
+/// **What a font says about its lines**, at one size, in the line's coordinates: the
+/// baseline at `y = 0`, `y` growing downwards. Read from the font that draws the line's
+/// first glyph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    /// How far the font's alignment box reaches above the baseline: positive.
+    pub ascent: f32,
+    /// How far it reaches below the baseline: positive.
+    pub descent: f32,
+    /// Where an underline's middle sits: below the baseline, so usually positive.
+    pub underline: f32,
+    /// Where the middle of a line through the text sits: above the baseline, so negative.
+    pub strikeout: f32,
+    /// How thick either line is drawn.
+    pub thickness: f32,
+}
+
+impl LineMetrics {
+    /// The proportions of a common sans-serif face, for a line with no glyph to ask.
+    fn typical(size: f32) -> Self {
+        LineMetrics {
+            ascent: 0.93 * size,
+            descent: 0.24 * size,
+            underline: 0.1 * size,
+            strikeout: -0.26 * size,
+            thickness: 0.05 * size,
+        }
+    }
 }
 
 /// One glyph of an [`OutlinedLine`].
@@ -89,6 +121,7 @@ pub fn outline_text(text: &str, style: &OutlineStyle) -> OutlinedLine {
             path: Path::new().with_fill_rule(FillRule::NonZero),
             advance: 0.0,
             glyphs: Vec::new(),
+            metrics: LineMetrics::typical(style.size),
         })
 }
 
@@ -127,6 +160,28 @@ pub fn outline_paragraph(
     let mut swash = SwashCache::new();
     let mut lines = Vec::new();
     for run in buffer.layout_runs() {
+        let metrics = run
+            .glyphs
+            .first()
+            .and_then(|glyph| font_system.get_font(glyph.font_id, glyph.font_weight))
+            .map_or(LineMetrics::typical(size), |font| {
+                let m = font.as_swash().metrics(&[]).scale(size);
+                let thickness = if m.stroke_size > 0.0 {
+                    m.stroke_size
+                } else {
+                    size / 18.0
+                };
+                // The font's own values go up from the baseline; the line's `y` goes down.
+                // Each position is read as the line's middle, as FreeType, browsers and the
+                // reference SVG renderer read it.
+                LineMetrics {
+                    ascent: m.ascent,
+                    descent: m.descent,
+                    underline: -m.underline_offset,
+                    strikeout: -m.strikeout_offset,
+                    thickness,
+                }
+            });
         // A line may be placed anywhere in the buffer (a right-to-left one at its end):
         // it is given here from its own start.
         let start = run.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
@@ -176,6 +231,7 @@ pub fn outline_paragraph(
             path,
             advance: run.line_w,
             glyphs,
+            metrics,
         });
     }
     lines
