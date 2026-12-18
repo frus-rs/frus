@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <filter id="mul" color-interpolation-filters="sRGB">
+        <feFlood flood-color="#fdd835" result="f"/>
+        <feBlend in="SourceGraphic" in2="f" mode="multiply"/></filter>
+      <filter id="ct" color-interpolation-filters="sRGB">
+        <feComponentTransfer>
+          <feFuncR type="linear" slope="0.5" intercept="0.25"/>
+          <feFuncG type="table" tableValues="1 0"/>
+          <feFuncB type="identity"/>
+          <feFuncA type="linear" slope="0.6"/></feComponentTransfer></filter>
+    </defs>
+    <rect x="10" y="10" width="35" height="80" fill="#1e88e5" filter="url(#mul)"/>
+    <rect x="55" y="10" width="35" height="80" fill="#e53935" filter="url(#ct)"/>
+</svg>

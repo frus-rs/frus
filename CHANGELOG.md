@@ -13,6 +13,14 @@ any release may break.
 
 ## [Unreleased]
 
+- **No focus ring around a web application** (J974). The browser drew its focus ring, a thin
+  dark and white frame, around the whole canvas from the moment the page opened until the first
+  click. The canvas now has no outline; the application draws its own focus.
+- **SVG pictures checked in a browser** (J974, #303). The desktop test's pictures are now files
+  (`crates/frus-test/tests/svg/`). `scripts/svg-pictures/` draws them in a grid, and
+  `scripts/svg-pictures-check.py` compares a headless browser's screenshot with the reference
+  renderer. All 17 agree in Edge (WebGPU and WebGL 2), Firefox and WebKit, by the same counts
+  as on the desktop or within 4 pixels.
 - **AVIF pictures** (J973). A new `avif` feature, off by default as `gif` and `webp` are,
   reads still AVIF pictures, decoded by rav1d (the Rust port of dav1d, built without assembly):
   - 8 to 12 bits;

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <clipPath id="turned" transform="rotate(30 25 25)">
+        <rect x="10" y="10" width="30" height="30"/>
+      </clipPath>
+      <clipPath id="band">
+        <rect x="0" y="0" width="40" height="12" transform="translate(0 10)"/>
+      </clipPath>
+    </defs>
+    <rect width="50" height="50" fill="#8e24aa" clip-path="url(#turned)"/>
+    <rect x="0" y="0" width="40" height="40" fill="#fb8c00" clip-path="url(#band)"
+          transform="translate(55 5) rotate(20 20 20)"/>
+    <g transform="translate(10 55) scale(0.9)">
+      <g clip-path="url(#turned)">
+        <rect width="50" height="50" fill="#3949ab"/>
+      </g>
+    </g>
+</svg>

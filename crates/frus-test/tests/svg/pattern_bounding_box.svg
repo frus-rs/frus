@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <pattern id="stripes" width="0.25" height="0.5" patternContentUnits="objectBoundingBox">
+        <rect width="0.125" height="0.5" fill="#00897b"/></pattern>
+      <pattern id="dots" width="12.5" height="12.5" patternUnits="userSpaceOnUse" viewBox="0 0 4 4">
+        <circle cx="2" cy="2" r="1.5" fill="#8e24aa"/></pattern>
+    </defs>
+    <rect x="5" y="5" width="60" height="40" fill="url(#stripes)"/>
+    <rect x="10" y="52" width="85" height="43" fill="url(#dots)"/>
+</svg>

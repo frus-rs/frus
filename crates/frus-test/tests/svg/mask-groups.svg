@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <mask id="moved">
+        <g transform="translate(10 10)">
+          <g transform="scale(1.5)"><rect width="20" height="20" fill="#fff"/></g>
+        </g>
+      </mask>
+      <mask id="box" maskContentUnits="objectBoundingBox">
+        <g transform="translate(0.5 0)"><rect width="0.5" height="1" fill="#fff"/></g>
+      </mask>
+    </defs>
+    <rect width="50" height="50" fill="#e53935" mask="url(#moved)"/>
+    <rect x="55" y="5" width="40" height="40" fill="#1e88e5" mask="url(#box)"/>
+    <g transform="translate(5 55) rotate(10 20 20)">
+      <rect width="40" height="40" fill="#43a047" mask="url(#moved)"/>
+    </g>
+</svg>

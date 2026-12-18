@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <filter id="grow"><feMorphology operator="dilate" radius="3 1"/></filter>
+      <filter id="shrink"><feMorphology operator="erode" radius="4"/></filter>
+    </defs>
+    <circle cx="30" cy="50" r="16" fill="none" stroke="#1e88e5" stroke-width="3"
+      filter="url(#grow)"/>
+    <rect x="60" y="15" width="30" height="70" fill="#e53935" filter="url(#shrink)"/>
+</svg>

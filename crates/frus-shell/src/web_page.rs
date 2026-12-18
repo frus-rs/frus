@@ -468,14 +468,23 @@ pub(crate) fn keyboard_cover_of(canvas: &web_sys::HtmlCanvasElement) -> f64 {
 /// own scrolling, zooming and gestures, so it is given every touch.
 pub(crate) const CANVAS_TOUCH_ACTION: &str = "none";
 
-/// Gives every touch on `window`'s canvas to the application ([`CANVAS_TOUCH_ACTION`]).
+/// The focus ring the browser draws around the canvas: none (milestone 974).
+///
+/// The canvas has the focus from the start, and it matches `:focus-visible` until the first
+/// click, so the browser drew its ring (`outline: auto`) around it: the whole application sat
+/// in a thin dark and white frame. The application draws its own focus, around the widget that
+/// has it.
+pub(crate) const CANVAS_OUTLINE: &str = "none";
+
+/// Gives every touch on `window`'s canvas to the application ([`CANVAS_TOUCH_ACTION`]), and
+/// takes the browser's focus ring off it ([`CANVAS_OUTLINE`]).
 #[cfg(web)]
 pub(crate) fn keep_touches(window: &winit::window::Window) {
     use winit::platform::web::WindowExtWebSys;
     if let Some(canvas) = window.canvas() {
-        let _ = canvas
-            .style()
-            .set_property("touch-action", CANVAS_TOUCH_ACTION);
+        let style = canvas.style();
+        let _ = style.set_property("touch-action", CANVAS_TOUCH_ACTION);
+        let _ = style.set_property("outline", CANVAS_OUTLINE);
     }
     // Nor the page's own end-of-scroll effects (milestone 847): a desktop browser's elastic
     // bounce on a touchpad, its swipe back through the history at a sideways edge, a phone's
@@ -769,6 +778,12 @@ mod tests {
     #[test]
     fn the_browser_keeps_no_touch_for_itself() {
         assert_eq!(CANVAS_TOUCH_ACTION, "none");
+    }
+
+    /// Nor draws its focus ring around the whole application (milestone 974).
+    #[test]
+    fn the_browser_draws_no_ring_around_the_application() {
+        assert_eq!(CANVAS_OUTLINE, "none");
     }
 
     /// Nor any end-of-scroll effect of its own (milestone 847): the application draws the

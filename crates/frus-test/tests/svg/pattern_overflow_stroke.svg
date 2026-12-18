@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <defs>
+      <pattern id="big" width="15" height="15" patternUnits="userSpaceOnUse">
+        <circle cx="7.5" cy="7.5" r="10.5" fill="#fb8c00"/>
+        <rect x="3.75" y="3.75" width="7.5" height="7.5" fill="#1e88e5"/></pattern>
+    </defs>
+    <rect x="4" y="4" width="56" height="56" fill="url(#big)"/>
+    <circle cx="70" cy="72" r="20" fill="none" stroke="url(#big)" stroke-width="10"/>
+</svg>
