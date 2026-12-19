@@ -13,6 +13,113 @@ use kurbo::PathEl;
 pub enum Position {
     Value(Value<Point>),
     SplitValues((Value<f64>, Value<f64>)),
+    /// frus: a position that follows a curve between its keyframes.
+    Path(MotionPath),
+}
+
+impl Position {
+    /// frus: returns true if the position is fixed.
+    pub fn is_fixed(&self) -> bool {
+        match self {
+            Position::Value(value) => value.is_fixed(),
+            Position::SplitValues((x, y)) => x.is_fixed() && y.is_fixed(),
+            Position::Path(_) => false,
+        }
+    }
+
+    /// frus: evaluates the position at the specified frame.
+    pub fn evaluate(&self, frame: f64) -> Point {
+        match self {
+            Position::Value(value) => value.evaluate(frame),
+            Position::SplitValues((x, y)) => Point::new(x.evaluate(frame), y.evaluate(frame)),
+            Position::Path(path) => path.evaluate(frame),
+        }
+    }
+}
+
+/// frus: how finely a motion path's curve is measured, in straight pieces, as the reference
+/// player does.
+const MOTION_PATH_PIECES: usize = 200;
+
+/// frus: an animated position whose keyframes are joined by curves, not straight lines. Each
+/// keyframe's spatial tangents (`"to"`, leaving it, and `"ti"`, arriving at the next) are the
+/// control points of a cubic curve to the next keyframe. The eased progress is a fraction of
+/// the curve's length, so the position moves along the curve at the pace the easing gives.
+#[derive(Clone, Debug)]
+pub struct MotionPath {
+    /// The keyframes' times and easing.
+    pub times: Vec<Time>,
+    /// The position at each keyframe.
+    pub values: Vec<Point>,
+    /// For each keyframe, the curve to the next one: points along it with the length up to
+    /// each. Empty when the keyframe has no tangents, and the position moves in a straight
+    /// line.
+    pieces: Vec<Vec<(Point, f64)>>,
+}
+
+impl MotionPath {
+    /// A motion path through `values` at `times`, leaving each keyframe along `tangents.0`
+    /// and arriving at the next along `tangents.1`, both relative to their keyframe's point.
+    pub fn new(times: Vec<Time>, values: Vec<Point>, tangents: Vec<Option<(Vec2, Vec2)>>) -> Self {
+        let pieces = (0..values.len())
+            .map(|i| {
+                let (Some(Some((out, into))), Some(next)) = (tangents.get(i), values.get(i + 1))
+                else {
+                    return Vec::new();
+                };
+                let curve = kurbo::CubicBez::new(values[i], values[i] + *out, *next + *into, *next);
+                let mut length = 0.0;
+                let mut last = values[i];
+                (0..=MOTION_PATH_PIECES)
+                    .map(|k| {
+                        let point =
+                            kurbo::ParamCurve::eval(&curve, k as f64 / MOTION_PATH_PIECES as f64);
+                        length += (point - last).hypot();
+                        last = point;
+                        (point, length)
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            times,
+            values,
+            pieces,
+        }
+    }
+
+    /// The position at `frame`.
+    pub fn evaluate(&self, frame: f64) -> Point {
+        let Some(([ix0, ix1], t, easing, hold)) = Time::frames_and_weight(&self.times, frame)
+        else {
+            return Point::ZERO;
+        };
+        let (Some(&from), Some(&to)) = (self.values.get(ix0), self.values.get(ix1)) else {
+            return Point::ZERO;
+        };
+        if hold || ix0 == ix1 {
+            return from;
+        }
+        let progress = 0.0.tween(&1.0, t, &easing).clamp(0.0, 1.0);
+        let Some(pieces) = self.pieces.get(ix0).filter(|p| !p.is_empty()) else {
+            return from.lerp(to, progress);
+        };
+        let total = pieces.last().map_or(0.0, |p| p.1);
+        if total <= 0.0 {
+            return from;
+        }
+        let distance = progress * total;
+        let k = pieces
+            .partition_point(|p| p.1 < distance)
+            .clamp(1, pieces.len() - 1);
+        let (a, la) = pieces[k - 1];
+        let (b, lb) = pieces[k];
+        if lb > la {
+            a.lerp(b, (distance - la) / (lb - la))
+        } else {
+            b
+        }
+    }
 }
 
 /// Animated affine transformation.
@@ -36,12 +143,7 @@ impl Transform {
     /// Returns true if the transform is fixed.
     pub fn is_fixed(&self) -> bool {
         self.anchor.is_fixed()
-            && match &self.position {
-                Position::Value(value) => value.is_fixed(),
-                Position::SplitValues((x_value, y_value)) => {
-                    x_value.is_fixed() && y_value.is_fixed()
-                }
-            }
+            && self.position.is_fixed()
             && self.rotation.is_fixed()
             && self.scale.is_fixed()
             && self.skew.is_fixed()
@@ -51,13 +153,7 @@ impl Transform {
     /// Evaluates the transform at the specified frame.
     pub fn evaluate(&self, frame: f64) -> Affine {
         let anchor = self.anchor.evaluate(frame);
-        let position = match &self.position {
-            Position::Value(value) => value.evaluate(frame),
-            Position::SplitValues((x_value, y_value)) => kurbo::Point {
-                x: x_value.evaluate(frame),
-                y: y_value.evaluate(frame),
-            },
-        };
+        let position = self.position.evaluate(frame);
         let rotation = self.rotation.evaluate(frame);
         let scale = self.scale.evaluate(frame);
         let skew = self.skew.evaluate(frame);
@@ -303,11 +399,16 @@ impl Spline {
     /// Evaluates the spline at the given frame and emits the elements
     /// to the specified path.
     pub fn evaluate(&self, frame: f64, path: &mut Vec<PathEl>) -> bool {
-        let Some(([ix0, ix1], t, _easing, hold)) = Time::frames_and_weight(&self.times, frame)
+        let Some(([ix0, ix1], t, easing, hold)) = Time::frames_and_weight(&self.times, frame)
         else {
             return false;
         };
-        let t = if hold { 0.0 } else { t };
+        // frus: the shape moves at its keyframe's easing. velato interpolated it linearly.
+        let t = if hold {
+            0.0
+        } else {
+            0.0.tween(&1.0, t, &easing)
+        };
         let (Some(from), Some(to)) = (self.values.get(ix0), self.values.get(ix1)) else {
             return false;
         };
@@ -352,10 +453,7 @@ impl Repeater {
         self.copies.is_fixed()
             && self.offset.is_fixed()
             && self.anchor_point.is_fixed()
-            && match &self.position {
-                Position::Value(value) => value.is_fixed(),
-                Position::SplitValues((x, y)) => x.is_fixed() && y.is_fixed(),
-            }
+            && self.position.is_fixed()
             && self.rotation.is_fixed()
             && self.scale.is_fixed()
             && self.start_opacity.is_fixed()
@@ -367,10 +465,7 @@ impl Repeater {
         let copies = self.copies.evaluate(frame).round() as usize;
         let offset = self.offset.evaluate(frame);
         let anchor_point = self.anchor_point.evaluate(frame);
-        let position = match &self.position {
-            Position::Value(value) => value.evaluate(frame),
-            Position::SplitValues((x, y)) => Point::new(x.evaluate(frame), y.evaluate(frame)),
-        };
+        let position = self.position.evaluate(frame);
         let rotation = self.rotation.evaluate(frame);
         let scale = self.scale.evaluate(frame);
         let start_opacity = self.start_opacity.evaluate(frame);

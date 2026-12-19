@@ -415,8 +415,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         clip_cov = in_rect; // a path: rectangular bounds; the shape comes from the mask
     }
-    // The coverage mask: solid white outside ClipPath → a neutral multiplication.
-    let mask_a = textureSample(mask, samp, in.uv).a;
+    // The coverage mask: solid white outside ClipPath → a neutral multiplication. A path's
+    // mask covers only its clip, whose place on the target is in `radii` (milestone 980).
+    let mask_uv = select(in.uv, (in.frag_px - in.radii.xy) / max(in.radii.zw, vec2<f32>(1.0, 1.0)), kind > 2.5);
+    let mask_a = textureSample(mask, samp, mask_uv).a;
     let inside_clip = clip_cov * mask_a;
     var sample = textureSample(tex, samp, src_uv);
     if (tiled) {

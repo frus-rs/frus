@@ -201,7 +201,8 @@ struct LayerComposite {
     /// The clip shape: `[kind, _, _, _]` — `kind` 0 = rect, 1 = rrect, 2 = oval,
     /// 3 = path, meaning a mask.
     shape: [f32; 4],
-    /// The corner radii of a rrect: `[tl, tr, br, bl]`.
+    /// The corner radii of a rrect: `[tl, tr, br, bl]`; for a path, where its mask lies on
+    /// the target: `[x, y, width, height]`.
     radii: [f32; 4],
     /// The affine inverse `[ia, ib, ic, id, ie, if]`; identity means no transform.
     inverse: [f32; 6],
@@ -221,16 +222,18 @@ struct LayerComposite {
 
 /// **The part of the target a layer can draw on**, in whole pixels: its clip, held to the
 /// target (milestone 610). `None` when it may draw anywhere, and has the whole target: a
-/// layer that is transformed, filtered, painted over a backdrop, or clipped to a path, or
-/// one with such a layer inside it. Those move or spread their content past its clip, or
-/// hold geometry in the target's own coordinates.
+/// layer that is filtered or painted over a backdrop, or one with such a layer inside it.
+/// Those spread their content past its clip. A layer clipped to a path has a region too
+/// (milestone 980): its path moves with it, and its mask covers only its clip. Each layer of
+/// a Lottie animation is clipped to a path, and a row of four masked ones on a phone held
+/// 160 textures the size of the screen, 1.2 GB.
 ///
 /// A layer used to be rendered into a texture the size of the target and composited by a
 /// quad covering it, whatever it held: on a phone, a group-opacity layer of 56 × 32 px cost
 /// two passes over 1080 × 2340 multisampled pixels a frame.
 fn layer_region(
     clip: Rect,
-    clip_shape: &frus_core::ClipShape,
+    _clip_shape: &frus_core::ClipShape,
     transform: &Option<frus_core::LayerTransform>,
     filter: &LayerFilter,
     primitives: &[Primitive],
@@ -239,7 +242,6 @@ fn layer_region(
 ) -> Option<Rect> {
     if filter.image.is_some_and(|f| !f.is_identity())
         || filter.backdrop.is_some()
-        || matches!(clip_shape, frus_core::ClipShape::Path(_))
         || !primitives.iter().all(boundable)
     {
         return None;
@@ -483,7 +485,6 @@ fn boundable(primitive: &Primitive) -> bool {
     match primitive {
         Primitive::Layer {
             primitives,
-            clip_shape,
             transform,
             filter,
             ..
@@ -491,7 +492,6 @@ fn boundable(primitive: &Primitive) -> bool {
             transform.is_none()
                 && filter.image.is_none_or(|f| f.is_identity())
                 && filter.backdrop.is_none()
-                && !matches!(clip_shape, frus_core::ClipShape::Path(_))
                 && primitives.iter().all(boundable)
         }
         _ => true,
@@ -1934,14 +1934,33 @@ impl Painters {
             Some(t) => t.affine.inverse().m,
             None => frus_core::Affine::IDENTITY.m,
         };
-        let (shape, radii) = match clip_shape {
+        let (shape, mut radii) = match clip_shape {
             frus_core::ClipShape::Rect => ([0.0, 0.0, 0.0, 0.0], [0.0; 4]),
             frus_core::ClipShape::RRect(br) => ([1.0, 0.0, 0.0, 0.0], br.to_array()),
             frus_core::ClipShape::Oval => ([2.0, 0.0, 0.0, 0.0], [0.0; 4]),
             frus_core::ClipShape::Path(_) => ([3.0, 0.0, 0.0, 0.0], [0.0; 4]),
         };
         let mask = match clip_shape {
-            frus_core::ClipShape::Path(path) => self.render_mask(device, queue, format, path, w, h),
+            frus_core::ClipShape::Path(path) => {
+                // The mask covers the clip, held to the target, in whole pixels: nothing of
+                // the layer shows outside it. Its place goes where a path has no radii, and
+                // the composite reads the mask there (milestone 980). It used to be the size
+                // of the target, whatever the clip.
+                let x0 = clip.x.max(0.0).floor();
+                let y0 = clip.y.max(0.0).floor();
+                let x1 = (clip.x + clip.width).min(w as f32).ceil().max(x0 + 1.0);
+                let y1 = (clip.y + clip.height).min(h as f32).ceil().max(y0 + 1.0);
+                radii = [x0, y0, x1 - x0, y1 - y0];
+                let local = path.translated(-x0, -y0);
+                self.render_mask(
+                    device,
+                    queue,
+                    format,
+                    &local,
+                    (x1 - x0) as u32,
+                    (y1 - y0) as u32,
+                )
+            }
             _ => self.composite.white_mask_view(),
         };
         LayerComposite {
@@ -2967,13 +2986,11 @@ mod tests {
         );
     }
 
-    /// **What may draw past its clip, or holds the target's own coordinates, keeps the
-    /// target**: an image filter, a backdrop, a path clip, a shader or a pass under a
-    /// transform, or such a layer anywhere inside.
+    /// **What may draw past its clip keeps the target**: an image filter, a backdrop, a
+    /// shader or a pass under a transform, or such a layer anywhere inside.
     #[test]
     fn what_may_draw_anywhere_keeps_the_whole_target() {
         let clip = Rect::new(10.0, 10.0, 100.0, 100.0);
-        let none = LayerFilter::NONE;
         let moved = Some(frus_core::LayerTransform::new(
             frus_core::Affine::translation(5.0, 0.0),
         ));
@@ -3019,57 +3036,6 @@ mod tests {
             ),
             None
         );
-        let path = frus_core::ClipShape::Path(frus_core::Path::oval(clip));
-        assert_eq!(
-            layer_region(clip, &path, &None, &none, &[square()], 1080, 2340),
-            None
-        );
-        // Inside: a path-clipped layer in a plain one.
-        let mut scene = Scene::new();
-        scene.push_primitive(Primitive::Layer {
-            primitives: vec![square()],
-            opacity: 0.5,
-            clip,
-            clip_shape: frus_core::ClipShape::Path(frus_core::Path::oval(clip)),
-            transform: None,
-            filter: LayerFilter::NONE,
-            owner: 0,
-        });
-        let inner = scene.primitives().to_vec();
-        assert_eq!(
-            layer_region(
-                clip,
-                &frus_core::ClipShape::Rect,
-                &None,
-                &none,
-                &inner,
-                1080,
-                2340
-            ),
-            None
-        );
-        // Two levels down: a plain layer holding the path-clipped one.
-        let wrapped = vec![Primitive::Layer {
-            primitives: inner.clone(),
-            opacity: 1.0,
-            clip,
-            clip_shape: frus_core::ClipShape::Rect,
-            transform: None,
-            filter: LayerFilter::NONE,
-            owner: 0,
-        }];
-        assert_eq!(
-            layer_region(
-                clip,
-                &frus_core::ClipShape::Rect,
-                &None,
-                &none,
-                &wrapped,
-                1080,
-                2340
-            ),
-            None
-        );
         // A plain layer inside a plain one is fine.
         assert!(boundable(&Primitive::Layer {
             primitives: vec![square()],
@@ -3080,6 +3046,48 @@ mod tests {
             filter: LayerFilter::NONE,
             owner: 0,
         }));
+    }
+
+    /// **A layer clipped to a path has a region** (milestone 980), alone or inside another:
+    /// its path moves with it, and its mask covers only its clip. A Lottie animation clips
+    /// each of its layers to a path, and each used to take a texture the size of the screen.
+    #[test]
+    fn a_path_clipped_layer_has_a_region() {
+        let clip = Rect::new(10.0, 10.0, 100.0, 100.0);
+        let none = LayerFilter::NONE;
+        let path = frus_core::ClipShape::Path(frus_core::Path::oval(clip));
+        let alone =
+            layer_region(clip, &path, &None, &none, &[square()], 1080, 2340).expect("a region");
+        assert!(alone.width <= 102.0 && alone.height <= 102.0, "{alone:?}");
+        let inner = vec![Primitive::Layer {
+            primitives: vec![square()],
+            opacity: 0.5,
+            clip,
+            clip_shape: path.clone(),
+            transform: None,
+            filter: LayerFilter::NONE,
+            owner: 0,
+        }];
+        let outer = layer_region(
+            clip,
+            &frus_core::ClipShape::Rect,
+            &None,
+            &none,
+            &inner,
+            1080,
+            2340,
+        )
+        .expect("a region");
+        assert!(outer.width <= 102.0 && outer.height <= 102.0, "{outer:?}");
+        // Moved into its parent's region, the path goes with it.
+        let Primitive::Layer {
+            clip_shape: frus_core::ClipShape::Path(moved),
+            ..
+        } = inner[0].translated(-10.0, -10.0)
+        else {
+            panic!("a path-clipped layer");
+        };
+        assert_eq!(moved, frus_core::Path::oval(clip).translated(-10.0, -10.0));
     }
 
     /// A shader that plays, filling a box, the way `AnimatedShader` paints it at `seconds`.

@@ -4,17 +4,18 @@
     <meta charset="utf-8" />
     <title>Lottie frames, reference</title>
     <!-- The same frames as index.html, drawn by the reference player (lottie-web, its SVG
-         renderer), for scripts/lottie-frames-check.py (milestone 975). The check puts
-         lottie.min.js, samples.json (the animations' names, in order) and samples/ beside it. -->
+         renderer), for scripts/lottie-frames-check.py (milestones 975 and 980). The check puts
+         lottie.min.js, samples.json (the animations' names, in order) and samples/ beside it.
+         `?cell=153` lays the cells out at another side, as frus does on a phone. -->
     <style>
       html, body { margin: 0; background: #fff; overflow: hidden; }
-      .cell { position: absolute; width: 160px; height: 160px; }
+      .cell { position: absolute; }
     </style>
     <script src="lottie.min.js"></script>
   </head>
   <body>
     <script>
-      const CELL = 160, MOMENTS = 4;
+      const CELL = Number(new URLSearchParams(location.search).get('cell')) || 160, MOMENTS = 4;
       // As frus's `frame`: k thirds of the way from the first frame to the last, whole frames.
       const frame = (first, end, k) => {
         const last = Math.max(end - 1, first);
@@ -29,6 +30,7 @@
             const data = JSON.parse(source);
             const cell = document.createElement('div');
             cell.className = 'cell';
+            cell.style.width = cell.style.height = CELL + 'px';
             cell.style.left = k * CELL + 'px';
             cell.style.top = row * CELL + 'px';
             document.body.appendChild(cell);
