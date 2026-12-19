@@ -117,7 +117,7 @@ fn a_shape_moves_at_its_keyframes_easing() {
             kurbo::PathEl::LineTo(p) | kurbo::PathEl::CurveTo(_, _, p) => Some(*p),
             _ => None,
         })
-        .last()
+        .next_back()
         .expect("a segment");
     assert!(
         end.x < 20.0,
