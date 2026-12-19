@@ -150,8 +150,24 @@ fn tile_sample(p: vec2<f32>, inv_lin: vec4<f32>, inv_tr: vec2<f32>, tile: vec4<f
                 inv_lin.y * q.x + inv_lin.w * q.y + inv_tr.y,
             );
             let uv = fract((src - tile.xy) / max(tile.zw, vec2<f32>(1e-6, 1e-6)));
-            let texel = min(vec2<i32>(uv * fsize), size - vec2<i32>(1, 1));
-            sum = sum + textureLoad(tex, texel, 0);
+            // Bilinear between the four nearest texels, wrapping across the tile's edges,
+            // so that an edge between texels is covered in proportion and not by quarters.
+            let t = uv * fsize - vec2<f32>(0.5, 0.5);
+            let base = floor(t);
+            let f = t - base;
+            let i0 = (vec2<i32>(base) % size + size) % size;
+            let i1 = (i0 + vec2<i32>(1, 1)) % size;
+            let top = mix(
+                textureLoad(tex, i0, 0),
+                textureLoad(tex, vec2<i32>(i1.x, i0.y), 0),
+                f.x,
+            );
+            let bottom = mix(
+                textureLoad(tex, vec2<i32>(i0.x, i1.y), 0),
+                textureLoad(tex, i1, 0),
+                f.x,
+            );
+            sum = sum + mix(top, bottom, f.y);
         }
     }
     return sum / 16.0;

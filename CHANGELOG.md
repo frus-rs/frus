@@ -13,6 +13,14 @@ any release may break.
 
 ## [Unreleased]
 
+- **A pattern's edges are covered in proportion** (J979, #575). Each of the 4 by 4 sub-samples
+  that repeat a pattern's tile now mixes the four texels around it, wrapping across the tile,
+  where it read the nearest one: an edge between texels covered its pixel by quarters. The
+  `references` binary of `scripts/svg-pictures/` draws each picture at least 8 times larger and
+  averages it down in linear light, with every pattern tile a whole number of pixels, so its
+  references no longer drift or mix edges in sRGB at fractional scales; pictures with a filter
+  are drawn at their own size.
+
 ## [0.7.0] - 2026-12-18
 
 The device itself, an HTTP client, plugins of their own, and the Apple-style widget set. A frus

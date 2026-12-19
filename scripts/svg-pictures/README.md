@@ -8,6 +8,11 @@ Each picture fills a cell 160 logical pixels a side, on white, six to a row from
 top-left corner. `scripts/svg-pictures-check.py` cuts a screenshot into cells and compares
 each with resvg's picture, with the desktop test's tolerance.
 
+The `references` binary draws each picture at least 8 times larger and averages it down in
+linear light, the way frus covers an edge, with every pattern tile a whole number of pixels so
+that resvg's tiles do not drift; a picture with a filter is drawn at its own size
+(milestone 979).
+
 ## On the web
 
 ```sh

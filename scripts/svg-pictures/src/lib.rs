@@ -90,9 +90,9 @@ pictures! {
     "clip-transforms";
     "clip-bbox";
     "mask-groups", linear;
-    "pattern_user_space";
-    "pattern_bounding_box";
-    "pattern_overflow_stroke";
+    "pattern_user_space", linear;
+    "pattern_bounding_box", linear;
+    "pattern_overflow_stroke", linear;
     "group_blend_modes";
     "blend_transfer";
     "morphology";
