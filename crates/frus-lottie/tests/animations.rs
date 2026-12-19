@@ -4,8 +4,8 @@
 //! Lottie animations written by hand, small enough to know what each frame must hold.
 
 use frus_core::{
-    Alignment, AlignmentGeometry, BoxFit, FillRule, PathGradient, PathVerb, Point, Primitive, Rect,
-    Scene,
+    Alignment, AlignmentGeometry, BoxFit, ClipShape, FillRule, PathGradient, PathVerb, Point,
+    Primitive, Rect, Scene,
 };
 use frus_lottie::Animation;
 
@@ -246,6 +246,50 @@ fn a_faded_layer_is_painted_faded() {
     };
     // velato folds a layer's opacity into its colours.
     assert!((fill.a - 0.5).abs() < 0.01, "{fill:?}");
+}
+
+/// Every layer in `primitives`, at any depth.
+fn layers(primitives: &[Primitive]) -> Vec<&Primitive> {
+    let mut out = Vec::new();
+    for p in primitives {
+        if let Primitive::Layer { primitives, .. } = p {
+            out.push(p);
+            out.extend(layers(primitives));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_masked_layer_on_the_screens_axes_is_clipped_without_a_mask() {
+    // A square with a subtracted mask: velato isolates the layer, and the mask, over the
+    // composition's rectangle. On the screen's axes that is a rectangle, which needs no mask
+    // of its own (milestone 980); the mask's own shape is drawn as a fill.
+    let source = animation(SQUARE, [50.0, 50.0], [50.0, 50.0], 100.0).replacen(
+        r#""shapes":"#,
+        r#""hasMask":true,"masksProperties":[{"mode":"s","inv":false,
+            "pt":{"a":0,"k":{"i":[[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0]],
+                             "v":[[40,40],[60,40],[40,60]],"c":true}},
+            "o":{"a":0,"k":100},"x":{"a":0,"k":0}}],"shapes":"#,
+        1,
+    );
+    let a = Animation::parse(source.as_bytes()).unwrap();
+    let drawn = painted(&a, 0.0);
+    let all = layers(&drawn);
+    assert!(
+        all.len() >= 2,
+        "the layer and its mask are isolated: {}",
+        all.len()
+    );
+    for layer in all {
+        let Primitive::Layer { clip_shape, .. } = layer else {
+            unreachable!()
+        };
+        assert!(
+            matches!(clip_shape, ClipShape::Rect),
+            "a rectangle on the screen's axes is a clip rectangle: {clip_shape:?}"
+        );
+    }
 }
 
 /// A 2×1 PNG: a red pixel, then a blue one.

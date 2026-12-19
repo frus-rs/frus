@@ -236,9 +236,7 @@ pub fn conv_transform(
     };
 
     let position = match &value.position {
-        schema::helpers::transform::AnyTransformP::Position(position) => {
-            Position::Value(conv_pos_point(position))
-        }
+        schema::helpers::transform::AnyTransformP::Position(position) => conv_position(position),
         schema::helpers::transform::AnyTransformP::SplitPosition(SplitVector { x, y, .. }) => {
             Position::SplitValues((conv_scalar(x), conv_scalar(y)))
         }
@@ -283,7 +281,7 @@ pub fn conv_shape_transform(value: &schema::shapes::transform::TransformShape) -
                 .as_ref()
                 .unwrap_or(&POSITION_ZERO),
         ),
-        position: Position::Value(conv_pos_point(position_in)),
+        position: conv_position(position_in),
         scale: conv_vec2(
             value
                 .transform
@@ -673,7 +671,7 @@ fn conv_shape(value: &schema::shapes::AnyShape) -> Option<crate::runtime::model:
 
             let transform = &value.transform.transform.transform;
             let position = match &transform.position {
-                AnyTransformP::Position(position) => Position::Value(conv_pos_point(position)),
+                AnyTransformP::Position(position) => conv_position(position),
                 AnyTransformP::SplitPosition(SplitVector { x, y, .. }) => {
                     Position::SplitValues((conv_scalar(x), conv_scalar(y)))
                 }
@@ -992,6 +990,61 @@ pub fn conv_pos<T: Tween>(
             conv_keyframes(pos_keyframes.iter().map(|pk| &pk.keyframe), |k| f(&k.value))
         }
     }
+}
+
+/// frus: a position, along a curve between its keyframes where they have spatial tangents
+/// (`"to"` and `"ti"`). velato moved every position in a straight line.
+pub fn conv_position(value: &schema::animated_properties::position::Position) -> Position {
+    use crate::schema::animated_properties::position::PositionValueK::Animated;
+
+    let Animated(keyframes) = &value.value else {
+        return Position::Value(conv_pos_point(value));
+    };
+    let vector = |v: &Option<Vec<f64>>| match v.as_deref() {
+        Some([x, y, ..]) => Vec2::new(*x, *y),
+        _ => Vec2::ZERO,
+    };
+    let tangents: Vec<_> = keyframes
+        .iter()
+        .map(|k| {
+            let (out, into) = (vector(&k.value_out_tangent), vector(&k.value_in_tangent));
+            (out != Vec2::ZERO || into != Vec2::ZERO).then_some((out, into))
+        })
+        .collect();
+    if tangents.iter().all(Option::is_none) {
+        return Position::Value(conv_pos_point(value));
+    }
+    // One time a keyframe, eased by its first component's handles, as the reference player
+    // eases a position that follows a path.
+    let first = |handle: &Option<KeyframeBezierHandle>| {
+        handle.as_ref().map(|h| {
+            let component = |c: &KeyframeComponent| match c {
+                KeyframeComponent::ArrayOfValues(values) => values.first().copied().unwrap_or(0.0),
+                KeyframeComponent::SingleValue(v) => *v,
+            };
+            EasingHandle {
+                x: component(&h.x_coordinate),
+                y: component(&h.y_coordinate),
+            }
+        })
+    };
+    let times = keyframes
+        .iter()
+        .map(|k| Time {
+            frame: k.keyframe.base.time,
+            in_tangent: first(&k.keyframe.base.in_tangent),
+            out_tangent: first(&k.keyframe.base.out_tangent),
+            hold: k.keyframe.base.hold == Some(BoolInt::True),
+        })
+        .collect();
+    let values = keyframes
+        .iter()
+        .map(|k| match k.keyframe.value.as_slice() {
+            [x, y, ..] => Point::new(*x, *y),
+            _ => Point::ZERO,
+        })
+        .collect();
+    Position::Path(animated::MotionPath::new(times, values, tangents))
 }
 
 pub fn conv_pos_point(value: &schema::animated_properties::position::Position) -> Value<Point> {

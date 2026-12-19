@@ -1,9 +1,9 @@
 # frus-lottie-frames
 
 Lottie animations drawn by frus at chosen frames, in a grid, so that a browser can compare
-them with the reference player, lottie-web (milestone 975).
+them with the reference player, lottie-web (milestones 975 and 980).
 
-Each animation gets a row of four cells, each 160 logical pixels a side, on white. The cells
+Each animation gets a row of four cells, each 160 pixels a side in a browser, on white. The cells
 show the animation's first frame, the frame a third of the way through, two thirds, and its
 last, each rounded to a whole frame. `web/reference.html` lays out the same frames with
 lottie-web's SVG renderer. `scripts/lottie-frames-check.py` opens both pages in the same
@@ -23,6 +23,24 @@ cd ../..
 python3 scripts/lottie-frames-check.py scripts/lottie-frames/target/frus-web/frus-lottie-frames <folder> <lottie.min.js>
 WEBGL=1 python3 scripts/lottie-frames-check.py ...   # frus through WebGL 2
 ```
+
+## On a phone
+
+`frus build android --release` (with `LOTTIE_SAMPLES` set) makes an APK of the same grid. On a
+screen whose scale is not whole, the cells are laid out on whole physical pixels (153 a side at
+2.55), and the app prints where they are: `lottie-frames: cells 153 pixels a side from (0,
+102)`. Take a screenshot and compare it with the reference player laid out at that cell size:
+
+```sh
+adb exec-out screencap -p > shot.png
+python3 scripts/lottie-frames-check.py phone shot.png 153 102 <folder> <lottie.min.js>
+```
+
+A tap on the grid plays every animation, once each in its first cell, over and over; another
+tap holds the frames again. While they play, `adb shell dumpsys SurfaceFlinger --latency <layer>` gives the time
+each frame reached the screen.
+
+## The comparison
 
 A cell fails when more than 2 % of its pixels differ by more than 40 levels on a channel.
 `KEEP=<dir>` keeps both screenshots and the cells that differ.

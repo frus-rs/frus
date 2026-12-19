@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lottie animations drawn by frus, against the reference player, in a browser (milestone 975).
+"""Lottie animations drawn by frus, against the reference player (milestones 975 and 980).
 
 The app in `scripts/lottie-frames/` draws each animation of a folder at four frames (its first,
 a third of the way, two thirds, its last), a row of 160-pixel cells for each. Its page
@@ -21,6 +21,11 @@ player's `lottie.min.js` (the `lottie-web` package on npm, MIT).
 WEBGL=1 hides WebGPU from the frus page, so it draws through WebGL 2. KEEP=<dir> keeps both
 screenshots and the cells that differ. Set BROWSER to Edge's or Chrome's executable if it is not
 found.
+
+On a phone, the app prints where its cells are ("cells 153 pixels a side from (0, 102)"). Take
+a screenshot of the grid and compare it with the reference player laid out at that cell size:
+
+    python3 scripts/lottie-frames-check.py phone <screenshot.png> <cell> <top> <folder> <lottie.min.js>
 """
 import base64, functools, http.server, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -57,7 +62,8 @@ def site_with_samples(site, samples, player):
     return root, names
 
 
-def capture(root, rows):
+def capture(root, rows, pages, cell=CELL):
+    """Screenshots of `pages` (names in `root`), the grid's cells `cell` pixels a side."""
     spec = importlib.util.spec_from_file_location("a11y", os.path.join(HERE, "web-accessibility-check.py"))
     a11y = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(a11y)
@@ -67,7 +73,7 @@ def capture(root, rows):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", SERVE_PORT), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    width, height = MOMENTS * CELL + 40, rows * CELL + 40
+    width, height = MOMENTS * cell + 40, rows * cell + 40
     profile = tempfile.mkdtemp(prefix="frus-lottie-check-")
     subprocess.Popen([
         a11y.find_browser(), "--headless=new", f"--remote-debugging-port={a11y.PORT}",
@@ -83,14 +89,17 @@ def capture(root, rows):
                 break
             except Exception:
                 time.sleep(0.2)
-        for page_name, ready in (("index.html", "!!document.getElementById('status')?.hidden"),
-                                 ("reference.html", "window.framesReady || window.framesError")):
+        readiness = {"index.html": "!!document.getElementById('status')?.hidden",
+                     "reference.html": "window.framesReady || window.framesError"}
+        for page_name in pages:
+            ready = readiness[page_name]
             p = a11y.open_at("about:blank")
             p.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
             if page_name == "index.html" and os.environ.get("WEBGL"):
                 p.call("Page.addScriptToEvaluateOnNewDocument",
                        source="Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined });")
-            p.call("Page.navigate", url=f"http://127.0.0.1:{SERVE_PORT}/{page_name}")
+            query = f"?cell={cell}" if page_name == "reference.html" else ""
+            p.call("Page.navigate", url=f"http://127.0.0.1:{SERVE_PORT}/{page_name}{query}")
             end = time.time() + 60
             while time.time() < end and not p.js(ready):
                 p.wait(0.5)
@@ -108,29 +117,39 @@ def capture(root, rows):
                 print("reference: lottie-web", p.js("lottie.version"), "(SVG renderer)")
             data = p.call("Page.captureScreenshot", format="png")["data"]
             shots[page_name] = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
-        return shots["index.html"], shots["reference.html"]
+        return shots
     finally:
         a11y.close_browser()
         server.shutdown()
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) == 7 and sys.argv[1] == "phone":
+        shot, cell, top, samples, player = sys.argv[2:7]
+        cell, top = int(cell), int(top)
+        root, names = site_with_samples(os.path.join(HERE, "lottie-frames", "web"), samples, player)
+        theirs = capture(root, len(names), ["reference.html"], cell)["reference.html"]
+        ours = Image.open(shot).convert("RGB")
+        ours = ours.crop((0, top, ours.width, ours.height))
+    elif len(sys.argv) == 4:
+        site, samples, player = sys.argv[1:4]
+        cell = CELL
+        root, names = site_with_samples(site, samples, player)
+        shots = capture(root, len(names), ["index.html", "reference.html"])
+        ours, theirs = shots["index.html"], shots["reference.html"]
+    else:
         sys.exit(__doc__)
-    site, samples, player = sys.argv[1:4]
-    root, names = site_with_samples(site, samples, player)
-    ours, theirs = capture(root, len(names))
     keep = os.environ.get("KEEP")
     if keep:
         os.makedirs(keep, exist_ok=True)
         ours.save(os.path.join(keep, "frus.png"))
         theirs.save(os.path.join(keep, "reference.png"))
-    limit = CELL * CELL // 50
+    limit = cell * cell // 50
     failures = []
     for row, name in enumerate(names):
         counts = []
         for k in range(MOMENTS):
-            box = (k * CELL, row * CELL, (k + 1) * CELL, (row + 1) * CELL)
+            box = (k * cell, row * cell, (k + 1) * cell, (row + 1) * cell)
             off = off_pixels(ours.crop(box), theirs.crop(box))
             counts.append(off)
             if off > limit:
