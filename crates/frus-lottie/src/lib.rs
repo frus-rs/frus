@@ -254,7 +254,7 @@ impl Animation {
             }
         }
         if opacity < 1.0 {
-            wrap(scene, start, opacity, ClipShape::Rect, None);
+            wrap(scene, start, opacity, ClipShape::Rect, None, None);
         }
         scene.set_clip(outer);
     }
@@ -297,22 +297,28 @@ fn intersect(a: Rect, b: Rect) -> Rect {
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
-/// The primitives painted since `start`, moved into one layer.
+/// The primitives painted since `start`, moved into one layer, clipped to the scene's clip
+/// and `within`, when given.
 fn wrap(
     scene: &mut Scene,
     start: usize,
     opacity: f32,
     clip_shape: ClipShape,
     blend: Option<BlendMode>,
+    within: Option<Rect>,
 ) {
     let primitives = scene.split_off(start);
     if primitives.is_empty() {
         return;
     }
+    let clip = match within {
+        Some(rect) => intersect(scene.current_clip(), rect),
+        None => scene.current_clip(),
+    };
     scene.push_primitive(Primitive::Layer {
         primitives,
         opacity,
-        clip: scene.current_clip(),
+        clip,
         clip_shape,
         transform: None,
         filter: LayerFilter {
@@ -329,12 +335,39 @@ enum OpenLayer {
     Composited {
         start: usize,
         opacity: f32,
-        clip: Path,
+        clip: LayerClip,
         blend: Option<BlendMode>,
     },
     /// A clip to a rectangle on the screen's axes — the animation's own frame, on every frame
     /// — which the scene's clip rectangle does without a layer: the clip in force before it.
     Rect { previous: Rect },
+}
+
+/// What a composited layer is clipped to.
+enum LayerClip {
+    /// A rectangle on the screen's axes: the layer's clip rectangle, with no mask to draw.
+    Rect(Rect),
+    /// Any other shape, on the screen: a mask.
+    Path(Path),
+}
+
+/// The clip of a layer velato opens over `shape`. velato isolates a layer for its masks and
+/// mattes over the whole composition's rectangle, and a rectangle on the screen's axes needs
+/// no mask: the compositor drew one, a pass of its own, for each such layer on every frame
+/// (milestone 980).
+fn layer_clip(shape: &impl Shape, to_screen: Affine) -> LayerClip {
+    if let Some(rect) = shape.as_rect().filter(|_| to_screen.is_axis_aligned()) {
+        return LayerClip::Rect(to_screen.apply_rect(Rect::new(
+            rect.x0 as f32,
+            rect.y0 as f32,
+            rect.width() as f32,
+            rect.height() as f32,
+        )));
+    }
+    LayerClip::Path(converted(
+        shape.path_elements(tolerance(to_screen)),
+        to_screen,
+    ))
 }
 
 /// velato's drawing, into a frus scene, every coordinate taken through `place`.
@@ -457,7 +490,7 @@ impl RenderSink for Sink<'_> {
         shape: &impl Shape,
     ) {
         let to_screen = self.to_screen(transform);
-        let clip = converted(shape.path_elements(tolerance(to_screen)), to_screen);
+        let clip = layer_clip(shape, to_screen);
         self.layers.push(OpenLayer::Composited {
             start: self.scene.primitives().len(),
             opacity: alpha,
@@ -480,11 +513,13 @@ impl RenderSink for Sink<'_> {
             self.layers.push(OpenLayer::Rect { previous });
             return;
         }
-        let clip = converted(shape.path_elements(tolerance(to_screen)), to_screen);
         self.layers.push(OpenLayer::Composited {
             start: self.scene.primitives().len(),
             opacity: 1.0,
-            clip,
+            clip: LayerClip::Path(converted(
+                shape.path_elements(tolerance(to_screen)),
+                to_screen,
+            )),
             blend: None,
         });
     }
@@ -496,7 +531,24 @@ impl RenderSink for Sink<'_> {
                 opacity,
                 clip,
                 blend,
-            }) => wrap(self.scene, start, opacity, ClipShape::Path(clip), blend),
+            }) => match clip {
+                LayerClip::Rect(rect) => wrap(
+                    self.scene,
+                    start,
+                    opacity,
+                    ClipShape::Rect,
+                    blend,
+                    Some(rect),
+                ),
+                LayerClip::Path(path) => wrap(
+                    self.scene,
+                    start,
+                    opacity,
+                    ClipShape::Path(path),
+                    blend,
+                    None,
+                ),
+            },
             Some(OpenLayer::Rect { previous }) => self.scene.set_clip(previous),
             None => {}
         }

@@ -35,6 +35,13 @@ Every change is marked `frus` in the source.
   - An inverted mask covers the composition's rectangle, in the layer's space, less its path.
   - An expanded mask gains a band twice its expansion wide along its edge, drawn as a
     round-joined stroke. A contracted one loses that band.
+- **Motion paths.** velato moved a position in a straight line between its keyframes, whatever
+  their spatial tangents (`"to"`, `"ti"`). A position with tangents is now a
+  `Position::Path` (`MotionPath`): a cubic curve to the next keyframe, measured in 200
+  straight pieces, and the eased progress is a fraction of its length, as the reference player
+  does.
+- **Shape easing.** velato interpolated an animated path linearly, whatever its keyframes'
+  easing. A path now moves at its keyframe's easing, like every other property.
 - Two `chunks_exact` calls are `as_chunks`, and the animated `Brush` allows its large variant,
   for newer clippy.
 

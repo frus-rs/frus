@@ -8,7 +8,9 @@ use std::fmt::Write;
 
 fn main() {
     println!("cargo::rerun-if-env-changed=LOTTIE_SAMPLES");
-    let mut code = String::from("/// The animations: name, source.\npub const SAMPLES: &[(&str, &str)] = &[\n");
+    let mut code = String::from(
+        "/// The animations: name, source.\npub const SAMPLES: &[(&str, &str)] = &[\n",
+    );
     if let Ok(folder) = std::env::var("LOTTIE_SAMPLES") {
         println!("cargo::rerun-if-changed={folder}");
         let mut files: Vec<_> = std::fs::read_dir(&folder)
@@ -21,7 +23,12 @@ fn main() {
         for path in files {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             let path = path.canonicalize().unwrap();
-            writeln!(code, "    ({name:?}, include_str!({:?})),", path.display().to_string()).unwrap();
+            writeln!(
+                code,
+                "    ({name:?}, include_str!({:?})),",
+                path.display().to_string()
+            )
+            .unwrap();
         }
     } else {
         println!("cargo::warning=LOTTIE_SAMPLES is not set: the grid is empty");

@@ -1,5 +1,5 @@
 # Lottie animations drawn by frus at chosen frames, in a grid, for comparison with the reference
-# player in the same browser (milestone 975). See README.md.
+# player in the same browser (milestones 975 and 980). See README.md.
 [package]
 name = "frus-lottie-frames"
 version = "1.0.0"
@@ -33,5 +33,19 @@ lto = "thin"
 inherits = "release"
 opt-level = "z"
 
+[package.metadata.android]
+package = "dev.frus.lottieframes"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.application]
+label = "Lottie frames"
+# NoActionBar: a theme with the system title bar makes Android report a content rect 56 dp
+# shorter, read as a safe-area inset, and the grid would start off a whole pixel.
+theme = "@android:style/Theme.DeviceDefault.Light.NoActionBar"
+
+[package.metadata.android.sdk]
+min_sdk_version = 24
+target_sdk_version = 34
+
 [package.metadata.frus]
-platforms = ["web", "windows", "linux"]
+platforms = ["android", "web", "windows", "linux"]

@@ -21,6 +21,22 @@ any release may break.
   references no longer drift or mix edges in sRGB at fractional scales; pictures with a filter
   are drawn at their own size.
 
+- **A layer clipped to a path costs its clip, not the screen** (J980, #304). The compositor gave
+  such a layer a texture the size of the target, and its mask another, because moving a layer
+  left its clip path behind. `Primitive::translated` now moves the path, the layer gets a region
+  like any other, and its mask covers only its clip. A Lottie animation clips every layer to a
+  path: a row of masked ones took a phone past 2 GB and got the application killed; the grid
+  now holds at 162 MB. frus-lottie also clips a layer on the screen's axes to a rectangle,
+  without a mask: a masked animation draws in half the time.
+- **Lottie motion paths and shape easing** (J980, #304). A position whose keyframes carry
+  spatial tangents now moves along their curve, at the eased pace measured by length; it moved
+  in a straight line. An animated path now follows its keyframes' easing; it was interpolated
+  linearly. Both are frus-velato changes. `scripts/lottie-frames/` runs on Android too, with
+  its cells on whole pixels, and a tap plays every animation;
+  `scripts/lottie-frames-check.py phone` compares a phone's screenshot with the reference
+  player laid out at the same cell size. On the test phone each animation of the set plays at
+  60 frames a second.
+
 ## [0.7.0] - 2026-12-18
 
 The device itself, an HTTP client, plugins of their own, and the Apple-style widget set. A frus

@@ -898,9 +898,13 @@ impl Primitive {
                     primitives: primitives.iter().map(|p| p.translated(dx, dy)).collect(),
                     opacity,
                     clip: clip.translate(dx, dy),
-                    // Radius and ellipse are translation-invariant; only the `clip`
-                    // rectangle moves, which is handled above.
-                    clip_shape,
+                    // Radius and ellipse are translation-invariant: they follow the `clip`
+                    // rectangle, moved above. A path is in absolute coordinates, so it moves
+                    // with what it clips (milestone 980: it was left behind).
+                    clip_shape: match clip_shape {
+                        ClipShape::Path(path) => ClipShape::Path(path.translated(dx, dy)),
+                        other => other,
+                    },
                     transform: transform.map(|t| t.translated(dx, dy)),
                     // A blur radius is a length, and does not move; a mask's geometry is
                     // held in the scene's coordinates once resolved from its box, and moves
