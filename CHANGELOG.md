@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **A long list whose items animate in and out** (J983, audit T-50). `ListView::presence(items,
+  key, build)` is `PresenceList` virtualised: an item removed plays its exit where it was, the
+  rows under it closing up, an item added unfolds into place, and only the rows in view are
+  built, each measured as it unfolds or folds. `enter`, `exit`, `stagger` and `appear` set the
+  motion; with the motion turned down rows come and go at once.
+
 - **A pattern's edges are covered in proportion** (J979, #575). Each of the 4 by 4 sub-samples
   that repeat a pattern's tile now mixes the four texels around it, wrapping across the tile,
   where it read the nearest one: an edge between texels covered its pixel by quarters. The

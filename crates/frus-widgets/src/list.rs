@@ -295,6 +295,8 @@ pub struct ListView<Msg = crate::callback::Callback> {
     semantic_list: bool,
     /// See [`ListView::keyboard_navigation`].
     navigation: bool,
+    /// The rows of a list whose items come and go; see [`ListView::presence`].
+    presence: Option<std::rc::Rc<crate::presence::PresenceRows<Msg>>>,
 }
 
 /// A scroll report that may say nothing.
@@ -347,6 +349,7 @@ impl<Msg> ListView<Msg> {
             item_text: None,
             semantic_list: true,
             navigation: false,
+            presence: None,
         }
     }
 
@@ -459,6 +462,86 @@ impl<Msg> ListView<Msg> {
                 Box::new(separator(index / 2))
             }
         })
+    }
+
+    /// A virtualised list **whose items animate in and out** (milestone 983): an item removed
+    /// from `items` plays its exit where it was, the rows under it closing up as it goes, and
+    /// an item added plays its entrance. Only the rows in view are built, as with
+    /// [`ListView::builder`], so a long list costs what is on screen.
+    ///
+    /// ```
+    /// use frus_widgets::{ListView, Text};
+    ///
+    /// #[derive(Clone)]
+    /// struct Task { id: u32, title: String }
+    ///
+    /// let tasks = vec![Task { id: 1, title: "Write".into() }, Task { id: 2, title: "Ship".into() }];
+    /// let _list: ListView =
+    ///     ListView::presence(tasks, |task| task.id, |task| Text::new(task.title.clone()));
+    /// ```
+    ///
+    /// Items are told apart by their **key**, not their place, as in
+    /// [`PresenceList`](crate::PresenceList), which is the same list unvirtualised: an item
+    /// moved stays the same item, and an item is kept, by value, for as long as its exit
+    /// lasts. By default a row fades and unfolds in on
+    /// [`MotionPreset::StandardEnter`](crate::MotionPreset::StandardEnter) and fades and folds
+    /// away on [`MotionPreset::StandardExit`](crate::MotionPreset::StandardExit);
+    /// [`enter`](Self::enter), [`exit`](Self::exit), [`stagger`](Self::stagger) and
+    /// [`appear`](Self::appear) change that. A row on its way out takes no input and is not
+    /// announced. With the motion turned down, rows come and go at once.
+    ///
+    /// Each row is as long as it needs, and measured as it unfolds or folds. Put the room
+    /// between rows inside them (a padding): a row folding away takes its own room with it.
+    pub fn presence<T, K, W>(
+        items: impl IntoIterator<Item = T>,
+        key: impl Fn(&T) -> K,
+        build: impl Fn(&T) -> W + 'static,
+    ) -> Self
+    where
+        Msg: Clone + 'static,
+        T: 'static,
+        K: std::hash::Hash,
+        W: Widget<Msg> + 'static,
+    {
+        let rows = std::rc::Rc::new(crate::presence::PresenceRows::new(items, key, build));
+        let source = rows.clone();
+        let mut list = Self::builder(rows.len(), move |index| source.row(index));
+        list.presence = Some(rows);
+        list
+    }
+
+    /// How a row arrives, for a list made by [`ListView::presence`]; ignored otherwise.
+    pub fn enter(self, transition: crate::Transition) -> Self {
+        if let Some(rows) = &self.presence {
+            rows.set_enter(transition);
+        }
+        self
+    }
+
+    /// How a row leaves, for a list made by [`ListView::presence`]; ignored otherwise.
+    pub fn exit(self, transition: crate::Transition) -> Self {
+        if let Some(rows) = &self.presence {
+            rows.set_exit(transition);
+        }
+        self
+    }
+
+    /// How long each row that arrives with others waits after the one before it, in seconds,
+    /// for a list made by [`ListView::presence`]: a staggered entrance. `0` by default.
+    pub fn stagger(self, seconds: f32) -> Self {
+        if let Some(rows) = &self.presence {
+            rows.set_stagger(seconds);
+        }
+        self
+    }
+
+    /// Whether the rows there the first time a [`ListView::presence`] is built play their
+    /// entrance. `false` by default.
+    pub fn appear(self, appear: bool) -> Self {
+        if let Some(rows) = &self.presence {
+            rows.set_appear(appear);
+        }
+        self
     }
 
     /// The extent to count an item at before any has been measured, for a list made by
@@ -778,6 +861,9 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
         runtime: &crate::runtime::Runtime,
         theme: &crate::theme::Theme,
     ) {
+        if let Some(rows) = &self.presence {
+            rows.refresh(id, runtime, theme);
+        }
         if let Some(path) = &self.restoration {
             runtime.restoration.register_scroll(path.clone(), id);
         }
@@ -829,7 +915,7 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
 
     fn virtual_list(&self, _viewport: frus_core::Size) -> Option<VirtualList<'_, Msg>> {
         Some(VirtualList {
-            count: self.count,
+            count: self.presence.as_ref().map_or(self.count, |rows| rows.len()),
             item_extent: self.item_extent,
             axis: self.axis,
             build: &*self.build,
@@ -840,6 +926,12 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
             item_text: self.item_text.as_ref(),
             navigation: self.navigation,
         })
+    }
+
+    /// A list whose items come and go keeps the leaving ones in the runtime, under its
+    /// identity, as a [`PresenceList`](crate::PresenceList) does.
+    fn switches(&self) -> bool {
+        self.presence.is_some()
     }
 
     fn scroll_axis(&self) -> Axis {
@@ -2005,5 +2097,167 @@ mod separated_tests {
         let list: ListView<()> =
             ListView::separated(0, |_| Text::new("x"), |_| Text::new("sep")).height(2000.0);
         assert!(drawn(&list).is_empty());
+    }
+}
+
+/// [`ListView::presence`] (milestone 983): a lazy list whose items animate in and out.
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+    use crate::ui::{build_ui, Ui};
+    use crate::{Container, Runtime};
+    use frus_core::{Color, Point, Primitive, Size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const SIZE: Size = Size::new(200.0, 200.0);
+
+    fn color(n: u32) -> Color {
+        Color::rgb((n % 97) as f32 / 97.0, 0.5, 1.0 - (n % 89) as f32 / 89.0)
+    }
+
+    fn list(items: &[u32]) -> ListView<i32> {
+        ListView::presence(
+            items.to_vec(),
+            |n| *n,
+            |n: &u32| {
+                Container::new()
+                    .height(20.0)
+                    .color(color(*n))
+                    .on_click(*n as i32)
+            },
+        )
+        .width(200.0)
+        .height(200.0)
+    }
+
+    /// Every filled rectangle, with the opacity it is drawn at through the layers above it.
+    fn rects(ui: &Ui<i32>) -> Vec<(Rect, Color, f32)> {
+        fn walk(primitives: &[Primitive], opacity: f32, out: &mut Vec<(Rect, Color, f32)>) {
+            for primitive in primitives {
+                match primitive {
+                    Primitive::Rect { rect, color, .. } => out.push((*rect, *color, opacity)),
+                    Primitive::Layer {
+                        primitives,
+                        opacity: layer,
+                        ..
+                    } => walk(primitives, opacity * layer, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(ui.scene().primitives(), 1.0, &mut out);
+        out
+    }
+
+    fn y_of(ui: &Ui<i32>, n: u32) -> Option<f32> {
+        rects(ui)
+            .iter()
+            .find(|(_, c, o)| *c == color(n) && *o > 0.0)
+            .map(|(r, _, _)| r.y)
+    }
+
+    fn message_at(ui: &Ui<i32>, point: Point) -> Option<i32> {
+        ui.hit(point).and_then(|id| ui.msg_for(id))
+    }
+
+    /// One turn of the loop: built, then the clocks stepped.
+    fn step(rt: &mut Runtime, tree: &dyn Widget<i32>, dt: f32) -> Ui<i32> {
+        let ui = build_ui(tree, SIZE, rt, &Theme::dark());
+        rt.advance_switchers(tree, dt);
+        ui
+    }
+
+    /// **An item removed leaves where it was**, the rows under it closing up as it folds
+    /// away and taking no tap meanwhile; then it is gone and the row under it is in its place.
+    #[test]
+    fn a_removed_row_folds_away_where_it_was() {
+        let mut rt = Runtime::default();
+        let ui = step(&mut rt, &list(&[1, 2, 3]), 0.0);
+        assert_eq!(y_of(&ui, 3), Some(40.0));
+        step(&mut rt, &list(&[1, 3]), 0.0);
+        step(&mut rt, &list(&[1, 3]), 0.1);
+        let ui = step(&mut rt, &list(&[1, 3]), 0.0);
+        let y2 = y_of(&ui, 2).expect("still there, leaving");
+        let y3 = y_of(&ui, 3).unwrap();
+        assert_eq!(y2, 20.0, "in its place");
+        assert!(y3 > 20.0 && y3 < 40.0, "the row under it moving up: {y3}");
+        assert_eq!(
+            message_at(&ui, Point::new(10.0, 21.0)),
+            None,
+            "a leaving row takes no tap"
+        );
+        for _ in 0..10 {
+            step(&mut rt, &list(&[1, 3]), 0.1);
+        }
+        let ui = step(&mut rt, &list(&[1, 3]), 0.0);
+        assert_eq!(y_of(&ui, 2), None, "gone");
+        assert_eq!(y_of(&ui, 3), Some(20.0));
+        assert_eq!(message_at(&ui, Point::new(10.0, 25.0)), Some(3));
+    }
+
+    /// **An item added unfolds into place**, pushing the rows under it down as it grows.
+    #[test]
+    fn an_added_row_unfolds_into_place() {
+        let mut rt = Runtime::default();
+        step(&mut rt, &list(&[1, 3]), 0.0);
+        step(&mut rt, &list(&[1, 2, 3]), 0.0);
+        step(&mut rt, &list(&[1, 2, 3]), 0.05);
+        let ui = step(&mut rt, &list(&[1, 2, 3]), 0.0);
+        let y3 = y_of(&ui, 3).unwrap();
+        assert!(y3 > 20.0 && y3 < 40.0, "pushed down as it grows: {y3}");
+        for _ in 0..10 {
+            step(&mut rt, &list(&[1, 2, 3]), 0.1);
+        }
+        let ui = step(&mut rt, &list(&[1, 2, 3]), 0.0);
+        assert_eq!(y_of(&ui, 2), Some(20.0));
+        assert_eq!(y_of(&ui, 3), Some(40.0));
+    }
+
+    /// **Only the rows in view are built**, however long the list, while one leaves.
+    #[test]
+    fn only_the_rows_in_view_are_built() {
+        let built = Rc::new(RefCell::new(Vec::new()));
+        let lazy = |items: &[u32]| {
+            let built = built.clone();
+            ListView::presence(
+                items.to_vec(),
+                |n| *n,
+                move |n: &u32| {
+                    built.borrow_mut().push(*n);
+                    Container::<i32>::new().height(20.0).color(color(*n))
+                },
+            )
+            .width(200.0)
+            .height(200.0)
+        };
+        let all: Vec<u32> = (0..5000).collect();
+        let mut rt = Runtime::default();
+        step(&mut rt, &lazy(&all), 0.0);
+        let without: Vec<u32> = all.iter().copied().filter(|n| *n != 3).collect();
+        built.borrow_mut().clear();
+        step(&mut rt, &lazy(&without), 0.05);
+        let ui = step(&mut rt, &lazy(&without), 0.0);
+        let seen = built.borrow().clone();
+        assert!(seen.contains(&3), "the leaving row is built while in view");
+        assert!(
+            seen.iter().all(|n| *n < 20),
+            "only rows near the window are built: {:?}",
+            seen.iter().max()
+        );
+        assert!(y_of(&ui, 3).is_some());
+    }
+
+    /// **With the motion turned down**, a removed row goes at once.
+    #[test]
+    fn with_reduced_motion_a_row_goes_at_once() {
+        let mut rt = Runtime::default();
+        rt.still = true;
+        step(&mut rt, &list(&[1, 2, 3]), 0.0);
+        step(&mut rt, &list(&[1, 3]), 0.0);
+        let ui = step(&mut rt, &list(&[1, 3]), 0.0);
+        assert_eq!(y_of(&ui, 2), None);
+        assert_eq!(y_of(&ui, 3), Some(20.0));
     }
 }
