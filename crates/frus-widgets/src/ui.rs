@@ -6986,7 +6986,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     .unwrap_or_default();
                 // A list that holds its position follows the row it showed first to where
                 // that row is now, before anything is counted (milestone 815).
-                if vlist.hold_position {
+                if let (true, Some(keys)) = (vlist.hold_position, &vlist.row_keys) {
+                    moved = known.follow_keys(keys);
+                } else if vlist.hold_position {
                     moved = known.follow_anchor(vlist.find_child_index);
                 } else {
                     known.anchor = None;

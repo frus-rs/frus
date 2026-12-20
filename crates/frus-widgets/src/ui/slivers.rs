@@ -260,6 +260,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     keep_alive: false,
                     find_child_index: None,
                     hold_position: false,
+                    row_keys: None,
                     item_text: None,
                     navigation: false,
                 };

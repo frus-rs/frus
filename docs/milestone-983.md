@@ -59,4 +59,4 @@ without motion, a removed row goes at once either way.
 
 - Keeping the offset when a row folds away above the window: `hold_position` covers items that
   arrive or leave before the rows in view, with keys and `find_child_index`, and a presence list
-  does not wire them yet.
+  does not wire them yet. Done in [milestone 984](milestone-984.md).
