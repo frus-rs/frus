@@ -512,6 +512,125 @@ impl<Msg: Clone + 'static> Widget<Msg> for PresenceList<Msg> {
     }
 }
 
+/// The rows of a [`ListView::presence`](crate::ListView::presence) (milestone 983): the items a
+/// keyed list has now, merged with the ones still playing their exit, which the list builds
+/// lazily, only the rows in view.
+///
+/// The list asks for them as it is built ([`refresh`](Self::refresh)), where the runtime that
+/// keeps the leaving items is reachable. The row count and each row are read from what that
+/// returned. Until the first build, every item is shown whole.
+pub(crate) struct PresenceRows<Msg> {
+    items: Vec<(u64, Rc<dyn Any>)>,
+    build: Build<Msg>,
+    motion: RefCell<RowMotion>,
+    shown: RefCell<Vec<Shown>>,
+    rtl: std::cell::Cell<bool>,
+}
+
+/// How the rows of a [`PresenceRows`] come and go, set after it is made.
+struct RowMotion {
+    enter: Transition,
+    exit: Transition,
+    stagger: f32,
+    appear: bool,
+}
+
+impl<Msg> PresenceRows<Msg> {
+    /// The rows `build` makes from `items`, each told apart by `key`.
+    pub(crate) fn new<T, K, W>(
+        items: impl IntoIterator<Item = T>,
+        key: impl Fn(&T) -> K,
+        build: impl Fn(&T) -> W + 'static,
+    ) -> Self
+    where
+        T: 'static,
+        K: Hash,
+        W: Widget<Msg> + 'static,
+    {
+        let items: Vec<(u64, Rc<dyn Any>)> = items
+            .into_iter()
+            .map(|item| (hash_key(&key(&item)), Rc::new(item) as Rc<dyn Any>))
+            .collect();
+        let shown = items
+            .iter()
+            .enumerate()
+            .map(|(at, (_, value))| Shown {
+                serial: at as u64,
+                value: value.clone(),
+                progress: 1.0,
+                leaving: false,
+            })
+            .collect();
+        Self {
+            items,
+            build: Box::new(move |kept: &dyn Any| {
+                let item = kept.downcast_ref::<T>()?;
+                Some(Box::new(build(item)) as Box<dyn Widget<Msg>>)
+            }),
+            motion: RefCell::new(RowMotion {
+                enter: Transition::preset(MotionPreset::StandardEnter).size(),
+                exit: Transition::preset(MotionPreset::StandardExit).size(),
+                stagger: 0.0,
+                appear: false,
+            }),
+            shown: RefCell::new(shown),
+            rtl: std::cell::Cell::new(false),
+        }
+    }
+
+    pub(crate) fn set_enter(&self, transition: Transition) {
+        self.motion.borrow_mut().enter = transition;
+    }
+
+    pub(crate) fn set_exit(&self, transition: Transition) {
+        self.motion.borrow_mut().exit = transition;
+    }
+
+    pub(crate) fn set_stagger(&self, seconds: f32) {
+        self.motion.borrow_mut().stagger = seconds.max(0.0);
+    }
+
+    pub(crate) fn set_appear(&self, appear: bool) {
+        self.motion.borrow_mut().appear = appear;
+    }
+
+    /// Asks the runtime what to show this frame: the items, and those still leaving where
+    /// they were.
+    pub(crate) fn refresh(&self, id: WidgetId, runtime: &Runtime, theme: &Theme) {
+        let motion = self.motion.borrow();
+        let shown = runtime.list_to(
+            id,
+            self.items.clone(),
+            timing(&motion.enter, &motion.exit, Some(theme)),
+            motion.stagger,
+            motion.appear,
+        );
+        *self.shown.borrow_mut() = shown;
+        self.rtl.set(rtl(Some(theme)));
+    }
+
+    /// How many rows there are this frame, the leaving ones included.
+    pub(crate) fn len(&self) -> usize {
+        self.shown.borrow().len()
+    }
+}
+
+impl<Msg: Clone + 'static> PresenceRows<Msg> {
+    /// The row at `index`, in its transition. Nothing where there is no row: a count read
+    /// before the rows changed.
+    pub(crate) fn row(&self, index: usize) -> Box<dyn Widget<Msg>> {
+        let shown = self.shown.borrow();
+        let motion = self.motion.borrow();
+        shown
+            .get(index)
+            .and_then(|shown| {
+                (self.build)(shown.value.as_ref())
+                    .map(|child| present(child, shown, &motion.enter, &motion.exit, self.rtl.get()))
+            })
+            .unwrap_or_else(|| Box::new(crate::SizedBox::empty()))
+    }
+}
+
 /// **Children that arrive one after another** when they first appear: a staggered
 /// entrance for a list, a grid of cards, the fields of a form.
 ///
