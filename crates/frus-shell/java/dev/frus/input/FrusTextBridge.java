@@ -368,9 +368,11 @@ public final class FrusTextBridge extends View {
         return new Connection(this);
     }
 
-    // Hardware and d-pad keys the focused view receives: editing is consumed on
-    // the native side, and the rest — Back and so on — follows the default path
-    // through to NativeActivity, for the back gesture and navigation.
+    // Keys dispatched to the focused view: those an input method sends through the
+    // view rather than its connection. A hardware keyboard's keys never come here --
+    // NativeActivity takes the window's input queue, and they reach the native side
+    // through winit (milestone 987). Editing is consumed on the native side, and the
+    // rest follows the default path.
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         return nativeKey(keyCode, true, event.getUnicodeChar(), event.getMetaState())
