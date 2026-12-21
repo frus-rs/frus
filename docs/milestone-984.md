@@ -67,4 +67,4 @@ height and measured like any other row.
 ## Left
 
 - A kept-alive row out of view in a presence list is still found by index. `row_keys` could
-  answer `find_child_index` as well.
+  answer `find_child_index` as well. Done in [milestone 985](milestone-985.md).

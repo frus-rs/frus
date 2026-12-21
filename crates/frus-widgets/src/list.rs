@@ -546,6 +546,13 @@ impl<Msg> ListView<Msg> {
         let rows = std::rc::Rc::new(crate::presence::PresenceRows::new(items, key, build));
         let source = rows.clone();
         let mut list = Self::builder(rows.len(), move |index| source.row(index));
+        // The list knows where each of its rows is, by the key it builds it with: a row kept
+        // alive out of view, or holding the focus, follows its item and goes when the item
+        // has finished leaving (milestone 985).
+        let finder = rows.clone();
+        list.find_child_index = Some(Box::new(move |key: crate::ChildKey| {
+            finder.index_of(key.as_u64())
+        }));
         list.presence = Some(rows);
         list
     }
@@ -803,11 +810,18 @@ impl<Msg> ListView<Msg> {
     ///     .find_child_index(move |key: ChildKey| ids.iter().position(|id| key.is(id)));
     /// # let _ = inbox;
     /// ```
+    ///
+    /// A list made by [`ListView::presence`] needs none and ignores one: it knows where each
+    /// row is, the leaving ones included.
     pub fn find_child_index(
         mut self,
         find: impl Fn(crate::ChildKey) -> Option<usize> + 'static,
     ) -> Self {
-        self.find_child_index = Some(Box::new(find));
+        // A list made by `presence` finds its rows itself, by the keys it builds them with,
+        // which are not the items' own.
+        if self.presence.is_none() {
+            self.find_child_index = Some(Box::new(find));
+        }
         self
     }
 
@@ -1904,6 +1918,54 @@ mod keep_tests {
 
     /// A kept row holds the rows of a list inside it: an inner row's state stays while the
     /// outer row is out of view.
+    /// **A list whose items come and go finds its kept rows by key** (milestone 985): a row
+    /// removed while out of view keeps its state for as long as it is leaving, and lets it go
+    /// once it has gone; the rows after it keep theirs, at their new places.
+    #[test]
+    fn a_presence_list_finds_its_kept_rows_by_key() {
+        let log = Rc::new(Log::default());
+        let mut runtime = Runtime::default();
+        let make = |names: &[&str]| -> ListView {
+            let maker = log.clone();
+            ListView::presence(
+                names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+                |name| name.clone(),
+                move |name: &String| {
+                    crate::Container::new()
+                        .height(40.0)
+                        .child(hook_row(&maker, name.clone(), None))
+                },
+            )
+            .keep_alive(true)
+            .width(200.0)
+            .height(200.0)
+        };
+        let all = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let without: Vec<&str> = all.iter().copied().filter(|n| *n != "b").collect();
+        frame(&mut runtime, &make(&all), 0.0);
+        let first = log.take();
+        frame(&mut runtime, &make(&all), 1000.0);
+        log.take();
+        let list = make(&without);
+        frame(&mut runtime, &list, 1000.0);
+        assert!(log.disposed.borrow().is_empty(), "kept while it is leaving");
+        runtime.advance_switchers(&list, 10.0);
+        frame(&mut runtime, &list, 1000.0);
+        frame(&mut runtime, &list, 1000.0);
+        assert_eq!(
+            *log.disposed.borrow(),
+            vec![first["b"]],
+            "the removed row's state went once it had gone"
+        );
+        log.take();
+        frame(&mut runtime, &list, 0.0);
+        let back = log.take();
+        for name in ["a", "c", "d", "e"] {
+            assert_eq!(back[name], first[name], "{name} kept its state");
+        }
+        assert_eq!(log.disposed.borrow().len(), 1);
+    }
+
     #[test]
     fn a_kept_row_keeps_the_rows_of_a_list_inside_it() {
         let log = Rc::new(Log::default());
