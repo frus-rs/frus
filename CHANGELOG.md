@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **`app_data_dir()` answers while `main!` makes the application on Android** (J986, #215). It
+  was only recorded once the shell started, so an application reading its data folder while it
+  was made found none: the background job example said "nothing yet" on a cold start although
+  its job had written its result. The job running with the application closed is now checked on
+  stock Android (an Android 14 emulator).
+
 - **A list whose items come and go finds its rows by key** (J985). A `ListView::presence` answers
   `find_child_index` itself, by the keys it builds its rows with: a row kept alive out of view,
   or the row holding the focus, follows its item when rows come or go before it, and a removed
