@@ -524,6 +524,8 @@ pub(crate) struct PresenceRows<Msg> {
     build: Build<Msg>,
     motion: RefCell<RowMotion>,
     shown: RefCell<Vec<Shown>>,
+    /// The key each row is built with, in order: what the list follows its rows by.
+    keys: RefCell<Rc<[u64]>>,
     rtl: std::cell::Cell<bool>,
 }
 
@@ -551,7 +553,7 @@ impl<Msg> PresenceRows<Msg> {
             .into_iter()
             .map(|item| (hash_key(&key(&item)), Rc::new(item) as Rc<dyn Any>))
             .collect();
-        let shown = items
+        let shown: Vec<Shown> = items
             .iter()
             .enumerate()
             .map(|(at, (_, value))| Shown {
@@ -573,6 +575,7 @@ impl<Msg> PresenceRows<Msg> {
                 stagger: 0.0,
                 appear: false,
             }),
+            keys: RefCell::new(row_keys(&shown)),
             shown: RefCell::new(shown),
             rtl: std::cell::Cell::new(false),
         }
@@ -605,14 +608,31 @@ impl<Msg> PresenceRows<Msg> {
             motion.stagger,
             motion.appear,
         );
+        let keys = row_keys(&shown);
+        if *keys != **self.keys.borrow() {
+            *self.keys.borrow_mut() = keys;
+        }
         *self.shown.borrow_mut() = shown;
         self.rtl.set(rtl(Some(theme)));
+    }
+
+    /// The key of each row this frame, in order (the same `Rc` while the rows stay the same).
+    pub(crate) fn keys(&self) -> Rc<[u64]> {
+        self.keys.borrow().clone()
     }
 
     /// How many rows there are this frame, the leaving ones included.
     pub(crate) fn len(&self) -> usize {
         self.shown.borrow().len()
     }
+}
+
+/// The key each row is built with: the one [`present`] gives it.
+fn row_keys(shown: &[Shown]) -> Rc<[u64]> {
+    shown
+        .iter()
+        .map(|shown| crate::keyed::hash_key(&shown.serial))
+        .collect()
 }
 
 impl<Msg: Clone + 'static> PresenceRows<Msg> {

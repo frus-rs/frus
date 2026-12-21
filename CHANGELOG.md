@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Rows coming and going above the window move nothing in it** (J984, audit T-50). A
+  `ListView::presence` keeps the rows in view where they are when a row folds away or unfolds
+  above them, as the reference's list does: it follows its rows by their keys, wherever they
+  arrive or leave and however many in one frame, and moves its offset by what went or came.
+  The list still follows what arrives at its start while it rests there.
+
 - **A long list whose items animate in and out** (J983, audit T-50). `ListView::presence(items,
   key, build)` is `PresenceList` virtualised: an item removed plays its exit where it was, the
   rows under it closing up, an item added unfolds into place, and only the rows in view are

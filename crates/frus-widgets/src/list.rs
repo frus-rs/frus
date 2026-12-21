@@ -45,6 +45,11 @@ pub struct VirtualList<'a, Msg = crate::callback::Callback> {
     /// Whether the rows in view stay where they are when items arrive before them; see
     /// [`ListView::hold_position`].
     pub hold_position: bool,
+    /// The key of every row, in order, when the list knows them without building any: a list
+    /// whose items come and go anywhere in it ([`ListView::presence`]) follows its rows by
+    /// them, where [`hold_position`](Self::hold_position) alone takes changes to happen at
+    /// the start.
+    pub row_keys: Option<std::rc::Rc<[u64]>>,
     /// What each item says without being built; see [`ListView::item_text`].
     pub item_text: Option<&'a std::rc::Rc<dyn Fn(usize) -> String>>,
     /// Whether the rows' focus stops take the keys a desktop list does; see
@@ -110,6 +115,9 @@ pub struct ItemExtents {
     /// The first keyed row the last frame showed, for a list that holds its position
     /// (milestone 815).
     pub(crate) anchor: Option<RowAnchor>,
+    /// The key of each item [`known`](Self::known) holds, for a list that tells them
+    /// ([`VirtualList::row_keys`], milestone 984).
+    keys: Option<std::rc::Rc<[u64]>>,
 }
 
 /// A row a list that [holds its position](ListView::hold_position) keeps in place: its key,
@@ -231,6 +239,38 @@ impl ItemExtents {
         Some(AnchorMoved {
             index: now,
             inserted,
+            was_start: anchor.start,
+        })
+    }
+
+    /// Follows the rows to where `keys` has them now (milestone 984): each keeps its extent
+    /// under its key wherever it went, a row that arrived is unknown, one that went is
+    /// forgotten; then where the row the last frame showed first is now. `None` when the rows
+    /// are the ones they were, or that row has gone.
+    ///
+    /// Unlike [`follow_anchor`](Self::follow_anchor) it takes nothing to happen at the start:
+    /// a row may arrive or go anywhere above the window, any number of them in one frame.
+    pub(crate) fn follow_keys(&mut self, keys: &std::rc::Rc<[u64]>) -> Option<AnchorMoved> {
+        let anchor = self.anchor.take();
+        let was = self.keys.replace(keys.clone())?;
+        if std::rc::Rc::ptr_eq(&was, keys) || *was == **keys {
+            return None;
+        }
+        let kept: std::collections::HashMap<u64, f32> = was
+            .iter()
+            .zip(&self.known)
+            .filter(|(_, extent)| !extent.is_nan())
+            .map(|(key, extent)| (*key, *extent))
+            .collect();
+        self.known = keys
+            .iter()
+            .map(|key| kept.get(key).copied().unwrap_or(f32::NAN))
+            .collect();
+        let anchor = anchor?;
+        let index = keys.iter().position(|key| *key == anchor.key)?;
+        Some(AnchorMoved {
+            index,
+            inserted: 0,
             was_start: anchor.start,
         })
     }
@@ -922,7 +962,10 @@ impl<Msg> Widget<Msg> for ListView<Msg> {
             variable: self.variable,
             keep_alive: self.keep_alive,
             find_child_index: self.find_child_index.as_deref(),
-            hold_position: self.hold_position,
+            // A list whose rows come and go keeps the rows in view where they are, as the
+            // reference's does: it lays out from the first row in view (milestone 984).
+            hold_position: self.hold_position || self.presence.is_some(),
+            row_keys: self.presence.as_ref().map(|rows| rows.keys()),
             item_text: self.item_text.as_ref(),
             navigation: self.navigation,
         })
@@ -2247,6 +2290,65 @@ mod presence_tests {
             seen.iter().max()
         );
         assert!(y_of(&ui, 3).is_some());
+    }
+
+    /// One turn of the loop for a list scrolled away from its start: built, the offset it
+    /// asked for applied, then the clocks stepped.
+    fn scrolled(rt: &mut Runtime, tree: &dyn Widget<i32>, dt: f32) -> Ui<i32> {
+        let ui = step(rt, tree, dt);
+        rt.apply_scroll_corrections();
+        ui
+    }
+
+    /// **A row going away above the window moves nothing in it** (milestone 984): the rows
+    /// in view stay where they are while it folds away out of sight, and after it has gone.
+    #[test]
+    fn a_row_going_above_the_window_moves_nothing_in_view() {
+        let all: Vec<u32> = (0..50).collect();
+        let without: Vec<u32> = all.iter().copied().filter(|n| *n != 5).collect();
+        let mut rt = Runtime::default();
+        step(&mut rt, &list(&all), 0.0);
+        rt.scroll
+            .insert(crate::interaction::WidgetId::ROOT, (0.0, 300.0));
+        let ui = scrolled(&mut rt, &list(&all), 0.0);
+        let y = y_of(&ui, 20).expect("row 20 in view");
+        assert_eq!(y, 100.0);
+        for _ in 0..12 {
+            let ui = scrolled(&mut rt, &list(&without), 0.05);
+            assert_eq!(y_of(&ui, 20), Some(y), "row 20 stays put while row 5 folds");
+        }
+        let ui = scrolled(&mut rt, &list(&without), 0.0);
+        assert_eq!(y_of(&ui, 20), Some(y), "and once it is gone");
+        assert_eq!(rt.scroll[&crate::interaction::WidgetId::ROOT].1, 280.0);
+    }
+
+    /// **A row arriving above the window moves nothing in it either**, and when the reader
+    /// scrolls back up it is there, at its full height.
+    #[test]
+    fn a_row_arriving_above_the_window_moves_nothing_in_view() {
+        let all: Vec<u32> = (0..50).collect();
+        let mut more = all.clone();
+        more.insert(5, 1000);
+        let mut rt = Runtime::default();
+        step(&mut rt, &list(&all), 0.0);
+        rt.scroll
+            .insert(crate::interaction::WidgetId::ROOT, (0.0, 300.0));
+        let ui = scrolled(&mut rt, &list(&all), 0.0);
+        let y = y_of(&ui, 20).unwrap();
+        for _ in 0..12 {
+            let ui = scrolled(&mut rt, &list(&more), 0.05);
+            assert_eq!(
+                y_of(&ui, 20),
+                Some(y),
+                "row 20 stays put while row 1000 unfolds"
+            );
+        }
+        assert_eq!(rt.scroll[&crate::interaction::WidgetId::ROOT].1, 320.0);
+        rt.scroll
+            .insert(crate::interaction::WidgetId::ROOT, (0.0, 0.0));
+        let ui = scrolled(&mut rt, &list(&more), 0.0);
+        assert_eq!(y_of(&ui, 1000), Some(100.0));
+        assert_eq!(y_of(&ui, 5), Some(120.0));
     }
 
     /// **With the motion turned down**, a removed row goes at once.
