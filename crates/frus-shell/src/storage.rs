@@ -78,6 +78,9 @@ pub(crate) mod android {
     /// Records what `app` says, once per process.
     pub(crate) fn record(app: &AndroidApp) {
         if let Some(files) = app.internal_data_path() {
+            // `app_data_dir` too, which the application may read while `main!` makes it,
+            // before the shell gets to it (milestone 986).
+            crate::data_dir::set_android_files(files.clone());
             let _ = FILES.set(files);
         }
         let _ = VM.set(app.vm_as_ptr() as usize);
