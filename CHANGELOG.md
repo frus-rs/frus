@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **A list whose items come and go finds its rows by key** (J985). A `ListView::presence` answers
+  `find_child_index` itself, by the keys it builds its rows with: a row kept alive out of view,
+  or the row holding the focus, follows its item when rows come or go before it, and a removed
+  row's state goes once it has finished leaving. A `find_child_index` set on such a list is
+  ignored.
+
 - **Rows coming and going above the window move nothing in it** (J984, audit T-50). A
   `ListView::presence` keeps the rows in view where they are when a row folds away or unfolds
   above them, as the reference's list does: it follows its rows by their keys, wherever they

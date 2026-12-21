@@ -616,6 +616,12 @@ impl<Msg> PresenceRows<Msg> {
         self.rtl.set(rtl(Some(theme)));
     }
 
+    /// The index of the row built with `key` this frame, leaving ones included; `None` once
+    /// it has gone (milestone 985).
+    pub(crate) fn index_of(&self, key: u64) -> Option<usize> {
+        self.keys.borrow().iter().position(|row| *row == key)
+    }
+
     /// The key of each row this frame, in order (the same `Rc` while the rows stay the same).
     pub(crate) fn keys(&self) -> Rc<[u64]> {
         self.keys.borrow().clone()
