@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Autofill hears a value the application puts in a field** (J988, #45). Changed values were
+  reported only while a field of the form had focus, so a button that filled the form (the
+  `authentication` example's "Use it", or a "suggest a password" button) changed them unheard,
+  and the form was committed with what the service saw last. The form is now followed while its
+  `AutofillGroup` is on screen, focused or not. Checked on an Android 14 emulator: signing in
+  after "Use it" now asks to save the account and the password.
+
 - **A hardware keyboard types into fields on Android** (J987, #45). With the input bridge
   installed, the shell dropped every editing key that came from the window, expecting the
   bridge's view to receive it too; under a `NativeActivity` it never does, so a Bluetooth,
