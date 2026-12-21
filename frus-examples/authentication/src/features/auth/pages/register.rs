@@ -1,6 +1,6 @@
 use frus::{
-    Align, AutofillHint, Button, Callback, Column, Icons, Justify, KeyboardType, Row, State,
-    StateContext, StatefulWidget, Text, TextField, TextInputAction, Variant, Widget,
+    Align, AutofillGroup, AutofillHint, Button, Callback, Column, Icons, Justify, KeyboardType,
+    Row, State, StateContext, StatefulWidget, Text, TextField, TextInputAction, Variant, Widget,
 };
 
 use crate::common::auth::Auth;
@@ -132,10 +132,15 @@ impl State for RegisterState {
                 "It takes a few seconds, and signs you in.",
             ))
             .children(server_error(self.submit.server_error.as_deref()))
-            .child(name)
-            .child(email)
-            .child(password)
-            .child(confirm)
+            // One form, so the autofill service can save the new account with its password.
+            .child(AutofillGroup::new(
+                Column::new()
+                    .spacing(16.0)
+                    .child(name)
+                    .child(email)
+                    .child(password)
+                    .child(confirm),
+            ))
             .child_boxed(submit_button(
                 cx,
                 "Create account",

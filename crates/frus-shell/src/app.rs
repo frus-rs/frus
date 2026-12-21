@@ -11335,14 +11335,13 @@ impl<A: Application> App<A> {
             _ => {}
         }
 
-        // With the input bridge active, editing goes EXCLUSIVELY through the
-        // InputConnection, that is, the IME queue — the bridge view receives the
-        // hardware keys too. Without this guard every keystroke would arrive
-        // twice, once from winit's native queue and once from the bridge.
-        #[cfg(android)]
-        if crate::android_ime::installed() {
-            return;
-        }
+        // On Android a hardware keyboard's keys reach the shell here, and only here: the
+        // activity is a NativeActivity, which takes the window's input queue, so they never
+        // reach the input bridge's view. What an input method types comes through the bridge
+        // instead (its InputConnection, keys it sends included), never through this queue.
+        // Milestone 81 dropped these keys whenever the bridge was installed, expecting the
+        // view to receive them too; it does not, and a Bluetooth keyboard typed nothing
+        // (milestone 987).
 
         let shift = self.shift;
         let key = match &event.logical_key {

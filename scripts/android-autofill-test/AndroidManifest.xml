@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- A test-only autofill service: see build.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.frus.testautofill">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="frus test autofill" android:hasCode="true">
+        <service
+            android:name=".FixedAutofillService"
+            android:label="frus test autofill"
+            android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

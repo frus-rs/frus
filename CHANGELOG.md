@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **A hardware keyboard types into fields on Android** (J987, #45). With the input bridge
+  installed, the shell dropped every editing key that came from the window, expecting the
+  bridge's view to receive it too; under a `NativeActivity` it never does, so a Bluetooth,
+  Chromebook or emulator keyboard typed nothing. The keys now edit the focused field. Autofill
+  is checked end to end on an emulator with `scripts/android-autofill-test/`, a test-only
+  service that says what it decides: the offer shows under the field, picking it fills the
+  account and the password, and signing in asks to save both. The `authentication` example's
+  sign-in and sign-up fields are now each one `AutofillGroup`.
+
 - **`app_data_dir()` answers while `main!` makes the application on Android** (J986, #215). It
   was only recorded once the shell started, so an application reading its data folder while it
   was made found none: the background job example said "nothing yet" on a cold start although

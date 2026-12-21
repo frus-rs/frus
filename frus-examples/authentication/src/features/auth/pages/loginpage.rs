@@ -1,6 +1,7 @@
 use frus::{
-    Align, AutofillHint, Button, Callback, Card, Column, FontWeight, Icons, Justify, KeyboardType,
-    Row, State, StateContext, StatefulWidget, Text, TextField, TextInputAction, Variant, Widget,
+    Align, AutofillGroup, AutofillHint, Button, Callback, Card, Column, FontWeight, Icons, Justify,
+    KeyboardType, Row, State, StateContext, StatefulWidget, Text, TextField, TextInputAction,
+    Variant, Widget,
 };
 
 use crate::common::auth::Auth;
@@ -121,8 +122,11 @@ impl State for LoginState {
             .child_boxed(heading(cx, "Welcome back", &subtitle))
             .child(demo_account(cx))
             .children(server_error(self.submit.server_error.as_deref()))
-            .child(email)
-            .child(password)
+            // One form: the autofill service sees the account and its password together, so
+            // it can offer a saved credential for both and save what was typed.
+            .child(AutofillGroup::new(
+                Column::new().spacing(16.0).child(email).child(password),
+            ))
             .child(forgot)
             .child_boxed(submit_button(
                 cx,
