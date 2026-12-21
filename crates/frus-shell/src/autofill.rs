@@ -121,6 +121,18 @@ pub(crate) fn with_gone(
     current
 }
 
+/// The field to read the form being followed through: the focused one, or — once focus has
+/// left the form for a button of it, say — any stop of its group still on screen. A value
+/// the application puts in a field without focusing it, a "use the suggested password"
+/// button, is reported then too; read only through the focused field, it went unheard, and
+/// the form was committed with what the service saw last (milestone 988).
+pub(crate) fn followed(
+    focus: Option<WidgetId>,
+    group_stops: &[(WidgetId, Rect)],
+) -> Option<WidgetId> {
+    focus.or_else(|| group_stops.first().map(|&(id, _)| id))
+}
+
 /// The fields whose value is not what the service was last told, with what they hold
 /// now — what `notifyValueChanged` must hear. A service remembers the values it was
 /// shown, and saves those: a password typed after the structure was taken, and never
@@ -277,5 +289,24 @@ mod tests {
         );
         let unseen = changed(&reported[..1], &reported);
         assert_eq!(unseen, vec![(virtual_id(id(12)), "hunter2".to_string())]);
+    }
+
+    /// Focus on a button of the form — "use the suggested password" — still leaves the
+    /// form followed through a field of its group, so what the button puts in is heard
+    /// before the form is committed. Only a group gone from the screen ends it.
+    #[test]
+    fn a_form_is_followed_after_focus_leaves_its_fields() {
+        let stops = form();
+        assert_eq!(
+            followed(Some(id(12)), &stops),
+            Some(id(12)),
+            "the focused one"
+        );
+        assert_eq!(
+            followed(None, &stops),
+            Some(id(11)),
+            "focus left: a stop of it"
+        );
+        assert_eq!(followed(None, &[]), None, "the group is gone");
     }
 }

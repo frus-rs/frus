@@ -3280,11 +3280,13 @@ impl<A: Application> App<A> {
         let focus = self.win.runtime.input.focused.filter(|&id| {
             find_widget(tree.as_ref(), id).is_some_and(|w| !w.autofill_hints().is_empty())
         });
+        let mut published = false;
         if focus != self.autofill_focus {
             if let Some(left) = self.autofill_focus {
                 platform::exit(autofill::virtual_id(left));
             }
             if let Some(entered) = focus {
+                published = true;
                 let group = ui.form_group(entered);
                 // A field of the form already shown — the next step of a wizard — keeps
                 // the fields shown before it; any other form starts afresh.
@@ -3301,7 +3303,15 @@ impl<A: Application> App<A> {
                 self.autofill_group = group;
             }
             self.autofill_focus = focus;
-        } else if let Some(id) = focus {
+        }
+        // While the form stays on screen, with focus in it or not, every value the service
+        // has not heard is reported -- a button of the form that fills a field included
+        // (milestone 988).
+        let stops = self
+            .autofill_group
+            .map(|group| ui.group_stops(group))
+            .unwrap_or_default();
+        if let Some(id) = autofill::followed(focus, &stops).filter(|_| !published) {
             let fields = autofill::with_gone(fields_of(id), &self.autofill_reported);
             for (virtual_id, value) in autofill::changed(&self.autofill_reported, &fields) {
                 platform::value_changed(virtual_id, &value);
