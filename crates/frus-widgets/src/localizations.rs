@@ -531,6 +531,41 @@ pub trait Localizations {
         "Switch to calendar"
     }
 
+    /// The heading of a time picker on its dial (`timePickerDialHelpText`).
+    fn time_picker_dial_title(&self) -> &str {
+        "Select time"
+    }
+
+    /// The heading of a time picker in its text mode (`timePickerInputHelpText`).
+    fn time_picker_input_title(&self) -> &str {
+        "Enter time"
+    }
+
+    /// **What a screen reader says the hour box is** (`timePickerHourModeAnnouncement`), before the hour it holds.
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "Select hours"
+    }
+
+    /// And the minute box (`timePickerMinuteModeAnnouncement`).
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "Select minutes"
+    }
+
+    /// Under a typed time that is not one (`invalidTimeLabel`).
+    fn invalid_time_label(&self) -> &str {
+        "Enter a valid time"
+    }
+
+    /// The button that switches a time picker back to its dial (`dialModeButtonLabel`).
+    fn dial_mode_label(&self) -> &str {
+        "Switch to dial picker mode"
+    }
+
+    /// The button that switches a time picker to typing (`inputTimeModeButtonLabel`).
+    fn input_time_mode_label(&self) -> &str {
+        "Switch to text input mode"
+    }
+
     /// Under a typed date that is not one.
     fn invalid_date_label(&self) -> &str {
         "Invalid format."
@@ -1081,6 +1116,34 @@ impl Localizations for French {
         "Passer au calendrier"
     }
 
+    fn time_picker_dial_title(&self) -> &str {
+        "Sélectionner une heure"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "Saisir une heure"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "Sélectionner une heure"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "Sélectionner des minutes"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "Veuillez indiquer une heure valide"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "Passer au mode de sélection via le cadran"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "Passer au mode de saisie au format texte"
+    }
+
     fn invalid_date_label(&self) -> &str {
         "Format non valide."
     }
@@ -1523,6 +1586,34 @@ impl Localizations for German {
 
     fn calendar_mode_label(&self) -> &str {
         "Zum Kalender wechseln"
+    }
+
+    fn time_picker_dial_title(&self) -> &str {
+        "Uhrzeit auswählen"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "Uhrzeit eingeben"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "Stunden auswählen"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "Minuten auswählen"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "Geben Sie eine gültige Uhrzeit ein"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "Zur Uhrzeitauswahl wechseln"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "Zum Texteingabemodus wechseln"
     }
 
     fn invalid_date_label(&self) -> &str {
@@ -1971,6 +2062,34 @@ impl Localizations for Spanish {
         "Cambiar a calendario"
     }
 
+    fn time_picker_dial_title(&self) -> &str {
+        "Seleccionar hora"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "Introducir hora"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "Seleccionar horas"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "Seleccionar minutos"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "Indica una hora válida"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "Cambiar al modo de selección de hora"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "Cambiar al modo de introducción de texto"
+    }
+
     fn invalid_date_label(&self) -> &str {
         "Formato no válido."
     }
@@ -2396,6 +2515,34 @@ impl Localizations for Japanese {
 
     fn calendar_mode_label(&self) -> &str {
         "カレンダーに切り替え"
+    }
+
+    fn time_picker_dial_title(&self) -> &str {
+        "時間の選択"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "時間の入力"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "時間を選択"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "分を選択"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "有効な時刻を入力してください"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "ダイヤル選択ツール モードに切り替えます"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "テキスト入力モードに切り替えます"
     }
 
     fn invalid_date_label(&self) -> &str {
@@ -2840,6 +2987,34 @@ impl Localizations for Thai {
 
     fn calendar_mode_label(&self) -> &str {
         "เปลี่ยนเป็นปฏิทิน"
+    }
+
+    fn time_picker_dial_title(&self) -> &str {
+        "เลือกเวลา"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "ป้อนเวลา"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "เลือกชั่วโมง"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "เลือกนาที"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "ป้อนเวลาที่ถูกต้อง"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "สลับไปใช้โหมดเครื่องมือเลือกแบบหมุน"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "สลับไปใช้โหมดป้อนข้อมูลข้อความ"
     }
 
     fn invalid_date_label(&self) -> &str {
@@ -3290,6 +3465,34 @@ impl Localizations for Vietnamese {
 
     fn calendar_mode_label(&self) -> &str {
         "Chuyển sang lịch"
+    }
+
+    fn time_picker_dial_title(&self) -> &str {
+        "Chọn thời gian"
+    }
+
+    fn time_picker_input_title(&self) -> &str {
+        "Nhập thời gian"
+    }
+
+    fn time_picker_hour_mode_label(&self) -> &str {
+        "Chọn giờ"
+    }
+
+    fn time_picker_minute_mode_label(&self) -> &str {
+        "Chọn phút"
+    }
+
+    fn invalid_time_label(&self) -> &str {
+        "Nhập thời gian hợp lệ"
+    }
+
+    fn dial_mode_label(&self) -> &str {
+        "Chuyển sang chế độ chọn mặt đồng hồ"
+    }
+
+    fn input_time_mode_label(&self) -> &str {
+        "Chuyển sang chế độ nhập văn bản"
     }
 
     fn invalid_date_label(&self) -> &str {

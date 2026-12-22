@@ -7,7 +7,7 @@
 //!
 //! `cargo run -p frus-demo --example m3_expressive` on the desktop. `FRUS_M3_PAGE=3`
 //! opens on the fourth page; `FRUS_M3_PICKER=single`, `range` or `input` opens the date
-//! picker, and `FRUS_M3_RAIL=open` the rail.
+//! picker, `time` or `time-input` the time picker, and `FRUS_M3_RAIL=open` the rail.
 
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 fn main() -> frus_shell::anyhow::Result<()> {
@@ -17,7 +17,8 @@ fn main() -> frus_shell::anyhow::Result<()> {
         Container, CustomScrollView, DatePickerDialog, DatePickerModel, DatePickerOutcome,
         ExpandableNavigationRail, Flex, GlassSurface, Icons, LinearWavyProgressIndicator, ListTile,
         LoadingIndicator, MaterialShapes, MorphingShape, Slider, SliverAppBar, SliverList, Text,
-        Variant, WavySliderTrackShape, Widget,
+        TimePickerDialog, TimePickerModel, TimePickerOutcome, Variant, WavySliderTrackShape,
+        Widget,
     };
 
     let first: usize = std::env::var("FRUS_M3_PAGE")
@@ -58,6 +59,11 @@ fn main() -> frus_shell::anyhow::Result<()> {
                     ),
                     _ => None,
                 }
+            });
+            let clock = cx.use_state(|| match std::env::var("FRUS_M3_PICKER").as_deref() {
+                Ok("time") => Some(TimePickerModel::new(9, 41)),
+                Ok("time-input") => Some(TimePickerModel::new(9, 41).input_mode()),
+                _ => None,
             });
             let picked = cx.use_state(|| None::<String>);
             let morph = cx.use_state(|| 0.5f32);
@@ -169,59 +175,80 @@ fn main() -> frus_shell::anyhow::Result<()> {
                 3 => {
                     let open = picker.clone();
                     let open_range = picker.clone();
+                    let open_clock = clock.clone();
                     let shown = picked.get().unwrap_or_else(|| "Nothing picked".into());
-                    let screen = Flex::column()
-                        .width(1100.0)
-                        .height(660.0)
-                        .gap(16.0)
-                        .padding(24.0)
-                        .child(Text::new(shown))
-                        .child(Button::new("Pick a date").on_press(move || {
-                            open.set(Some(
-                                DatePickerModel::single(
-                                    Some(CalendarDate::new(2026, 11, 8)),
-                                    CalendarDate::new(2000, 1, 1),
-                                    CalendarDate::new(2040, 12, 31),
-                                )
-                                .with_today(CalendarDate::new(2026, 11, 8)),
-                            ))
-                        }))
-                        .child(Button::new("Pick a range").on_press(move || {
-                            open_range.set(Some(
-                                DatePickerModel::range(
-                                    Some(CalendarDate::new(2026, 11, 3)),
-                                    Some(CalendarDate::new(2026, 11, 12)),
-                                    CalendarDate::new(2000, 1, 1),
-                                    CalendarDate::new(2040, 12, 31),
-                                )
-                                .with_today(CalendarDate::new(2026, 11, 8)),
-                            ))
-                        }));
+                    let screen =
+                        Flex::column()
+                            .width(1100.0)
+                            .height(660.0)
+                            .gap(16.0)
+                            .padding(24.0)
+                            .child(Text::new(shown))
+                            .child(Button::new("Pick a date").on_press(move || {
+                                open.set(Some(
+                                    DatePickerModel::single(
+                                        Some(CalendarDate::new(2026, 11, 8)),
+                                        CalendarDate::new(2000, 1, 1),
+                                        CalendarDate::new(2040, 12, 31),
+                                    )
+                                    .with_today(CalendarDate::new(2026, 11, 8)),
+                                ))
+                            }))
+                            .child(Button::new("Pick a range").on_press(move || {
+                                open_range.set(Some(
+                                    DatePickerModel::range(
+                                        Some(CalendarDate::new(2026, 11, 3)),
+                                        Some(CalendarDate::new(2026, 11, 12)),
+                                        CalendarDate::new(2000, 1, 1),
+                                        CalendarDate::new(2040, 12, 31),
+                                    )
+                                    .with_today(CalendarDate::new(2026, 11, 8)),
+                                ))
+                            }))
+                            .child(Button::new("Pick a time").on_press(move || {
+                                open_clock.set(Some(TimePickerModel::new(9, 41)))
+                            }));
                     let (state, result) = (picker.clone(), picked.clone());
                     let model = picker.get();
+                    let (time_state, time_result) = (clock.clone(), picked.clone());
+                    let time_model = clock.get();
+                    let dates = DatePickerDialog::new(model.as_ref(), move |e| {
+                        let Some(mut m) = state.get() else { return };
+                        match m.update(e) {
+                            Some(DatePickerOutcome::Picked(d)) => {
+                                result.set(Some(format!(
+                                    "Picked {}-{:02}-{:02}",
+                                    d.year, d.month, d.day
+                                )));
+                                state.set(None);
+                            }
+                            Some(DatePickerOutcome::PickedRange(a, b)) => {
+                                result.set(Some(format!(
+                                    "Range {}-{:02}-{:02} to {}-{:02}-{:02}",
+                                    a.year, a.month, a.day, b.year, b.month, b.day
+                                )));
+                                state.set(None);
+                            }
+                            Some(DatePickerOutcome::Cancelled) => state.set(None),
+                            None => state.set(Some(m)),
+                        }
+                    })
+                    .body(screen);
                     Box::new(
-                        DatePickerDialog::new(model.as_ref(), move |e| {
-                            let Some(mut m) = state.get() else { return };
+                        TimePickerDialog::new(time_model.as_ref(), move |e| {
+                            let Some(mut m) = time_state.get() else {
+                                return;
+                            };
                             match m.update(e) {
-                                Some(DatePickerOutcome::Picked(d)) => {
-                                    result.set(Some(format!(
-                                        "Picked {}-{:02}-{:02}",
-                                        d.year, d.month, d.day
-                                    )));
-                                    state.set(None);
+                                Some(TimePickerOutcome::Picked { hour, minute }) => {
+                                    time_result.set(Some(format!("Picked {hour:02}:{minute:02}")));
+                                    time_state.set(None);
                                 }
-                                Some(DatePickerOutcome::PickedRange(a, b)) => {
-                                    result.set(Some(format!(
-                                        "Range {}-{:02}-{:02} to {}-{:02}-{:02}",
-                                        a.year, a.month, a.day, b.year, b.month, b.day
-                                    )));
-                                    state.set(None);
-                                }
-                                Some(DatePickerOutcome::Cancelled) => state.set(None),
-                                None => state.set(Some(m)),
+                                Some(TimePickerOutcome::Cancelled) => time_state.set(None),
+                                None => time_state.set(Some(m)),
                             }
                         })
-                        .body(screen),
+                        .body(dates),
                     )
                 }
                 4 => {

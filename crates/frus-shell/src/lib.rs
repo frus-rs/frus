@@ -359,6 +359,9 @@ mod list_keys_tests;
 /// the shell (milestone 852).
 #[cfg(all(test, desktop))]
 mod platform_shortcut_tests;
+/// The time picker dialog's dial, keys and fields through the shell (milestone 991).
+#[cfg(all(test, desktop))]
+mod time_picker_dialog_tests;
 #[cfg(windows)]
 mod windows_platform_view;
 /// Word and line deletion in a field, through the shell (milestone 849).

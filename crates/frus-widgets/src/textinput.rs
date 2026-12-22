@@ -285,6 +285,8 @@ pub struct TextField<Msg = crate::callback::Callback> {
     floating_alignment: Option<FloatingLabelAlignment>,
     /// What the counter says instead of the count; see [`TextField::counter_text`].
     counter_text: Option<String>,
+    /// The name a screen reader is told; see [`TextField::semantics_label`].
+    semantics_label: Option<String>,
     /// Decorative icon on the right inside the box.
     suffix: Option<IconData>,
     /// Message emitted on a **click on the suffix icon** (a clear / reveal button…). Makes
@@ -983,6 +985,7 @@ impl<Msg> TextField<Msg> {
             floating: None,
             floating_alignment: None,
             counter_text: None,
+            semantics_label: None,
             suffix: None,
             suffix_action: None,
             multiline: false,
@@ -1651,6 +1654,15 @@ impl<Msg> TextField<Msg> {
     /// text hides the counter, limit or not.
     pub fn counter_text(mut self, text: impl Into<String>) -> Self {
         self.counter_text = Some(text.into());
+        self
+    }
+
+    /// The name a **screen reader** is told, over the [label](Self::label) and the
+    /// [placeholder](Self::placeholder), with nothing drawn for it: for a field named by
+    /// something beside it, as the time picker's hour field is by the word under it. A label
+    /// would be drawn, and an outlined field keeps room above its box for one.
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
         self
     }
 
@@ -3227,7 +3239,11 @@ impl<Msg: Clone + 'static> Widget<Msg> for TextField<Msg> {
         // The label names the field — the placeholder when there is none, as the reference
         // reads a hint out for a field that has no label, so a reader is never told only
         // "edit" (milestone 710); an error is appended so it gets read out.
-        let name = self.label.as_ref().or(self.placeholder.as_ref());
+        let name = self
+            .semantics_label
+            .as_ref()
+            .or(self.label.as_ref())
+            .or(self.placeholder.as_ref());
         let label = match (name, &self.error) {
             (Some(l), Some(e)) => Some(format!("{l}, {e}")),
             (Some(l), None) => Some(l.clone()),
@@ -6514,6 +6530,22 @@ mod text_service_tests {
             frus_core::Primitive::Rect { color, rect, .. } if *color == green && rect.height <= 1.0
         )));
         crate::set_spell_check_results(None);
+    }
+
+    /// **A name only a screen reader hears** goes before the label and the placeholder, and
+    /// leaves no room above an outlined box the way a label does (milestone 991).
+    #[test]
+    fn a_semantics_label_names_the_field_and_draws_nothing() {
+        let name = |f: &TextField<Msg>| Widget::<Msg>::semantics(f).and_then(|s| s.label);
+        let named = field("7").outlined().semantics_label("Hour");
+        assert_eq!(name(&named).as_deref(), Some("Hour"));
+        let labelled = field("7").outlined().label("Hours").semantics_label("Hour");
+        assert_eq!(name(&labelled).as_deref(), Some("Hour"));
+        assert_eq!(
+            Widget::<Msg>::style(&named).height,
+            Widget::<Msg>::style(&field("7").outlined()).height,
+            "no room is kept for a label that is never drawn"
+        );
     }
 
     fn labels(bar: &dyn Widget<Msg>) -> Vec<String> {

@@ -10530,7 +10530,18 @@ pub fn find_widget<Msg>(root: &dyn Widget<Msg>, target: WidgetId) -> Option<&dyn
                 return Some(found);
             }
         }
-        None
+        // What an overlay holds — a dialog's panel — is walked as `child(1)` beside its
+        // body (milestone 991). Not looked for here, a widget inside a dialog was found by
+        // nothing that asks by identity: its drag, its positional tap, its keys.
+        //
+        // Only once the layout has prepared it: that pass builds an overlay's content under
+        // the theme and scope it opens in, and a tree rebuilt between two frames holds
+        // content no walk has built yet — reading it would read builders still empty.
+        let (content, _) = widget.overlay()?;
+        if awaits_build_under(content) {
+            return None;
+        }
+        walk(content, child_id(id, 1, content), target)
     }
     walk(root, WidgetId::ROOT, target)
 }
@@ -10552,7 +10563,12 @@ fn find_widget_under<Msg>(
             return Some(found);
         }
     }
-    None
+    // An overlay's content, once prepared, as in [`find_widget`].
+    let (content, _) = widget.overlay()?;
+    if awaits_build_under(content) {
+        return None;
+    }
+    find_widget_under(content, child_id(id, 1, content), target)
 }
 
 /// Folds a filter into the single filtered layer its subtree turned out to be, so two
