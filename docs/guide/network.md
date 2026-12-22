@@ -6,7 +6,7 @@ half is `json`:
 
 ```toml
 [dependencies]
-frus = { version = "0.7", features = ["net", "json"] }
+frus = { version = "0.8", features = ["net", "json"] }
 serde = { version = "1", features = ["derive"] }
 ```
 

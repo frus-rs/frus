@@ -6,7 +6,7 @@ effect. An `AudioRecorder` records from the microphone. Both are the `audio` fea
 `frus` crate:
 
 ```toml
-frus = { version = "0.7", features = ["audio"] }
+frus = { version = "0.8", features = ["audio"] }
 ```
 
 | | Android | Windows | Web | macOS, Linux, iOS |

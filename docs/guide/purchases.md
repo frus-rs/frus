@@ -8,7 +8,7 @@ Turn on the `purchases` feature:
 
 ```toml
 [dependencies]
-frus = { version = "0.7", features = ["purchases"] }
+frus = { version = "0.8", features = ["purchases"] }
 ```
 
 | Platform | Store |

@@ -21,7 +21,7 @@ none of it:
 
 ```toml
 [dependencies]
-frus = { version = "0.7", features = ["webview"] }
+frus = { version = "0.8", features = ["webview"] }
 ```
 
 `frus build` and `frus run` declare the `android.permission.INTERNET` permission a page from
