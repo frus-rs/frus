@@ -13,6 +13,19 @@ any release may break.
 
 ## [Unreleased]
 
+- **A time picker dialog with a dial** (J991, #601). `TimePickerDialog` is the counterpart of
+  `DatePickerDialog`, over a `TimePickerModel` the application keeps. It shows a clock dial:
+  twelve hours with AM / PM, or twenty-four on two rings, following the reader's language. Drag
+  the hand or tap a figure for the hour, then the minutes. A switch changes to two text fields,
+  where a time that does not read is refused with a message. The hour and minute boxes are
+  sliders for the keyboard and screen readers. Everything is themed through `TimePickerTheme`,
+  which is now exported and gains the dialog's colours, its type and its inset padding.
+- **Widgets inside a dialog answer drags, positional taps and keys** (J991). The shell looks a
+  widget up by its identity for these, and a dialog's panel was never searched, so for example a
+  slider in a dialog did not move under the finger. Plain taps already worked.
+- **`TextField::semantics_label`** (J991) names a field for screen readers without drawing a
+  label, for a field named by a word beside it. A label would be drawn, and an outlined field
+  keeps room above its box for one.
 - **Apple-style checkbox and radio, and adaptive ones** (J990, #595). `CupertinoCheckbox` (with
   three answers through `maybe`) and `CupertinoRadio` (with a checkmark style) draw Apple's
   14-pixel box and disc in every state: off, on, partly on, unavailable, pressed, focused, light

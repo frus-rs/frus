@@ -28,7 +28,7 @@ const CELL: f32 = 34.0;
 /// **Resolved once**, so that the number the box is measured with is the number the glyphs
 /// are drawn at. Resolving is the single place the reader's font setting is applied
 /// (milestone 403); a size that never passes through it is a size the reader cannot change.
-fn dial_style(over: Option<TextStyle>, theme: Option<&Theme>) -> ResolvedTextStyle {
+pub(crate) fn dial_style(over: Option<TextStyle>, theme: Option<&Theme>) -> ResolvedTextStyle {
     over.or(theme.and_then(|t| t.widgets.time_picker.dial_text_style))
         .unwrap_or_else(|| crate::theme::type_scale(theme).body_large)
         .resolved()
@@ -162,7 +162,7 @@ pub struct TimePicker<Msg = crate::callback::Callback> {
 }
 
 /// The 12-hour clock digit (1–12) for a 24-hour hour.
-fn digit12(hour24: u32) -> u32 {
+pub(crate) fn digit12(hour24: u32) -> u32 {
     if hour24.is_multiple_of(12) {
         12
     } else {

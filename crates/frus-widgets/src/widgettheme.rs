@@ -1896,6 +1896,43 @@ pub struct TimePickerTheme {
     pub help_text_style: Option<TextStyle>,
     /// The "Start" and "End" headings of a [`TimeRange`](crate::TimeRange).
     pub range_label_text_style: Option<TextStyle>,
+
+    // The dialog (milestone 991). Each `None` is the reference's default, named beside it.
+    /// The [`TimePickerDialog`](crate::TimePickerDialog)'s surface. Unset,
+    /// `surface_container_high`.
+    pub background: Option<Color>,
+    /// The dial's disc. Unset, `surface_container_highest`.
+    pub dial_background_color: Option<Color>,
+    /// The hand, its centre and the circle at its tip. Unset, `primary`.
+    pub dial_hand_color: Option<Color>,
+    /// A figure on the dial. Unset, `on_surface`.
+    pub dial_text_color: Option<Color>,
+    /// A figure under the hand's circle. Unset, `on_primary`.
+    pub dial_selected_text_color: Option<Color>,
+    /// The hour or minute box the dial is not showing. Unset, `surface_container_highest`.
+    pub hour_minute_color: Option<Color>,
+    /// The box the dial is showing. Unset, `primary_container`.
+    pub hour_minute_selected_color: Option<Color>,
+    /// The figures in a box the dial is not showing. Unset, `on_surface`.
+    pub hour_minute_text_color: Option<Color>,
+    /// The figures in the box it is showing. Unset, `on_primary_container`.
+    pub hour_minute_selected_text_color: Option<Color>,
+    /// The figures in the hour and minute boxes. Unset, `display_large` on the dial and
+    /// `display_medium` in the text fields.
+    pub hour_minute_text_style: Option<TextStyle>,
+    /// The half of the day that is picked. Unset, `tertiary_container`.
+    pub day_period_color: Option<Color>,
+    /// AM and PM, unpicked. Unset, `on_surface_variant`.
+    pub day_period_text_color: Option<Color>,
+    /// AM or PM, picked. Unset, `on_tertiary_container`.
+    pub day_period_selected_text_color: Option<Color>,
+    /// The outline around AM and PM and the line between them. Unset, `outline`.
+    pub day_period_border_color: Option<Color>,
+    /// The keyboard and clock button. Unset, `on_surface`.
+    pub entry_mode_icon_color: Option<Color>,
+    /// How far the dialog is held off the window's edges. Unset,
+    /// [`TIME_PICKER_INSET_PADDING`](crate::TIME_PICKER_INSET_PADDING).
+    pub inset_padding: Option<Insets>,
 }
 
 /// Defaults for [`Kbd`](crate::Kbd).

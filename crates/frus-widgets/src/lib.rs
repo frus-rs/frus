@@ -283,6 +283,7 @@ mod themed;
 mod themeextension;
 mod timeline;
 mod timepicker;
+mod timepickerdialog;
 mod titlebar;
 mod toast;
 mod toasthost;
@@ -823,6 +824,10 @@ pub use themed::Themed;
 pub use themeextension::{ThemeExtension, ThemeExtensions};
 pub use timeline::Timeline;
 pub use timepicker::{Endpoint, TimeField, TimePicker, TimeRange};
+pub use timepickerdialog::{
+    TimeDialMode, TimePickerDialog, TimePickerEvent, TimePickerMode, TimePickerModel,
+    TimePickerOutcome, TIME_PICKER_DIAL_SIZE, TIME_PICKER_INSET_PADDING, TIME_PICKER_WIDTH,
+};
 pub use titlebar::{CaptionButton, TitleBar, TitleBarRole, WindowMenuBar};
 pub use toast::{SnackBar, SnackBarBehavior, SnackBarKind, SnackBarQueue};
 pub use toasthost::{ScaffoldMessenger, SnackBarPosition};
@@ -887,8 +892,8 @@ pub use widgettheme::{
     DefaultTextStyle, DividerTheme, DrawerTheme, DropdownTheme, ExpansionPanelListTheme,
     GridTileBarTheme, IconButtonTheme, IconTheme, InkTheme, MenuBarTheme, MenuTheme,
     PageSelectorTheme, RadioTheme, SegmentedTheme, SliderTheme, SwitchTheme, TabBarTheme,
-    TableTheme, TextFieldTheme, TextSelectionTheme, TitleBarTheme, ToggleButtonsTheme,
-    WidgetThemes,
+    TableTheme, TextFieldTheme, TextSelectionTheme, TimePickerTheme, TitleBarTheme,
+    ToggleButtonsTheme, WidgetThemes,
 };
 
 // Convenience re-exports for callers.
