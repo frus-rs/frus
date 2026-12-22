@@ -442,6 +442,95 @@ impl<Msg: Clone> Widget<Msg> for PreferredOrientations<Msg> {
     }
 }
 
+// --- Sensitive content: keeping a screen out of screenshots and screen sharing ---
+
+/// How sensitive a part of the screen is — the reference's `ContentSensitivity`, declared with
+/// [`SensitiveContent`]. Ordered from the least sensitive to the most, so that the most
+/// sensitive of several shown is their maximum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContentSensitivity {
+    /// Nothing to hide: the window may be captured.
+    NotSensitive,
+    /// Let the platform decide from what it can see. No platform frus runs on can see inside
+    /// a frus window, so today this protects nothing; it is kept for platforms that will.
+    AutoSensitive,
+    /// Keep the window out of screenshots, screen recordings, screen sharing and the
+    /// recent-apps preview, where the platform allows.
+    #[default]
+    Sensitive,
+}
+
+/// Marks its child as sensitive, such as a password, a one-time code, an account balance or a
+/// private message: while it is on screen, the window is kept out of screenshots, screen
+/// recordings and screen sharing — the reference's `SensitiveContent`.
+///
+/// ```
+/// use frus_widgets::{ContentSensitivity, SensitiveContent, Text};
+///
+/// // The card number screen: no screenshot of it, no preview of it among the recent apps.
+/// let _card = SensitiveContent::<()>::new(Text::new("4970 1000 0000 0000"));
+/// // A part of a screen that says it is not sensitive changes nothing while another part is.
+/// let _footer = SensitiveContent::<()>::new(Text::new("Help"))
+///     .sensitivity(ContentSensitivity::NotSensitive);
+/// ```
+///
+/// **The whole window is protected, not the child's box**: no platform can hide part of a
+/// window from a capture. The most sensitive one shown decides, and once the last sensitive one
+/// has left the screen, the window can be captured again.
+///
+/// - **Android**: the window's `FLAG_SECURE`. A screenshot is refused, a recording or a shared
+///   screen shows black, and the recent-apps preview is blank.
+/// - **Windows**: `SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE` (Windows 10, version
+///   2004 and later): screenshots, recordings and screen sharing leave the window out. A
+///   photograph of the screen is, of course, beyond any of this.
+/// - **Linux, macOS, iOS and the web**: nothing is done. X11 and Wayland have no such request,
+///   macOS and iOS are left to their own shells (#60, #19), and a page cannot stop the browser
+///   from capturing it.
+pub struct SensitiveContent<Msg = crate::callback::Callback> {
+    sensitivity: ContentSensitivity,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg> SensitiveContent<Msg> {
+    /// Marks `child` as [`ContentSensitivity::Sensitive`].
+    pub fn new(child: impl Widget<Msg> + 'static) -> Self {
+        Self {
+            sensitivity: ContentSensitivity::Sensitive,
+            children: vec![Box::new(child)],
+        }
+    }
+
+    /// Declares `sensitivity` instead.
+    pub fn sensitivity(mut self, sensitivity: ContentSensitivity) -> Self {
+        self.sensitivity = sensitivity;
+        self
+    }
+}
+
+impl<Msg: Clone> Widget<Msg> for SensitiveContent<Msg> {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn content_sensitivity(&self) -> Option<ContentSensitivity> {
+        Some(self.sensitivity)
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "SensitiveContent"
+    }
+}
+
 /// The style the regions under two points ask for, the region drawn last first and field
 /// by field: `status_bar` answers for the status bar, `navigation_bar` for the other.
 pub(crate) fn style_under(
@@ -786,5 +875,74 @@ mod tests {
             orientations_of(&page),
             Some(DeviceOrientations::new([PortraitUp]))
         );
+    }
+
+    fn sensitivity_of(root: &dyn Widget<()>) -> Option<ContentSensitivity> {
+        build_ui(root, SCREEN, &Runtime::default(), &Theme::light()).content_sensitivity()
+    }
+
+    /// **The most sensitive part shown decides**, wherever it sits: a part that says it is
+    /// not sensitive does not lift the protection another part asks for, and with nothing
+    /// declared there is nothing to protect.
+    #[test]
+    fn the_most_sensitive_part_shown_decides() {
+        assert_eq!(sensitivity_of(&header()), None, "nothing declared");
+        let screen = crate::Column::<()>::new()
+            .child(SensitiveContent::new(header()))
+            .child(SensitiveContent::new(body()).sensitivity(ContentSensitivity::NotSensitive));
+        assert_eq!(
+            sensitivity_of(&screen),
+            Some(ContentSensitivity::Sensitive),
+            "the card number, not the help text"
+        );
+        let calm = SensitiveContent::<()>::new(
+            SensitiveContent::new(header()).sensitivity(ContentSensitivity::AutoSensitive),
+        )
+        .sensitivity(ContentSensitivity::NotSensitive);
+        assert_eq!(
+            sensitivity_of(&calm),
+            Some(ContentSensitivity::AutoSensitive),
+            "nesting changes nothing: the most sensitive still decides"
+        );
+    }
+
+    /// **A sensitive part replayed from the paint cache is still sensitive.** Left out of the
+    /// recording, it would protect the window for one frame and lift the protection the next.
+    #[test]
+    fn a_sensitive_part_replayed_from_the_paint_cache_still_protects() {
+        let screen = || {
+            Flex::<()>::column()
+                .child(
+                    Container::new()
+                        .repaint_boundary()
+                        .child(SensitiveContent::new(header())),
+                )
+                .child(body())
+        };
+        let runtime = Runtime::default();
+        let theme = Theme::light();
+        let first = build_ui(&screen(), SCREEN, &runtime, &theme);
+        assert_eq!(
+            first.content_sensitivity(),
+            Some(ContentSensitivity::Sensitive)
+        );
+        let second = build_ui(&screen(), SCREEN, &runtime, &theme);
+        let (hits, _) = runtime.paint_cache.borrow().last_frame_stats();
+        assert!(
+            hits > 0,
+            "the fixture: the second frame came from the cache"
+        );
+        assert_eq!(
+            second.content_sensitivity(),
+            Some(ContentSensitivity::Sensitive),
+            "and the protection came back with it"
+        );
+    }
+
+    /// **A transparent wrapper passes it on**: a keyed screen is still protected.
+    #[test]
+    fn a_keyed_screen_is_still_sensitive() {
+        let screen = Keyed::new(7u64, SensitiveContent::<()>::new(header()));
+        assert_eq!(sensitivity_of(&screen), Some(ContentSensitivity::Sensitive));
     }
 }

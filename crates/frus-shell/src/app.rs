@@ -1568,6 +1568,10 @@ struct WindowState<A: Application> {
     /// (milestone 947); `None` until it was told, when it is the system's.
     #[cfg_attr(not(windows), allow(dead_code))]
     caption_dark: Option<bool>,
+    /// Whether the window is kept out of screenshots and screen sharing, because the frame
+    /// shows sensitive content (milestone 989).
+    #[cfg_attr(not(any(windows, android)), allow(dead_code))]
+    content_protected: bool,
     title_bar: Option<frus_widgets::TitleBar>,
     /// The soft keyboard has just grown, so the focused widget is brought back into view
     /// once the frame that lays out the shortened window is built: the keyboard covers
@@ -1686,6 +1690,7 @@ impl<A: Application> WindowState<A> {
             decoration_period: None,
             title_bar_on: false,
             caption_dark: None,
+            content_protected: false,
             title_bar: None,
             reveal_after_keyboard: false,
             keyboard_settle: None,
@@ -5569,6 +5574,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
 
                 // The system bars follow the frame: the regions under them, then the theme.
                 self.sync_system_bars(&theme);
+                // And the window's protection from captures the content's sensitivity.
+                #[cfg(any(windows, android))]
+                self.sync_content_sensitivity();
 
                 // The Android software keyboard follows the text fields' focus.
                 self.sync_soft_input();
@@ -6435,6 +6443,45 @@ impl<A: Application> App<A> {
             // The line is painted in the caption's colours: a frame for the new ones.
             window.request_redraw();
         }
+    }
+
+    /// Keeps the window **out of screenshots and screen sharing** while the frame shows a
+    /// [`SensitiveContent`](frus_widgets::SensitiveContent) that is sensitive, and lets it be
+    /// captured again once none is (milestone 989). A request the platform refused is asked
+    /// again next frame.
+    #[cfg(any(windows, android))]
+    fn sync_content_sensitivity(&mut self) {
+        let protect = self.win.ui.as_ref().and_then(|ui| ui.content_sensitivity())
+            == Some(frus_widgets::ContentSensitivity::Sensitive);
+        if protect == self.win.content_protected {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Some(window) = self.win.window.as_ref() else {
+                return;
+            };
+            let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(win)) => {
+                    win.hwnd.get() as windows_sys::Win32::Foundation::HWND
+                }
+                _ => return,
+            };
+            // SAFETY: the window is alive and was made on this thread.
+            if !unsafe { crate::title_bar::exclude_from_capture(hwnd, protect) } {
+                return;
+            }
+        }
+        #[cfg(android)]
+        if !crate::android_system_bars::set_secure(protect) {
+            return;
+        }
+        log::info!(
+            "content: the window {} captured",
+            if protect { "is no longer" } else { "may be" }
+        );
+        self.win.content_protected = protect;
     }
 
     /// **Shares the window's title bar line with the content** when the frame asks for it,

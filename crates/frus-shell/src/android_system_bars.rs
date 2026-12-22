@@ -182,6 +182,35 @@ pub(crate) fn set_mode(mode: i32, show_status: bool, show_navigation: bool) -> b
     finish(&mut env, called, "setMode")
 }
 
+/// Keeps the window out of screenshots, recordings, screen sharing and the recent-apps
+/// preview — `FLAG_SECURE` — or lets it be captured again (milestone 989). Returns whether
+/// the request reached the Java side.
+///
+/// Through Java, not android-activity's `set_window_flags`: in android-activity 0.6.1 that
+/// takes its state's lock for writing, while the shell runs inside `poll_events`, which
+/// holds it for reading. Called from the loop it never returned; called from another thread
+/// it waited for a write that the loop's next read then queued behind, and the application
+/// stopped responding either way (both seen on an emulator).
+pub(crate) fn set_secure(secure: bool) -> bool {
+    let Some(handle) = HANDLE.get() else {
+        return false;
+    };
+    let Ok(mut env) = handle.vm.attach_current_thread_permanently() else {
+        return false;
+    };
+    let class: &JClass = handle.class.as_obj().into();
+    let called = env.call_static_method(
+        class,
+        "setSecure",
+        "(Landroid/app/Activity;Z)V",
+        &[
+            JValue::Object(handle.activity.as_obj()),
+            JValue::Bool(secure as u8),
+        ],
+    );
+    finish(&mut env, called, "setSecure")
+}
+
 /// Whether a call went through, clearing the exception a failed one leaves behind.
 fn finish(
     env: &mut JNIEnv,
