@@ -24,9 +24,8 @@ the application closed. In short:
 - **Lists**: `ListView::presence(items, key, build)` animates items in and out of a long list,
   building only the rows in view; rows coming and going above the window move nothing in it, and
   the list finds its kept rows by key.
-- **Pictures**: SVG patterns are drawn once and repeated, with no seam and no drift at fractional
-  scales, and their edges are covered in proportion. A layer clipped to a path costs its clip,
-  not the screen: a grid of masked Lottie animations went from over 2 GB to 162 MB on a phone.
+- **Pictures**: an SVG pattern's edges are covered in proportion, so its tiles meet without a
+  seam at fractional scales. A layer clipped to a path costs its clip, not the screen: a grid of masked Lottie animations went from over 2 GB to 162 MB on a phone.
   Lottie motion paths follow their curve and animated shapes their easing.
 - **Android**: autofill is checked end to end and hears a value the application puts in a field;
   a Bluetooth, Chromebook or emulator keyboard types into fields; `app_data_dir()` answers while
