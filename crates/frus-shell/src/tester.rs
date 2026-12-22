@@ -19,7 +19,7 @@ use crate::application::Application;
 ///
 /// ```toml
 /// [dev-dependencies]
-/// frus = { version = "0.7", features = ["testing"] }
+/// frus = { version = "0.8", features = ["testing"] }
 /// ```
 ///
 /// ```

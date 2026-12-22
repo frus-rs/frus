@@ -14,7 +14,7 @@ categories = ["gui"]
 
 # The **bundled fonts** are forwarded from `frus-text` (milestone 292) so that an
 # application can drop the faces it does not ship through the facade alone:
-#   frus = { version = "0.7", default-features = false, features = ["bundled-sans"] }
+#   frus = { version = "0.8", default-features = false, features = ["bundled-sans"] }
 [features]
 default = ["frus-text/default", "images"]
 # Hot reload under `frus run`: each component's `build` is called through subsecond's jump
@@ -60,14 +60,14 @@ icons-sharp = []
 
 [dependencies]
 subsecond = { version = "0.7", optional = true }
-frus-core = { path = "../frus-core", version = "0.7" }
+frus-core = { path = "../frus-core", version = "0.8" }
 # `#[derive(Routes)]`: typed routes (milestone 826).
-frus-macros = { path = "../frus-macros", version = "0.7" }
-frus-image = { path = "../frus-image", version = "0.7", optional = true }
-frus-svg = { path = "../frus-svg", version = "0.7", optional = true, default-features = false }
-frus-lottie = { path = "../frus-lottie", version = "0.7", optional = true }
-frus-layout = { path = "../frus-layout", version = "0.7" }
-frus-text = { path = "../frus-text", version = "0.7", default-features = false }
+frus-macros = { path = "../frus-macros", version = "0.8" }
+frus-image = { path = "../frus-image", version = "0.8", optional = true }
+frus-svg = { path = "../frus-svg", version = "0.8", optional = true, default-features = false }
+frus-lottie = { path = "../frus-lottie", version = "0.8", optional = true }
+frus-layout = { path = "../frus-layout", version = "0.8" }
+frus-text = { path = "../frus-text", version = "0.8", default-features = false }
 typed-arena = { workspace = true }
 # The preferences (`prefs`, milestone 776): any serde value, kept as JSON.
 serde = { version = "1" }

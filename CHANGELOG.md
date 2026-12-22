@@ -8,10 +8,31 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 872 so far, each documenting the objective, the alternatives
+> record — one per step, 975 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-22
+
+Lists that animate, pictures that hold up at any scale, and forms the system can fill. A long
+list now animates its items in and out without building them all; SVG patterns and Lottie
+animations draw as their references do, at a fraction of the memory; and on Android, autofill
+offers, fills and saves an account, a hardware keyboard types, and a background job runs with
+the application closed. In short:
+
+- **Lists**: `ListView::presence(items, key, build)` animates items in and out of a long list,
+  building only the rows in view; rows coming and going above the window move nothing in it, and
+  the list finds its kept rows by key.
+- **Pictures**: SVG patterns are drawn once and repeated, with no seam and no drift at fractional
+  scales, and their edges are covered in proportion. A layer clipped to a path costs its clip,
+  not the screen: a grid of masked Lottie animations went from over 2 GB to 162 MB on a phone.
+  Lottie motion paths follow their curve and animated shapes their easing.
+- **Android**: autofill is checked end to end and hears a value the application puts in a field;
+  a Bluetooth, Chromebook or emulator keyboard types into fields; `app_data_dir()` answers while
+  the application is made, and the background job is checked with the application closed.
+
+No crate is new on crates.io.
 
 - **Autofill hears a value the application puts in a field** (J988, #45). Changed values were
   reported only while a field of the form had focus, so a button that filled the form (the
@@ -8971,7 +8992,8 @@ For releases, use this shape:
 ### Security
 -->
 
-[Unreleased]: https://github.com/frus-rs/frus/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/frus-rs/frus/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/frus-rs/frus/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/frus-rs/frus/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/frus-rs/frus/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/frus-rs/frus/compare/v0.4.0...v0.5.0
