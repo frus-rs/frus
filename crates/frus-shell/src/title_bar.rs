@@ -357,6 +357,29 @@ const CAPTION_SUBCLASS: usize = 947;
 /// # Safety
 ///
 /// As [`enable`].
+/// Leaves `hwnd` out of screenshots, recordings and screen sharing, or lets it in again
+/// (milestone 989): `WDA_EXCLUDEFROMCAPTURE`, from Windows 10 version 2004. Returns whether
+/// the system took the request; an older system refuses it, and the window stays capturable.
+///
+/// # Safety
+/// `hwnd` must be a live top-level window of this thread.
+pub(crate) unsafe fn exclude_from_capture(hwnd: HWND, exclude: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    let affinity = if exclude {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: the caller vouches for the window.
+    let done = unsafe { SetWindowDisplayAffinity(hwnd, affinity) } != 0;
+    if !done {
+        log::warn!("content: this Windows cannot keep the window out of captures");
+    }
+    done
+}
+
 pub(crate) unsafe fn caption_dark(hwnd: HWND, dark: bool) {
     SetWindowSubclass(
         hwnd,

@@ -787,8 +787,8 @@ pub use swipeactions::{
 pub use switch::Switch;
 pub use switcher::AnimatedSwitcher;
 pub use system_ui::{
-    AnnotatedRegion, DeviceOrientation, DeviceOrientations, PreferredOrientations, SystemBars,
-    SystemUiOverlayStyle,
+    AnnotatedRegion, ContentSensitivity, DeviceOrientation, DeviceOrientations,
+    PreferredOrientations, SensitiveContent, SystemBars, SystemUiOverlayStyle,
 };
 pub use table::Table;
 pub use tabs::{

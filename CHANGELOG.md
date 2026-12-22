@@ -13,6 +13,15 @@ any release may break.
 
 ## [Unreleased]
 
+- **`SensitiveContent`: a screen that keeps itself out of screenshots** (J989, #591). Wrap a
+  password, a one-time code or an account balance in `SensitiveContent::new(child)`, and while
+  it is on screen the window is kept out of screenshots, recordings and screen sharing:
+  `FLAG_SECURE` on Android (the recent-apps preview goes blank too) and
+  `WDA_EXCLUDEFROMCAPTURE` on Windows. The most sensitive part shown decides, through
+  `ContentSensitivity`, and the window can be captured again once it has left. Other platforms
+  do nothing, as the widget's documentation says. Checked on Windows and on an Android 14
+  emulator.
+
 ## [0.8.0] - 2026-12-22
 
 Lists that animate, pictures that hold up at any scale, and forms the system can fill. A long

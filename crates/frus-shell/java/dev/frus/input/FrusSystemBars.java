@@ -128,6 +128,28 @@ public final class FrusSystemBars {
      * @param showStatus with {@link #MODE_MANUAL}, whether the status bar stays
      * @param showNav with {@link #MODE_MANUAL}, whether the navigation bar stays
      */
+    /**
+     * Keeps the window out of screenshots, recordings, screen sharing and the recent-apps
+     * preview, or lets it be captured again: {@code FLAG_SECURE} (milestone 989). On the UI
+     * thread, like every window call here.
+     */
+    public static void setSecure(final Activity activity, final boolean secure) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Window window = activity.getWindow();
+                if (window == null) {
+                    return;
+                }
+                if (secure) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            }
+        });
+    }
+
     public static void setMode(final Activity activity, final int mode, final boolean showStatus,
             final boolean showNav) {
         activity.runOnUiThread(new Runnable() {

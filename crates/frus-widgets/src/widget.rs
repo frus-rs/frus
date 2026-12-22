@@ -1790,6 +1790,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// How sensitive this subtree's content is — [`SensitiveContent`](crate::SensitiveContent).
+    /// `None` for every widget but that one; a transparent wrapper forwards it, or a keyed
+    /// screen would say nothing.
+    fn content_sensitivity(&self) -> Option<crate::ContentSensitivity> {
+        None
+    }
+
     /// If the widget takes **ink** — the splash a tap leaves on a material surface —
     /// the shape and colour to splash in. `None` = no ink, which is the default: a
     /// widget has to ask.
@@ -2427,6 +2434,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
         (**self).preferred_orientations()
+    }
+    fn content_sensitivity(&self) -> Option<crate::ContentSensitivity> {
+        (**self).content_sensitivity()
     }
     fn repaint_boundary(&self) -> bool {
         (**self).repaint_boundary()

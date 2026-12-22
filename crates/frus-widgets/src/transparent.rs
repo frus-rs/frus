@@ -203,6 +203,10 @@ macro_rules! forward_transparent {
                 self.inner.preferred_orientations()
             }
 
+            fn content_sensitivity(&self) -> Option<$crate::ContentSensitivity> {
+                self.inner.content_sensitivity()
+            }
+
             fn debug_name(&self) -> &'static str {
                 // A transparent wrapper: the inspector shows the wrapped widget.
                 self.inner.debug_name()

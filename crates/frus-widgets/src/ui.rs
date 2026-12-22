@@ -670,6 +670,7 @@ struct BoundaryData<Msg> {
     semantics: SemanticsBuf,
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
     orientations: Vec<crate::DeviceOrientations>,
+    sensitivities: Vec<crate::ContentSensitivity>,
     /// The lifted primitives painted in the subtree and not put back yet, each with its place
     /// **relative to the subtree's first primitive**.
     lifted: Vec<(usize, Vec<Primitive>)>,
@@ -722,6 +723,7 @@ struct Snapshot {
     semantics: usize,
     system_ui: usize,
     orientations: usize,
+    sensitivities: usize,
     edit_actions: usize,
     interactives: usize,
     scopes: usize,
@@ -1197,6 +1199,8 @@ pub struct Ui<Msg = crate::callback::Callback> {
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
     /// The orientation preferences declared, in paint order (the last is the innermost).
     orientations: Vec<crate::DeviceOrientations>,
+    /// The content sensitivities declared, in paint order (milestone 989).
+    sensitivities: Vec<crate::ContentSensitivity>,
     /// Boxes whose children ran outside them, with the edge and the amount.
     overflows: Vec<Overflowing>,
     /// Shortcut and action scopes, in the order the walk closed them — innermost first
@@ -1372,6 +1376,14 @@ impl<Msg: Clone> Ui<Msg> {
     /// `None` when none is, and the platform's own rule applies.
     pub fn preferred_orientations(&self) -> Option<crate::DeviceOrientations> {
         self.orientations.last().copied()
+    }
+
+    /// How sensitive this frame's content is: the most sensitive
+    /// [`SensitiveContent`](crate::SensitiveContent) shown, or `None` when none is. While it
+    /// is [`Sensitive`](crate::ContentSensitivity::Sensitive) the shell keeps the window out of
+    /// screenshots and screen sharing where the platform allows (milestone 989).
+    pub fn content_sensitivity(&self) -> Option<crate::ContentSensitivity> {
+        self.sensitivities.iter().copied().max()
     }
 
     /// `true` when a widget animates continuously (the framework must redraw).
@@ -4240,6 +4252,8 @@ struct Builder<'a, Msg> {
     system_ui: Vec<(Rect, crate::SystemUiOverlayStyle)>,
     /// The orientation preferences declared, in paint order.
     orientations: Vec<crate::DeviceOrientations>,
+    /// The content sensitivities declared, in paint order.
+    sensitivities: Vec<crate::ContentSensitivity>,
     /// Boxes whose children did not fit, screen-positioned, from every sub-root walked
     /// this frame.
     overflows: std::cell::RefCell<Vec<Overflowing>>,
@@ -4602,6 +4616,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             semantics: self.semantics.len(),
             system_ui: self.system_ui.len(),
             orientations: self.orientations.len(),
+            sensitivities: self.sensitivities.len(),
             edit_actions: self.edit_actions.len(),
             interactives: self.interactives.len(),
             scopes: self.scopes.len(),
@@ -4730,6 +4745,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             semantics: self.semantics.tail(snap.semantics),
             system_ui: self.system_ui[snap.system_ui..].to_vec(),
             orientations: self.orientations[snap.orientations..].to_vec(),
+            sensitivities: self.sensitivities[snap.sensitivities..].to_vec(),
             lifted,
         })
     }
@@ -4846,6 +4862,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .extend(data.system_ui.iter().map(|(r, style)| (mv(*r), *style)));
         // An orientation preference has no box to move: it travels as it is, in walk order.
         self.orientations.extend(data.orientations.iter().copied());
+        self.sensitivities
+            .extend(data.sensitivities.iter().copied());
         if let Some(drawn) = data.drawn {
             let drawn = mv(drawn);
             self.drawn = Some(self.drawn.map_or(drawn, |d| d.union(drawn)));
@@ -6120,6 +6138,11 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // A subtree saying which ways up the screen may be held; the shell takes the last.
         if let Some(orientations) = widget.preferred_orientations() {
             self.orientations.push(orientations);
+        }
+        // A subtree saying how sensitive it is; the shell protects the window while the most
+        // sensitive one shown asks for it (milestone 989).
+        if let Some(sensitivity) = widget.content_sensitivity() {
+            self.sensitivities.push(sensitivity);
         }
         // The ink a tap left on this surface: over the surface's own paint, under its
         // children — where a material surface puts it. The box is recorded too, so the
@@ -9974,6 +9997,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         semantics: SemanticsBuf::default(),
         system_ui: Vec::new(),
         orientations: Vec::new(),
+        sensitivities: Vec::new(),
         focus_excluded: false,
         page_heading: false,
         touch_clip: None,
@@ -10094,6 +10118,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         semantics_spans: builder.semantics.spans,
         system_ui: builder.system_ui,
         orientations: builder.orientations,
+        sensitivities: builder.sensitivities,
         overflows: builder.overflows.into_inner(),
         scopes: builder.scopes,
         listeners: builder.listeners,
