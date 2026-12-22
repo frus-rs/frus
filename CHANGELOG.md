@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Apple-style checkbox and radio, and adaptive ones** (J990, #595). `CupertinoCheckbox` (with
+  three answers through `maybe`) and `CupertinoRadio` (with a checkmark style) draw Apple's
+  14-pixel box and disc in every state: off, on, partly on, unavailable, pressed, focused, light
+  and dark. `Checkbox::adaptive`, `Checkbox::adaptive_maybe` and `Radio::adaptive` pick the
+  Apple-style look under iOS and macOS and the Material one elsewhere. The demo's Apple-style
+  screen shows them, and goldens cover both looks.
 - **`SensitiveContent`: a screen that keeps itself out of screenshots** (J989, #591). Wrap a
   password, a one-time code or an account balance in `SensitiveContent::new(child)`, and while
   it is on screen the window is kept out of screenshots, recordings and screen sharing:

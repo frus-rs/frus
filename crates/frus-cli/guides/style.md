@@ -298,7 +298,8 @@ fn dark_panel() -> Box<dyn Widget> {
 ## Apple-style widgets
 
 Beside the widgets above, frus has Apple-style ones that look and move as iOS's do:
-`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoSlider` (dragged by its
+`CupertinoButton` (plain, tinted, filled), `CupertinoSwitch`, `CupertinoCheckbox`,
+`CupertinoRadio`, `CupertinoSlider` (dragged by its
 thumb only), `CupertinoTextField` (a rounded box with a prefix, a suffix and a clear button,
 each shown with or without text), `CupertinoSearchTextField` (a grey pill with a magnifier and a
 clear circle), `CupertinoNavigationBar` (with a large title), `CupertinoTabBar`,
@@ -309,7 +310,8 @@ clear circle), `CupertinoNavigationBar` (with a large title), `CupertinoTabBar`,
 `CupertinoActivityIndicator`. They work on every platform. Their colours come from the theme,
 and `with_cupertino_override_theme` changes what they take differently from it. An **adaptive**
 widget picks the style of the theme's platform: the Apple one under iOS and macOS, the other one
-elsewhere.
+elsewhere. `Switch::adaptive`, `Checkbox::adaptive` and `Radio::adaptive` are
+three of them.
 
 ```rust
 use frus::{

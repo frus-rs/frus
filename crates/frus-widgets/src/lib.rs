@@ -61,6 +61,7 @@ mod controltile;
 mod crossfade;
 mod cupertinoactivity;
 mod cupertinobutton;
+mod cupertinocheckbox;
 mod cupertinocolors;
 mod cupertinocontextmenu;
 mod cupertinocontextmenuaction;
@@ -70,6 +71,7 @@ mod cupertinoformsection;
 mod cupertinolistsection;
 mod cupertinonavbar;
 mod cupertinopicker;
+mod cupertinoradio;
 mod cupertinoscrollbar;
 mod cupertinosearchfield;
 mod cupertinoslider;
@@ -435,6 +437,7 @@ pub use cupertinobutton::{
     CupertinoButton, CupertinoButtonSize, CupertinoButtonStyle, CUPERTINO_PRESSED_OPACITY,
     CUPERTINO_TINTED_OPACITY_DARK, CUPERTINO_TINTED_OPACITY_LIGHT,
 };
+pub use cupertinocheckbox::{AdaptiveCheckbox, CupertinoCheckbox};
 pub use cupertinocolors::{
     CupertinoColors, CupertinoDynamicColor, CupertinoUserInterfaceLevelData,
 };
@@ -459,6 +462,7 @@ pub use cupertinopicker::{
     CupertinoPicker, CupertinoPickerDefaultSelectionOverlay, CUPERTINO_PICKER_DIAMETER_RATIO,
     CUPERTINO_PICKER_HEIGHT, CUPERTINO_PICKER_OFF_CENTRE_OPACITY, CUPERTINO_PICKER_SQUEEZE,
 };
+pub use cupertinoradio::{AdaptiveRadio, CupertinoRadio};
 pub use cupertinoscrollbar::CupertinoScrollbar;
 pub use cupertinosearchfield::CupertinoSearchTextField;
 pub use cupertinoslider::CupertinoSlider;
