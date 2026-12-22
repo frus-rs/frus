@@ -246,9 +246,9 @@ impl State for CupertinoState {
                 .padding(16.0)
                 .child(buttons)
                 .child(switches)
-                .child(toggles)
                 .child(spinners)
-                .child(dialogs),
+                .child(dialogs)
+                .child(toggles),
         );
 
         let router = cx.router();
