@@ -3,13 +3,14 @@
 
 //! The Apple-style widgets (milestone 812): a navigation bar with a back chevron, the three
 //! buttons in their sizes, switches, spinners, an alert, an action sheet and a tab bar —
-//! and the adaptive switch and spinner, which follow the theme's platform.
+//! and the adaptive switch and spinner, which follow the theme's platform. Checkboxes and
+//! radio buttons, plain and adaptive (milestone 990).
 
 use frus_widgets::{
     CircularProgressIndicator, CupertinoActionSheet, CupertinoActionSheetAction,
     CupertinoActivityIndicator, CupertinoAlertDialog, CupertinoButton, CupertinoButtonSize,
-    CupertinoDialogAction, CupertinoNavigationBar, CupertinoSwitch, CupertinoTabBar,
-    CupertinoTabBarItem, Text,
+    CupertinoCheckbox, CupertinoDialogAction, CupertinoNavigationBar, CupertinoRadio,
+    CupertinoSwitch, CupertinoTabBar, CupertinoTabBarItem, Radio, Text,
 };
 
 use crate::prelude::*;
@@ -22,6 +23,10 @@ pub(crate) struct CupertinoState {
     wifi: bool,
     bluetooth: bool,
     adaptive: bool,
+    milk: bool,
+    sugar: Option<bool>,
+    size: usize,
+    adaptive_check: bool,
     alert: bool,
     sheet: bool,
     tab: usize,
@@ -36,6 +41,10 @@ impl StatefulWidget for CupertinoPage {
             wifi: true,
             bluetooth: false,
             adaptive: true,
+            milk: true,
+            sugar: None,
+            size: 1,
+            adaptive_check: false,
             alert: false,
             sheet: false,
             tab: 0,
@@ -135,6 +144,71 @@ impl State for CupertinoState {
                     ),
             );
 
+        let row = |label: String, control: Box<dyn Widget>| {
+            Flex::row()
+                .gap(12.0)
+                .align(Align::Center)
+                .child(text(label).size(17.0).color(theme.on_surface))
+                .child(control)
+        };
+        let sizes = ["Small", "Medium", "Large"];
+        let mut radios = Flex::row().gap(16.0).align(Align::Center);
+        for (i, name) in sizes.into_iter().enumerate() {
+            radios = radios
+                .child(
+                    CupertinoRadio::new(self.size == i)
+                        .semantic_label(name)
+                        .on_select(cx.callback(move |s| s.size = i)),
+                )
+                .child(text(name).size(15.0).color(theme.on_surface));
+        }
+        let toggles = Flex::column()
+            .gap(8.0)
+            .child(heading("CHECKBOXES AND RADIOS", &theme))
+            .child(row(
+                "Milk".into(),
+                Box::new(
+                    CupertinoCheckbox::new(self.milk)
+                        .semantic_label("Milk")
+                        .on_toggle(cx.handler(|s, on: bool| s.milk = on)),
+                ),
+            ))
+            .child(row(
+                "Sugar (three answers)".into(),
+                Box::new(
+                    CupertinoCheckbox::maybe(self.sugar)
+                        .semantic_label("Sugar")
+                        .on_change(cx.handler(|s, v: Option<bool>| s.sugar = v)),
+                ),
+            ))
+            .child(row(
+                "Disabled".into(),
+                Box::new(CupertinoCheckbox::<Callback>::new(true).enabled(false)),
+            ))
+            .child(radios)
+            .child(row(
+                "Checkmark style".into(),
+                Box::new(
+                    CupertinoRadio::new(true)
+                        .checkmark_style(true)
+                        .on_select(cx.callback(|_| {})),
+                ),
+            ))
+            .child(row(
+                format!("Adaptive ({})", theme.platform.name()),
+                Box::new(
+                    Checkbox::adaptive(self.adaptive_check)
+                        .on_toggle(cx.handler(|s, on: bool| s.adaptive_check = on)),
+                ),
+            ))
+            .child(row(
+                format!("Adaptive radio ({})", theme.platform.name()),
+                Box::new(
+                    Radio::adaptive(self.adaptive_check)
+                        .on_select(cx.callback(|s| s.adaptive_check = !s.adaptive_check)),
+                ),
+            ));
+
         let spinners = Flex::column()
             .gap(8.0)
             .child(heading("ACTIVITY INDICATORS", &theme))
@@ -172,6 +246,7 @@ impl State for CupertinoState {
                 .padding(16.0)
                 .child(buttons)
                 .child(switches)
+                .child(toggles)
                 .child(spinners)
                 .child(dialogs),
         );
