@@ -374,10 +374,7 @@ impl<Msg: Clone> Widget<Msg> for FloatingActionButton<Msg> {
     fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
         let o = status.opacity;
         let shape = self.shape_of(theme);
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, r)| r)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
 
         let (fill, ink) = if self.enabled {
             (
@@ -464,11 +461,12 @@ impl<Msg: Clone> Widget<Msg> for FloatingActionButton<Msg> {
             return None;
         }
         self.on_press.as_ref()?;
-        let radius = self
-            .shape_of(theme)
-            .as_rounded(Rect::new(0.0, 0.0, self.width(theme), self.size.extent()))
-            .map(|(_, r)| r)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = self.shape_of(theme).corner_radius(Rect::new(
+            0.0,
+            0.0,
+            self.width(theme),
+            self.size.extent(),
+        ));
         Some(crate::InkStyle::of(theme).radius(radius))
     }
 

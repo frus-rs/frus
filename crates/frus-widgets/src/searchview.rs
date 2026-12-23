@@ -647,10 +647,7 @@ impl<Msg: Clone> Widget<Msg> for SearchView<Msg> {
                 bounds,
                 // The corners of the shape it is drawn in: a view shown as a floating panel
                 // is rounded.
-                self.shape
-                    .as_rounded(bounds)
-                    .map(|(_, radius)| radius)
-                    .unwrap_or(BorderRadius::ZERO),
+                self.shape.corner_radius(bounds),
                 self.elevation,
                 theme.scheme.shadow.fade(o),
             );

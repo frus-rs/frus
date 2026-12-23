@@ -404,7 +404,7 @@ pub use chip::{
     Chip, CHIP_BORDER_WIDTH, CHIP_HEIGHT, CHIP_ICON_SIZE, CHIP_LABEL_PADDING, CHIP_PADDING,
     CHIP_RADIUS,
 };
-pub use clip::{ClipOval, ClipPath, ClipRRect};
+pub use clip::{ClipOval, ClipPath, ClipRRect, ClipRSuperellipse};
 pub use collapsible::{ControlAffinity, ExpansionTile};
 pub use collapsingheader::{header_rect, CollapsingHeader, HeaderState, COLLAPSED_HEIGHT};
 pub use colorpicker::ColorPicker;

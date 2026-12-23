@@ -445,7 +445,10 @@ fn folded_clip(primitive: &Primitive) -> Option<Primitive> {
         return None;
     };
     if *filter != LayerFilter::NONE
-        || matches!(clip_shape, frus_core::ClipShape::Path(_))
+        || matches!(
+            clip_shape,
+            frus_core::ClipShape::Path(_) | frus_core::ClipShape::RSuperellipse(_)
+        )
         || !custom_only(inner_filter, inner)
         || inner_filter.backdrop.is_some()
         || inner_filter.blend.is_some()
@@ -1934,11 +1937,23 @@ impl Painters {
             Some(t) => t.affine.inverse().m,
             None => frus_core::Affine::IDENTITY.m,
         };
+        // Continuous corners are drawn as the path they are, inscribed in the clip.
+        let continuous;
+        let clip_shape = match clip_shape {
+            frus_core::ClipShape::RSuperellipse(radius) => {
+                continuous = frus_core::ClipShape::Path(frus_core::Path::rounded_superellipse(
+                    clip, *radius,
+                ));
+                &continuous
+            }
+            other => other,
+        };
         let (shape, mut radii) = match clip_shape {
             frus_core::ClipShape::Rect => ([0.0, 0.0, 0.0, 0.0], [0.0; 4]),
             frus_core::ClipShape::RRect(br) => ([1.0, 0.0, 0.0, 0.0], br.to_array()),
             frus_core::ClipShape::Oval => ([2.0, 0.0, 0.0, 0.0], [0.0; 4]),
             frus_core::ClipShape::Path(_) => ([3.0, 0.0, 0.0, 0.0], [0.0; 4]),
+            frus_core::ClipShape::RSuperellipse(_) => unreachable!("lowered to a path above"),
         };
         let mask = match clip_shape {
             frus_core::ClipShape::Path(path) => {

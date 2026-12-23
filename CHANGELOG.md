@@ -13,6 +13,20 @@ any release may break.
 
 ## [Unreleased]
 
+- **Continuous corners** (J994, #598). `Path::rounded_superellipse` draws a rectangle whose
+  corners rise gradually from the edge instead of jumping to an arc, as every Apple surface is
+  drawn. The curve is the reference's own, passing through its test points to a hundredth of a
+  pixel. It is reachable everywhere a corner is: `ShapeBorder::superellipse` for a widget's
+  shape, `BoxShape::RoundedSuperellipse` for a `Container` or a `BoxDecoration` (fill, gradient,
+  picture, border and `clip()`), `ClipRSuperellipse` around any child, and
+  `ClipShape::RSuperellipse` for a layer, which the GPU renderer cuts with a mask.
+- **New enum variants** (J994): `ShapeBorder::RoundedSuperellipse`,
+  `BoxShape::RoundedSuperellipse` and `ClipShape::RSuperellipse`. A `match` that lists every
+  variant of one of them needs an arm for the new one.
+- **`ShapeBorder::corner_radius`** (J994) gives the corners a shadow or a splash takes under a
+  shape. Cards, dialogs, menus, sheets, buttons, chips and the rest now use it, so a shape with
+  continuous corners casts a rounded shadow rather than a square one.
+
 - **Pull to refresh in the Apple style** (J993, #597). `CupertinoSliverRefreshControl` is a
   sliver that draws in the gap a pull past the top of a bouncing list opens. Pulled past the
   trigger distance, it sends its `on_refresh` message once and holds a gap above the list while

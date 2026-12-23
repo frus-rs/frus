@@ -90,10 +90,7 @@ impl<Msg: Clone> Widget<Msg> for SheetPanel<Msg> {
         let shape = self.shape_of(theme);
         // The corners that shape resolves to — what the fill takes, and what the hairline
         // below is inset by so it does not cross a curve.
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, r)| r)
-            .unwrap_or(frus_core::BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
         let inset = radius.top_left.max(radius.top_right);
         // `bottom_sheet.dart:1496` — a sheet rises off the page, on the low rung.
         let fill = self

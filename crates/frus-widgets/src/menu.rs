@@ -806,10 +806,7 @@ impl<Msg: Clone> Widget<Msg> for Panel<Msg> {
     fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
         let o = status.opacity;
         let shape = self.shape_of(theme);
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, r)| r)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
         let depth = self.look.elevation(self.kind, theme);
         let shadow = self.look.shadow_color(self.kind, theme);
         // A height casts only in a colour that shows (milestone 529): a transparent

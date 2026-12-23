@@ -155,9 +155,7 @@ impl<Msg> DrawerPanel<Msg> {
     /// square, as it does everywhere else since milestone 451.
     fn radius(&self, theme: &Theme) -> BorderRadius {
         self.shape(theme)
-            .as_rounded(Rect::new(0.0, 0.0, self.resolved_width(None), 1000.0))
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO)
+            .corner_radius(Rect::new(0.0, 0.0, self.resolved_width(None), 1000.0))
     }
 }
 

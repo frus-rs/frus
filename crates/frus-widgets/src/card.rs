@@ -257,10 +257,7 @@ impl<Msg> Widget<Msg> for Card<Msg> {
         );
         // The shadow is a rectangle whatever the card is, so it takes the corners the
         // shape resolves to and none from one with no rounded form.
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
         let depth = self.depth(theme);
 
         // The shadow, when the card is off the surface at all. The blur grows with the

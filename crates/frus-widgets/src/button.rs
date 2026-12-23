@@ -1097,11 +1097,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for Button<Msg> {
             (bounds.width - 2.0 * ex).max(0.0),
             (bounds.height - 2.0 * ey).max(0.0),
         );
-        let radius = r
-            .shape
-            .as_rounded(visible)
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = r.shape.corner_radius(visible);
 
         // The elevation in each state, eased between by the same progress the highlight
         // fades by: a press outranks a hover, a hover a focus.
@@ -1180,13 +1176,9 @@ impl<Msg: Clone + 'static> Widget<Msg> for Button<Msg> {
         let g = self.geometry(&pressed);
         let side = g.min.1;
         Some(
-            crate::InkStyle::of(theme).color(splash).radius(
-                pressed
-                    .shape
-                    .as_rounded(Rect::new(0.0, 0.0, side, side))
-                    .map(|(_, radius)| radius)
-                    .unwrap_or(BorderRadius::ZERO),
-            ),
+            crate::InkStyle::of(theme)
+                .color(splash)
+                .radius(pressed.shape.corner_radius(Rect::new(0.0, 0.0, side, side))),
         )
     }
 

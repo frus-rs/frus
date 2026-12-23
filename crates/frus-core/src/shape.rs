@@ -13,14 +13,14 @@
 //!
 //! # Two ways out of one type
 //!
-//! Three of the four shapes here **are** rounded rectangles once the box is known — a
+//! Three of the shapes here **are** rounded rectangles once the box is known — a
 //! stadium is one whose radius is half the short side, a circle is one drawn in a square
 //! taken out of the middle. [`ShapeBorder::as_rounded`] says so, and hands back the box
 //! and the radii, so those three go down the renderer's existing fast path and cost
 //! nothing new.
 //!
 //! [`ShapeBorder::outline`] answers for **all** of them, as a path. That is what a
-//! bevelled corner needs, and what clipping to a shape will need when it arrives.
+//! bevelled corner and a continuous one need, and what clipping to a shape will need when it arrives.
 
 use crate::decoration::BorderRadius;
 use crate::geometry::{Point, Rect};
@@ -102,6 +102,16 @@ pub enum ShapeBorder {
         /// The edge drawn around the shape.
         side: BorderSide,
     },
+    /// Corners rounded **continuously** (`rounded_superellipse_border.dart`): the
+    /// curvature rises gradually from the straight edge instead of jumping to an arc's,
+    /// as every Apple surface is drawn (milestone 994). See
+    /// [`Path::rounded_superellipse`].
+    RoundedSuperellipse {
+        /// Where each corner starts bending.
+        radius: BorderRadius,
+        /// The edge drawn around the shape.
+        side: BorderSide,
+    },
 }
 
 impl Default for ShapeBorder {
@@ -145,6 +155,14 @@ impl ShapeBorder {
         }
     }
 
+    /// A rectangle with these corners rounded continuously, and no edge (milestone 994).
+    pub fn superellipse(radius: impl Into<BorderRadius>) -> Self {
+        Self::RoundedSuperellipse {
+            radius: radius.into(),
+            side: BorderSide::NONE,
+        }
+    }
+
     /// The same shape with an edge around it (the reference's `copyWith(side:)`).
     #[must_use]
     pub fn with_side(self, side: BorderSide) -> Self {
@@ -153,6 +171,7 @@ impl ShapeBorder {
             Self::Stadium { .. } => Self::Stadium { side },
             Self::Circle { eccentricity, .. } => Self::Circle { eccentricity, side },
             Self::Beveled { radius, .. } => Self::Beveled { radius, side },
+            Self::RoundedSuperellipse { radius, .. } => Self::RoundedSuperellipse { radius, side },
         }
     }
 
@@ -162,7 +181,8 @@ impl ShapeBorder {
             Self::RoundedRectangle { side, .. }
             | Self::Stadium { side }
             | Self::Circle { side, .. }
-            | Self::Beveled { side, .. } => side,
+            | Self::Beveled { side, .. }
+            | Self::RoundedSuperellipse { side, .. } => side,
         }
     }
 
@@ -182,7 +202,27 @@ impl ShapeBorder {
                 let box_ = circle_box(rect, eccentricity);
                 Some((box_, BorderRadius::uniform(shortest(box_) * 0.5)))
             }
-            Self::Beveled { .. } => None,
+            Self::Beveled { .. } | Self::RoundedSuperellipse { .. } => None,
+        }
+    }
+
+    /// **The corners a shadow or a splash takes** under this shape in `rect`: the radii
+    /// of the rounded rectangle it is, those of its continuous corners (a blur or an ink
+    /// clip cannot tell the two apart), and none for a bevel (milestone 994).
+    pub fn corner_radius(&self, rect: Rect) -> BorderRadius {
+        match *self {
+            Self::RoundedSuperellipse { radius, .. } => {
+                let [top_left, top_right, bottom_right, bottom_left] = fitted(rect, radius);
+                BorderRadius {
+                    top_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left,
+                }
+            }
+            _ => self
+                .as_rounded(rect)
+                .map_or(BorderRadius::ZERO, |(_, radius)| radius),
         }
     }
 
@@ -191,10 +231,11 @@ impl ShapeBorder {
     pub fn outline(&self, rect: Rect) -> Path {
         match *self {
             Self::Beveled { radius, .. } => beveled_path(rect, radius),
+            Self::RoundedSuperellipse { radius, .. } => Path::rounded_superellipse(rect, radius),
             _ => {
                 let (box_, radius) = self
                     .as_rounded(rect)
-                    .expect("every shape but a bevel is a rounded rectangle");
+                    .expect("every other shape is a rounded rectangle");
                 rounded_path(box_, radius)
             }
         }

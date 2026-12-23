@@ -278,6 +278,13 @@ pub enum BoxShape {
     /// A circle, centred in the box, as wide as the box's shorter side. The decoration's
     /// radius means nothing to it.
     Circle,
+    /// A rectangle whose corners are rounded **continuously** by the decoration's radius
+    /// ([`Path::rounded_superellipse`](crate::Path::rounded_superellipse)), as every Apple
+    /// surface is drawn (milestone 994) — what the reference says with a
+    /// `ShapeDecoration` around a `RoundedSuperellipseBorder`. The fill, the picture and the
+    /// border follow the curve exactly; the shadows are cast by the rounded rectangle of the
+    /// same radius, which a blur cannot tell apart from it.
+    RoundedSuperellipse,
 }
 
 /// One side of a [`BorderSide`] pair, the same on both sides of a lerp.
@@ -607,7 +614,7 @@ pub struct BoxDecoration {
     pub radius: BorderRadius,
     /// The shadows, painted in order, behind the box (`box_decoration.dart:448`).
     pub shadows: Vec<BoxShadow>,
-    /// A rectangle or a circle.
+    /// A rectangle, a circle, or a rectangle with continuous corners.
     pub shape: BoxShape,
     /// A picture over the background, under the border, clipped to the shape
     /// (milestone 645).
@@ -825,7 +832,7 @@ impl BoxDecoration {
     /// inscribed in (`box_decoration.dart:436`).
     fn painted(&self, rect: Rect) -> (Rect, BorderRadius) {
         match self.shape {
-            BoxShape::Rectangle => (rect, self.radius),
+            BoxShape::Rectangle | BoxShape::RoundedSuperellipse => (rect, self.radius),
             BoxShape::Circle => {
                 let side = rect.width.min(rect.height);
                 let square = Rect::new(
@@ -885,14 +892,39 @@ impl BoxDecoration {
         let blend = self
             .background_blend_mode
             .filter(|m| *m != crate::BlendMode::SrcOver && has_background);
+        // Continuous corners are paths, and a path's fill carries no border: the border is
+        // a band of its own over it.
+        let continuous =
+            self.shape == BoxShape::RoundedSuperellipse && radius != BorderRadius::ZERO;
         // Anything between the fill and the border takes the line off the fill.
-        let apart = image.is_some() || blend.is_some();
+        let apart = image.is_some() || blend.is_some() || continuous;
         let (fill_border_width, fill_border_color) = if apart {
             (0.0, Color::TRANSPARENT)
         } else {
             (border_width, border_color)
         };
         let fill = |scene: &mut Scene, radius: BorderRadius| match (self.color, &self.gradient) {
+            // A gradient is painted square, in a layer cut to the curve.
+            (_, Some(gradient)) if continuous && radius != BorderRadius::ZERO => {
+                let outer = scene.current_clip();
+                let (clip, shape) = self
+                    .shape_clip(outer, shape_rect, radius)
+                    .expect("continuous corners clip");
+                clipped(scene, clip, shape, |scene| {
+                    scene.shaded_rect(
+                        shape_rect,
+                        gradient.resolve(direction),
+                        opacity,
+                        BorderRadius::ZERO,
+                        0.0,
+                        Color::TRANSPARENT,
+                    )
+                });
+            }
+            (Some(color), None) if continuous && radius != BorderRadius::ZERO => scene.fill_path(
+                &crate::Path::rounded_superellipse(shape_rect, radius),
+                color.fade(opacity),
+            ),
             (_, Some(gradient)) => scene.shaded_rect(
                 shape_rect,
                 gradient.resolve(direction),
@@ -942,7 +974,10 @@ impl BoxDecoration {
             self.paint_image(scene, image, rect, shape_rect, radius, direction, opacity);
         }
         // Then the uniform border, when something came between it and the fill.
-        if apart && has_border {
+        if apart && has_border && continuous {
+            let band = continuous_band(shape_rect, radius, Insets::uniform(border_width));
+            scene.fill_path(&band, border_color);
+        } else if apart && has_border {
             scene.draw_rect(
                 shape_rect,
                 Color::TRANSPARENT,
@@ -1006,20 +1041,68 @@ impl BoxDecoration {
     ) -> Option<(Rect, ClipShape)> {
         let shape = match self.shape {
             BoxShape::Circle => ClipShape::Oval,
+            BoxShape::RoundedSuperellipse if radius != BorderRadius::ZERO => {
+                ClipShape::RSuperellipse(radius.clamped())
+            }
             BoxShape::Rectangle if radius != BorderRadius::ZERO => {
                 ClipShape::RRect(radius.clamped())
             }
-            BoxShape::Rectangle => return None,
+            BoxShape::Rectangle | BoxShape::RoundedSuperellipse => return None,
         };
         Some(if outer.intersect(shape_rect) == shape_rect {
             (shape_rect, shape)
         } else {
             (
                 outer.intersect(shape_rect),
-                ClipShape::Path(ShapeBorder::rounded(radius).outline(shape_rect)),
+                ClipShape::Path(if self.shape == BoxShape::RoundedSuperellipse {
+                    crate::Path::rounded_superellipse(shape_rect, radius)
+                } else {
+                    ShapeBorder::rounded(radius).outline(shape_rect)
+                }),
             )
         })
     }
+}
+
+/// What `paint` draws in a layer of its own, cut to `shape` within `clip`.
+fn clipped(scene: &mut Scene, clip: Rect, shape: ClipShape, paint: impl FnOnce(&mut Scene)) {
+    let start = scene.primitives().len();
+    paint(scene);
+    if scene.primitives().len() == start {
+        return;
+    }
+    let primitives = scene.split_off(start);
+    let owner = scene.current_owner();
+    scene.push_primitive(Primitive::Layer {
+        primitives,
+        opacity: 1.0,
+        clip,
+        clip_shape: shape,
+        transform: None,
+        filter: crate::LayerFilter::NONE,
+        owner,
+    });
+}
+
+/// **The band a border makes around continuous corners**: the curve, and inside it the
+/// curve of the box inset by each side, its corners less the thicker of the two sides
+/// that meet there — a hole in the first under the even-odd rule.
+fn continuous_band(rect: Rect, radius: BorderRadius, w: Insets) -> crate::Path {
+    let inner = Rect::new(
+        rect.x + w.left,
+        rect.y + w.top,
+        (rect.width - w.left - w.right).max(0.0),
+        (rect.height - w.top - w.bottom).max(0.0),
+    );
+    let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
+    let inner_radius = BorderRadius {
+        top_left: less(radius.top_left, w.top, w.left),
+        top_right: less(radius.top_right, w.top, w.right),
+        bottom_right: less(radius.bottom_right, w.bottom, w.right),
+        bottom_left: less(radius.bottom_left, w.bottom, w.left),
+    };
+    crate::Path::rounded_superellipse(rect, radius)
+        .append(crate::Path::rounded_superellipse(inner, inner_radius))
 }
 
 /// **A border whose sides differ** (`box_border.dart:681`). In one colour, the band between
@@ -1040,6 +1123,14 @@ fn paint_sides(
         .collect();
     let one_colour = drawn.windows(2).all(|w| w[0].color == w[1].color);
     let rounded = shape == BoxShape::Circle || radius != BorderRadius::ZERO;
+    if one_colour && rounded && shape == BoxShape::RoundedSuperellipse {
+        let color = drawn.first().map_or(Color::TRANSPARENT, |s| s.color);
+        scene.fill_path(
+            &continuous_band(rect, radius, border.dimensions()),
+            color.fade(opacity),
+        );
+        return;
+    }
     let w = border.dimensions();
     let inner = Rect::new(
         rect.x + w.left,
@@ -1458,6 +1549,45 @@ mod box_decoration_tests {
         let mut scene = Scene::new();
         deco.paint_into_in(&mut scene, rect, 1.0, direction);
         scene.primitives().to_vec()
+    }
+
+    /// **Continuous corners are paths** (milestone 994): the fill is the curve, the
+    /// border a band of its own over it, and a gradient is painted square in a layer cut
+    /// to the curve. With no radius it is the plain rectangle, on the fast path.
+    #[test]
+    fn continuous_corners_fill_and_border_follow_the_curve() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 60.0);
+        let deco = BoxDecoration::filled(RED)
+            .radius(20.0)
+            .border(Border::new(2.0, Color::BLACK))
+            .shape(BoxShape::RoundedSuperellipse);
+        let out = painted(&deco, rect, TextDirection::Ltr);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out.iter().all(|p| matches!(p, Primitive::Path { .. })),
+            "no rounded rectangle stands in for the curve: {out:?}"
+        );
+        assert!(matches!(&out[0], Primitive::Path { fill: Some(c), .. } if *c == RED));
+
+        let shaded = BoxDecoration::default()
+            .gradient(crate::LinearGradient::new(vec![RED, Color::BLACK]))
+            .radius(20.0)
+            .shape(BoxShape::RoundedSuperellipse);
+        let out = painted(&shaded, rect, TextDirection::Ltr);
+        assert!(
+            matches!(
+                &out[..],
+                [Primitive::Layer { clip_shape: ClipShape::RSuperellipse(r), .. }]
+                    if *r == BorderRadius::uniform(20.0)
+            ),
+            "{out:?}"
+        );
+
+        let square = BoxDecoration::filled(RED).shape(BoxShape::RoundedSuperellipse);
+        assert!(matches!(
+            &painted(&square, rect, TextDirection::Ltr)[..],
+            [Primitive::Rect { .. }]
+        ));
     }
 
     /// **A circle is centred in the box, as wide as its shorter side**, and its shadow is a

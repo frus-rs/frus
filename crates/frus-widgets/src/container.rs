@@ -382,7 +382,9 @@ impl<Msg> Container<Msg> {
     }
 
     /// **A rectangle or a circle** (milestone 641). A circle is centred in the box, as wide
-    /// as its shorter side, and its radius is not read.
+    /// as its shorter side, and its radius is not read. A
+    /// [`BoxShape::RoundedSuperellipse`] rounds the corners by the radius continuously, as
+    /// Apple's surfaces are (milestone 994).
     pub fn shape(mut self, shape: BoxShape) -> Self {
         self.shape = shape;
         self
@@ -728,6 +730,9 @@ impl<Msg: Clone> Widget<Msg> for Container<Msg> {
             BoxShape::Rectangle => frus_core::ClipShape::RRect(self.radius.clamped()),
             // The ellipse inscribed in the box: the circle, in a square one.
             BoxShape::Circle => frus_core::ClipShape::Oval,
+            BoxShape::RoundedSuperellipse => {
+                frus_core::ClipShape::RSuperellipse(self.radius.clamped())
+            }
         })
     }
 
