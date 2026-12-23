@@ -13,6 +13,17 @@ any release may break.
 
 ## [Unreleased]
 
+- **The Apple-style pull-down menu** (J995, #598). `CupertinoMenuAnchor` opens a translucent
+  panel over a blur of the screen, with continuous corners, rows split by hairlines and groups
+  split by a band, growing out of its anchor. `CupertinoMenuItem` takes a subtitle, leading and
+  trailing pictures, and a destructive red. `CupertinoMenuDivider` is the band. The panel goes
+  where the reference puts it: below or above the anchor by where the anchor sits on the
+  screen, lined up with it, and flipped or held inside the safe area when it would not fit.
+- **New `Placement::PullDown`** (J995). A `match` that lists every `Placement` needs an arm
+  for it.
+- **A backdrop blur under a path clip stops at the path** (J995). It used to fill the whole
+  box the path sits in, so a blur under continuous corners showed square corners.
+
 - **Continuous corners** (J994, #598). `Path::rounded_superellipse` draws a rectangle whose
   corners rise gradually from the edge instead of jumping to an arc, as every Apple surface is
   drawn. The curve is the reference's own, passing through its test points to a hundredth of a
