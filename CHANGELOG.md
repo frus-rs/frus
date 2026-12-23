@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **The Apple-style expansion tile** (J996, #598). `CupertinoExpansionTile` is a list row
+  whose blue chevron turns a quarter, from along the row to down, as its content opens under
+  it. The content fades in (`ExpansionTileTransitionMode::Fade`, the default) or stays opaque
+  and comes out from under the header (`Scroll`).
+
 - **The Apple-style pull-down menu** (J995, #598). `CupertinoMenuAnchor` opens a translucent
   panel over a blur of the screen, with continuous corners, rows split by hairlines and groups
   split by a band, growing out of its anchor. `CupertinoMenuItem` takes a subtitle, leading and
