@@ -67,6 +67,7 @@ mod cupertinocontextmenu;
 mod cupertinocontextmenuaction;
 mod cupertinodatepicker;
 mod cupertinodialog;
+mod cupertinoexpansiontile;
 mod cupertinoformsection;
 mod cupertinolistsection;
 mod cupertinomenu;
@@ -455,6 +456,7 @@ pub use cupertinodialog::{
     CupertinoActionSheet, CupertinoActionSheetAction, CupertinoAlertDialog, CupertinoDialogAction,
     CUPERTINO_ALERT_WIDTH, CUPERTINO_MODAL_BARRIER,
 };
+pub use cupertinoexpansiontile::{CupertinoExpansionTile, ExpansionTileTransitionMode};
 pub use cupertinoformsection::{CupertinoFormRow, CupertinoFormSection};
 pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, CupertinoListTileChevron};
 pub use cupertinomenu::{CupertinoMenuAnchor, CupertinoMenuDivider, CupertinoMenuItem};
