@@ -414,6 +414,9 @@ pub(crate) enum SliverKind<Msg> {
     /// less what the pinned headers keep of it, and the scroll areas inside it share their
     /// gestures with the view (milestone 912).
     Body(Box<dyn Widget<Msg>>),
+    /// The Apple-style pull to refresh: draws in the gap a pull past the start opens, and
+    /// holds room while the application works (milestone 993).
+    Refresh(crate::cupertinorefresh::CupertinoSliverRefreshControl<Msg>),
 }
 
 /// **A single widget as a piece** of a [`CustomScrollView`]: a banner above a list, a

@@ -133,6 +133,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .runtime
             .scroll_offset_within(id, bounds)
             .map_or(0.0, |(x, y)| if across { x } else { y });
+        let offset = self.compensate_refresh_controls(view, id, across, offset);
         self.scrollables.push(Scrollable {
             id,
             viewport,
@@ -194,7 +195,11 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             (-offset).max(0.0)
         };
         let mut remaining = offset;
-        let mut max_paint = layout_offset;
+        // A view pulled past its start tells its first piece so as a negative overlap, as the
+        // reference's does: the room in front of it is not yet painted, and a piece that can
+        // draw there (a refresh control, milestone 993) or that holds its place there (a
+        // header) paints that far back.
+        let mut max_paint = 0.0;
         let mut preceding = 0.0;
         for (i, sliver) in view.slivers.iter().enumerate() {
             let so = remaining.max(0.0);
@@ -368,6 +373,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 fill_extent(&c, natural_extent, fill.has_scroll_body)
             }
             SliverKind::Header(header) => (header.extents)(&self.theme).1,
+            SliverKind::Refresh(control) => self
+                .runtime
+                .refresh_controls
+                .borrow()
+                .get(&sid)
+                .map_or(0.0, |m| m.layout_extent(control.extent)),
             SliverKind::Body(child) => {
                 build_deferred_at(child.as_ref(), sid.child(0), &self.theme, self.runtime);
                 (main_extent - pinned).max(0.0)
@@ -649,6 +660,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 }
                 laid.geometry
             }
+            SliverKind::Refresh(control) => self.lay_refresh(control, sid, c, cross_start, f, out),
             SliverKind::Body(child) => {
                 // The viewport less what the pinned headers keep: once they have collapsed,
                 // the body fills the rest exactly, and the view scrolls no further than the
@@ -671,6 +683,119 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 }
                 box_geometry(c, extent)
             }
+        }
+    }
+
+    /// Moves `offset` by what the view's refresh controls took or let go of since the last
+    /// frame (milestone 993), and has the region's own offset moved by as much at the next:
+    /// the reference's scroll offset correction, so that nothing on screen jumps when a
+    /// control starts or stops holding room. A control that lets its room go leaves the view
+    /// past its start, and it springs back from there: that is the gap closing.
+    fn compensate_refresh_controls(
+        &mut self,
+        view: &'a CustomScrollView<Msg>,
+        id: WidgetId,
+        across: bool,
+        mut offset: f32,
+    ) -> f32 {
+        for (i, sliver) in view.slivers.iter().enumerate() {
+            let SliverKind::Refresh(control) = &sliver.kind else {
+                continue;
+            };
+            let mut machines = self.runtime.refresh_controls.borrow_mut();
+            let m = machines.entry(id.child(i)).or_default();
+            let wanted = m.layout_extent(control.extent);
+            let delta = wanted - m.compensation;
+            if delta == 0.0 {
+                continue;
+            }
+            m.compensation = wanted;
+            offset += delta;
+            let shift = if across { (delta, 0.0) } else { (0.0, delta) };
+            self.runtime
+                .scroll_corrections
+                .borrow_mut()
+                .push((id, shift));
+            if delta < 0.0 {
+                self.runtime.spring_back.borrow_mut().push(id);
+            }
+            self.wants_animation = true;
+        }
+        offset
+    }
+
+    /// Lays a refresh control out (`refresh.dart:110`): it holds the room it was last
+    /// corrected for, and paints over that and the gap the pull opened in front of it.
+    fn lay_refresh(
+        &mut self,
+        control: &'a crate::cupertinorefresh::CupertinoSliverRefreshControl<Msg>,
+        sid: WidgetId,
+        c: &SliverConstraints,
+        cross_start: f32,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+    ) -> SliverGeometry {
+        let runtime: &'a Runtime = self.runtime;
+        let so = c.scroll_offset;
+        let overscrolled = (-c.overlap).max(0.0);
+        let (layout, mode, ask, waiting) = {
+            let mut machines = runtime.refresh_controls.borrow_mut();
+            let m = machines.entry(sid).or_default();
+            let layout = m.compensation;
+            let ask = m.step(
+                layout + overscrolled,
+                control.trigger,
+                control.extent,
+                control.message.is_some(),
+                control.refreshing,
+                runtime.time,
+            );
+            (layout, m.mode, ask, m.asked_at.is_some())
+        };
+        if ask {
+            if let Some(message) = &control.message {
+                self.refresh_requests.push(message.clone());
+            }
+        }
+        // Until the application has had the message, its flag does not answer it: a later
+        // frame has to look again.
+        if waiting {
+            self.wants_animation = true;
+        }
+        let box_extent = layout + overscrolled;
+        if box_extent <= 0.0 && layout <= 0.0 {
+            return SliverGeometry::default();
+        }
+        if let Some(build) = &control.build {
+            let built = build(crate::cupertinorefresh::RefreshControlState {
+                mode,
+                pulled_extent: box_extent,
+                trigger_distance: control.trigger,
+                indicator_extent: control.extent,
+            });
+            let cid = sid.child(0);
+            build_deferred_at(built.as_ref(), cid, &self.theme, runtime);
+            let rects = self.cached_rects(
+                cid,
+                built.as_ref(),
+                exactly(f.across, box_extent, c.cross_axis_extent),
+            );
+            out.push(Placed {
+                widget: self.keep(built, cid),
+                id: cid,
+                rects,
+                main: 0.0,
+                cross: cross_start,
+                row: false,
+                raised: false,
+                nest: false,
+            });
+        }
+        SliverGeometry {
+            scroll_extent: layout,
+            paint_origin: -overscrolled - so,
+            paint_extent: (box_extent.max(layout) - so).max(0.0),
+            layout_extent: (layout - so).max(0.0),
         }
     }
 

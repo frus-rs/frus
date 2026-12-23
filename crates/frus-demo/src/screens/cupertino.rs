@@ -6,17 +6,23 @@
 //! and the adaptive switch and spinner, which follow the theme's platform. Checkboxes and
 //! radio buttons, plain and adaptive (milestone 990). The bar's large title belongs to the
 //! page: it goes up under the bar as the page scrolls, and stretches when the page is pulled
-//! down (milestone 992).
+//! down (milestone 992). Pulled further, the page asks to be refreshed, and the spinner
+//! holds a gap above it while the stand-in reload runs (milestone 993).
 
+use frus_widgets::host;
 use frus_widgets::{
     CircularProgressIndicator, CupertinoActionSheet, CupertinoActionSheetAction,
     CupertinoActivityIndicator, CupertinoAlertDialog, CupertinoButton, CupertinoButtonSize,
     CupertinoCheckbox, CupertinoDialogAction, CupertinoRadio, CupertinoSliverNavigationBar,
-    CupertinoSwitch, CupertinoTabBar, CupertinoTabBarItem, CustomScrollView, Radio,
-    SliverToBoxAdapter, Text,
+    CupertinoSliverRefreshControl, CupertinoSwitch, CupertinoTabBar, CupertinoTabBarItem,
+    CustomScrollView, Radio, SliverToBoxAdapter, Text,
 };
+use std::time::Duration;
 
 use crate::prelude::*;
+
+/// How long the stand-in reload behind the page's pull to refresh takes.
+const RELOAD: Duration = Duration::from_millis(1500);
 
 /// The screen.
 pub(crate) struct CupertinoPage;
@@ -34,6 +40,8 @@ pub(crate) struct CupertinoState {
     sheet: bool,
     tab: usize,
     said: String,
+    /// Is the page reloading? The refresh control keeps its gap for as long as it is.
+    reloading: bool,
 }
 
 impl StatefulWidget for CupertinoPage {
@@ -52,6 +60,7 @@ impl StatefulWidget for CupertinoPage {
             sheet: false,
             tab: 0,
             said: "Press a button.".into(),
+            reloading: false,
         }
     }
 }
@@ -244,7 +253,23 @@ impl State for CupertinoState {
             );
 
         let router = cx.router();
+        let handle = cx.handle();
+        let refresh = CupertinoSliverRefreshControl::new()
+            .on_refresh(Callback::new(move || {
+                let done = handle.clone();
+                handle.set_state(|s| s.reloading = true);
+                host::after(RELOAD, move || {
+                    done.set_state(|s| {
+                        s.reloading = false;
+                        s.said = "Refreshed.".into();
+                    })
+                });
+            }))
+            .refreshing(self.reloading);
+        // Bouncing on every platform, so that the page can be pulled past its top to stretch
+        // the bar and refresh, as it is on an Apple one.
         let content = CustomScrollView::new()
+            .physics(ScrollPhysics::BOUNCING)
             .flex(1.0)
             .sliver(
                 CupertinoSliverNavigationBar::new("Apple-style")
@@ -259,6 +284,7 @@ impl State for CupertinoState {
                     )
                     .stretch(true),
             )
+            .sliver(refresh)
             .sliver(SliverToBoxAdapter::new(
                 Flex::column()
                     .gap(24.0)

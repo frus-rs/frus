@@ -13,6 +13,17 @@ any release may break.
 
 ## [Unreleased]
 
+- **Pull to refresh in the Apple style** (J993, #597). `CupertinoSliverRefreshControl` is a
+  sliver that draws in the gap a pull past the top of a bouncing list opens. Pulled past the
+  trigger distance, it sends its `on_refresh` message once and holds a gap above the list while
+  the application says `refreshing(true)`. Then the gap closes. It has the reference's states,
+  distances and spinner, and `builder` replaces the spinner.
+- **`RefreshIndicator::adaptive`** (J993). Under an iOS or macOS theme, the indicator shows the
+  Apple-style spinner in place of the ring.
+- **Headers stay at the top during a bounce** (J993). A view pulled past its start now gives its
+  first sliver a negative overlap, as the reference does. A header first in the view stays at
+  the top and the gap opens under it, instead of the header being pulled down with the list.
+- **`paint_refresh` takes the clock** (J993): a new last argument, the time in seconds.
 - **An Apple-style bar whose large title belongs to the list** (J992, #596).
   `CupertinoSliverNavigationBar` is a sliver for a `CustomScrollView` or a `NestedScrollView`.
   The large title goes up under the bar with the list, and the title then fades into the bar's

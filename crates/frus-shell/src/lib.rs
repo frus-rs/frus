@@ -359,6 +359,9 @@ mod list_keys_tests;
 /// the shell (milestone 852).
 #[cfg(all(test, desktop))]
 mod platform_shortcut_tests;
+/// The Apple-style pull to refresh through the shell (milestone 993).
+#[cfg(all(test, desktop))]
+mod sliver_refresh_tests;
 /// The time picker dialog's dial, keys and fields through the shell (milestone 991).
 #[cfg(all(test, desktop))]
 mod time_picker_dialog_tests;

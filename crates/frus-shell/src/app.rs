@@ -5456,7 +5456,23 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // The rows whose gap has just finished closing, the pages that have
                 // turned and the regions that have moved: the tree is no longer
                 // borrowed, so the application can be told — and rebuild.
-                for message in dismissed.into_iter().chain(turned).chain(scrolled) {
+                // The refreshes a pull past a refresh control's trigger asked for during the
+                // layout (milestone 993), with the reference's medium impact.
+                let refreshes = self
+                    .win
+                    .ui
+                    .as_mut()
+                    .map(|ui| ui.take_refresh_requests())
+                    .unwrap_or_default();
+                if !refreshes.is_empty() {
+                    self.refresh_feedback();
+                }
+                for message in dismissed
+                    .into_iter()
+                    .chain(turned)
+                    .chain(scrolled)
+                    .chain(refreshes)
+                {
                     self.dispatch(message);
                 }
                 // A screen that changed under a still pointer enters and leaves regions too,
@@ -7370,6 +7386,13 @@ impl<A: Application> App<A> {
             &theme,
             crate::haptics::wheel_tick_feedback(crate::haptics::system_platform()),
         );
+    }
+
+    /// A pull passed a refresh control's trigger (milestone 993): the reference's medium
+    /// impact, unless the application's theme turned feedback off.
+    fn refresh_feedback(&self) {
+        let theme = self.win.themes.displayed(&self.app);
+        crate::haptics::gesture_feedback(&theme, Some(crate::haptics::Haptic::Medium));
     }
 
     /// The loop's idle policy: wake at the **nearest** deadline — the long press, the
@@ -16416,6 +16439,13 @@ pub mod testing {
                     widget_in(tree, Some(&ui), id).and_then(|w| w.on_page_changed(page))
                 })
                 .collect();
+            // The refreshes a refresh control asked for, as the window's frame sends them
+            // (milestone 993).
+            let mut ui = ui;
+            let refreshes = ui.take_refresh_requests();
+            if !refreshes.is_empty() {
+                s.refresh_feedback();
+            }
             s.win.ui = Some(ui);
             adopt_row_focus(
                 &mut s.win.pending_row_focus,
@@ -16427,7 +16457,7 @@ pub mod testing {
             // As the shell does after every frame: focus that vanished goes back, and a
             // widget that takes the focus on appearing takes it (milestone 605).
             s.reconcile_focus();
-            for message in scrolled.into_iter().chain(turned) {
+            for message in scrolled.into_iter().chain(turned).chain(refreshes) {
                 s.dispatch(message);
             }
             self.ghost = ghost;

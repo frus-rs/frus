@@ -1116,6 +1116,9 @@ pub struct Ui<Msg = crate::callback::Callback> {
     /// What the system's Back sends instead of going back, from the bottom to the **top**:
     /// the refusing [`crate::PopScope`]s on screen (milestone 945).
     pop_scopes: Vec<Msg>,
+    /// The refreshes the frame's refresh controls asked for (milestone 993), to send once
+    /// the frame is done.
+    refresh_requests: Vec<Msg>,
     /// The buttons of a selection bar that carry no message, and the editing action each
     /// performs (milestone 568) — what the shell resolves a press on one to.
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
@@ -1876,6 +1879,14 @@ impl<Msg: Clone> Ui<Msg> {
     /// shell asks after [`Ui::top_dismiss`] and before the router; Escape never asks.
     pub fn top_pop_scope(&self) -> Option<Msg> {
         self.pop_scopes.last().cloned()
+    }
+
+    /// Takes the refreshes the frame's
+    /// [`CupertinoSliverRefreshControl`](crate::CupertinoSliverRefreshControl)s asked for
+    /// (milestone 993): a pull passed the trigger distance during the layout, and the
+    /// application is to be told now that the frame is done.
+    pub fn take_refresh_requests(&mut self) -> Vec<Msg> {
+        std::mem::take(&mut self.refresh_requests)
     }
 
     /// **Whether a pointer now at `pointer` changes a hover card** (milestone 809): it came onto
@@ -4079,6 +4090,7 @@ struct Builder<'a, Msg> {
     long_presses: Vec<Hit<Msg>>,
     dismisses: Vec<Msg>,
     pop_scopes: Vec<Msg>,
+    pub(crate) refresh_requests: Vec<Msg>,
     edit_actions: Vec<(WidgetId, crate::EditAction)>,
     toolbars: Vec<Rect>,
     overlay_cover: Vec<Rect>,
@@ -5474,7 +5486,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
 
             let area = Refreshable { id, viewport, spec };
             if let Some(pull) = self.runtime.refresh.get(&id) {
-                crate::refresh::paint_refresh(&mut self.scene, &area, pull, &self.theme, clip);
+                crate::refresh::paint_refresh(
+                    &mut self.scene,
+                    &area,
+                    pull,
+                    &self.theme,
+                    clip,
+                    self.runtime.time,
+                );
                 // A pull that is settling, spinning or fading away drives itself, so the
                 // frame after this one has to happen.
                 self.wants_animation = true;
@@ -9944,6 +9963,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         long_presses: Vec::new(),
         dismisses: Vec::new(),
         pop_scopes: Vec::new(),
+        refresh_requests: Vec::new(),
         edit_actions: Vec::new(),
         toolbars: Vec::new(),
         overlay_cover: Vec::new(),
@@ -10083,6 +10103,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         long_presses: builder.long_presses,
         dismisses: builder.dismisses,
         pop_scopes: builder.pop_scopes,
+        refresh_requests: builder.refresh_requests,
         edit_actions: builder.edit_actions,
         toolbars: builder.toolbars,
         overlay_cover: builder.overlay_cover,
