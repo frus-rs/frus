@@ -69,7 +69,7 @@ mod overlay_cost_tests;
 #[cfg(test)]
 mod reuse_tests;
 mod semtree;
-mod slivers;
+pub(crate) mod slivers;
 use semtree::SemanticsBuf;
 
 /// Thickness of a scrollbar, in pixels (`scrollbar.dart:12`).

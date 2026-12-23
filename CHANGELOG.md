@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Grouped and decorated slivers** (J997, #599). `SliverMainAxisGroup` runs several
+  slivers as one section, so a pinned header stays only while its own rows pass and leaves
+  with them. `SliverCrossAxisGroup` lays slivers side by side, sharing the width by
+  `SliverCrossAxisExpanded` flex after any `SliverConstrainedCrossAxis` has taken its own.
+  `DecoratedSliver` paints one decoration behind (or over) a whole sliver, such as the card
+  of a grouped list. Example: `sliver_sections`.
+
 - **The Apple-style expansion tile** (J996, #598). `CupertinoExpansionTile` is a list row
   whose blue chevron turns a quarter, from along the row to down, as its content opens under
   it. The content fades in (`ExpansionTileTransitionMode::Fade`, the default) or stays opaque

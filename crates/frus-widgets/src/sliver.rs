@@ -7,7 +7,10 @@
 //!
 //! [`CustomScrollView`] holds the pieces. Each one is a [`Sliver`]: [`SliverList`],
 //! [`SliverGrid`], [`SliverToBoxAdapter`], [`SliverPadding`], [`SliverFillRemaining`],
-//! [`SliverPersistentHeader`] and [`SliverAppBar`]. The lists and grids are **lazy**: an
+//! [`SliverPersistentHeader`] and [`SliverAppBar`]; pieces are grouped and decorated with
+//! [`SliverMainAxisGroup`](crate::SliverMainAxisGroup),
+//! [`SliverCrossAxisGroup`](crate::SliverCrossAxisGroup) and
+//! [`DecoratedSliver`](crate::DecoratedSliver). The lists and grids are **lazy**: an
 //! item outside the viewport and its cache extent is never built.
 //!
 //! ```
@@ -417,6 +420,20 @@ pub(crate) enum SliverKind<Msg> {
     /// The Apple-style pull to refresh: draws in the gap a pull past the start opens, and
     /// holds room while the application works (milestone 993).
     Refresh(crate::cupertinorefresh::CupertinoSliverRefreshControl<Msg>),
+    /// Pieces one after the other as one section (milestone 997).
+    MainGroup(Vec<Sliver<Msg>>),
+    /// Pieces side by side, sharing the cross extent (milestone 997).
+    CrossGroup(Vec<Sliver<Msg>>),
+    /// A piece's flex in a cross-axis group; transparent elsewhere.
+    CrossExpanded(u32, Box<Sliver<Msg>>),
+    /// A piece held to a cross extent.
+    ConstrainedCross(f32, Box<Sliver<Msg>>),
+    /// A decoration painted over a piece's whole extent.
+    Decorated(
+        Box<frus_core::BoxDecoration>,
+        crate::transitions::DecorationPosition,
+        Box<Sliver<Msg>>,
+    ),
 }
 
 /// **A single widget as a piece** of a [`CustomScrollView`]: a banner above a list, a
