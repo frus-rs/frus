@@ -29,6 +29,7 @@ mod image;
 mod path;
 mod platform;
 mod responsive;
+mod rsuperellipse;
 mod scene;
 mod semantics;
 mod shader;

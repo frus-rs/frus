@@ -124,9 +124,7 @@ impl ChipStyle {
     fn radius(&self, theme: &Theme) -> BorderRadius {
         let side = self.height(theme);
         self.shape(theme)
-            .as_rounded(Rect::new(0.0, 0.0, side, side))
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO)
+            .corner_radius(Rect::new(0.0, 0.0, side, side))
     }
 
     fn padding(&self, theme: &Theme) -> f32 {

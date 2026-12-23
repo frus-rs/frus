@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! [`ClipRRect`] and [`ClipOval`]: clip their child to a **shape** (rounded
-//! corners, an ellipse) at paint time.
+//! [`ClipRRect`], [`ClipRSuperellipse`] and [`ClipOval`]: clip their child to a
+//! **shape** (rounded corners, continuous corners, an ellipse) at paint time.
 
 use frus_core::{BorderRadius, ClipShape, Path, Rect, Scene};
 use frus_layout::Style;
@@ -74,6 +74,61 @@ impl<Msg: Clone> Widget<Msg> for ClipRRect<Msg> {
 
     fn clip_shape(&self) -> Option<ClipShape> {
         Some(ClipShape::RRect(self.radius.clamped()))
+    }
+}
+
+/// Clips its child to a rectangle with **continuous corners** — the reference's
+/// `ClipRSuperellipse` (milestone 994): the corner every Apple surface is cut to, whose
+/// curvature rises gradually from the edge instead of jumping to an arc's. A radius per
+/// corner, meaning where each corner starts bending. Same layout rules as [`ClipRRect`].
+///
+/// ```ignore
+/// ClipRSuperellipse::new(16.0).child(Image::asset("photo.png"))
+/// ```
+pub struct ClipRSuperellipse<Msg = crate::callback::Callback> {
+    radius: BorderRadius,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg> ClipRSuperellipse<Msg> {
+    /// Clips the child with continuous corners of `radius`, the same on all four.
+    pub fn new(radius: f32) -> Self {
+        Self::rounded(BorderRadius::uniform(radius))
+    }
+
+    /// Clips the child with continuous corners, a radius per corner.
+    pub fn rounded(radius: BorderRadius) -> Self {
+        Self {
+            radius,
+            children: Vec::new(),
+        }
+    }
+
+    /// Sets the clipped child.
+    pub fn child(mut self, child: impl Widget<Msg> + 'static) -> Self {
+        self.children.clear();
+        self.children.push(Box::new(child));
+        self
+    }
+}
+
+impl<Msg: Clone> Widget<Msg> for ClipRSuperellipse<Msg> {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn clip_shape(&self) -> Option<ClipShape> {
+        Some(ClipShape::RSuperellipse(self.radius.clamped()))
     }
 }
 
@@ -232,6 +287,58 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p, Primitive::Rect { color, .. } if color.r > 0.5)),
             "the child's red background is painted in the layer"
+        );
+    }
+
+    /// `ClipRSuperellipse` emits a layer with continuous corners, inscribed in the box;
+    /// and a box only partly shown — here, in a view shorter than it — is cut by
+    /// the curve drawn from the whole box.
+    #[test]
+    fn clip_rsuperellipse_emits_continuous_corners() {
+        fn shapes(p: &Primitive, out: &mut Vec<ClipShape>) {
+            if let Primitive::Layer {
+                clip_shape,
+                primitives,
+                ..
+            } = p
+            {
+                out.push(clip_shape.clone());
+                primitives.iter().for_each(|q| shapes(q, out));
+            }
+        }
+        let shapes_of = |parent_height: f32| {
+            let root = crate::Flex::<()>::column().width(100.0).child(
+                crate::SingleChildScrollView::new()
+                    .height(parent_height)
+                    .child(
+                        ClipRSuperellipse::new(12.0).child(
+                            Container::new()
+                                .width(60.0)
+                                .height(60.0)
+                                .color(Color::rgb(1.0, 0.0, 0.0)),
+                        ),
+                    ),
+            );
+            let rt = crate::runtime::Runtime::default();
+            let theme = crate::Theme::dark();
+            let ui = crate::ui::build_ui(&root, Size::new(100.0, 100.0), &rt, &theme);
+            let mut out = Vec::new();
+            ui.scene()
+                .primitives()
+                .iter()
+                .for_each(|p| shapes(p, &mut out));
+            out
+        };
+        assert!(
+            shapes_of(80.0).contains(&ClipShape::RSuperellipse(BorderRadius::uniform(12.0))),
+            "{:?}",
+            shapes_of(80.0)
+        );
+        let cut = shapes_of(30.0);
+        assert!(
+            cut.iter().any(|s| matches!(s, ClipShape::Path(_)))
+                && !cut.iter().any(|s| matches!(s, ClipShape::RSuperellipse(_))),
+            "a box partly cut away is cut by its own curve: {cut:?}"
         );
     }
 

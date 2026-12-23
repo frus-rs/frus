@@ -180,10 +180,7 @@ impl<Msg: Clone> Widget<Msg> for DialogSurface<Msg> {
         let shape = self.shape(Some(theme));
         // The shadow is a rectangle whatever the shape is, so it takes the corners the
         // shape resolves to and none at all from one that has no rounded form.
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
         let depth = self.elevation(Some(theme));
         // The shadow, drawn the way `Card` draws one: the blur grows with the depth and
         // the drop is half of it. The reference's Material 3 shadow colour is transparent

@@ -5647,6 +5647,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 .or_else(|| widget.clip_shape())
                 .expect("clip_path or clip_shape is Some");
             let clip_box = clip.intersect(box_rect);
+            // Continuous corners are inscribed in the layer's clip: where that is only part
+            // of the box, they are drawn from the box, as the path they are.
+            let shape = match shape {
+                ClipShape::RSuperellipse(radius) if clip_box != box_rect => {
+                    ClipShape::Path(frus_core::Path::rounded_superellipse(box_rect, radius))
+                }
+                shape => shape,
+            };
             let start = self.scene.primitives().len();
             self.walk_node(widget, id, translation, clip_box, rects, index);
             let group = self.split_scene(start);

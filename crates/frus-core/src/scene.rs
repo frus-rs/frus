@@ -374,6 +374,10 @@ pub enum ClipShape {
     /// into a coverage **mask** which it multiplies into the layer's alpha. The
     /// building block of `ClipPath` — stars, notches, free-form shapes.
     Path(Path),
+    /// A rectangle with **continuous corners** inscribed in the `clip`
+    /// ([`Path::rounded_superellipse`]), a radius per corner (milestone 994). Compositing
+    /// draws it as it draws a path, from the `clip` it is given.
+    RSuperellipse(BorderRadius),
 }
 
 impl ClipShape {
@@ -384,6 +388,7 @@ impl ClipShape {
     pub fn scaled_xy(self, sx: f32, sy: f32) -> ClipShape {
         match self {
             ClipShape::RRect(br) => ClipShape::RRect(br.scale((sx + sy) * 0.5)),
+            ClipShape::RSuperellipse(br) => ClipShape::RSuperellipse(br.scale((sx + sy) * 0.5)),
             // The path is in absolute coordinates, so it is stretched with the layer, along
             // each axis (milestone 978; it used to take the average of the two).
             ClipShape::Path(p) => ClipShape::Path(p.scaled_xy(sx, sy)),
@@ -1415,9 +1420,11 @@ impl Scene {
     /// through [`BorderRadius`]) and/or a border.
     /// **Fills a shape**, and draws its edge if it has one.
     ///
-    /// Three of the four shapes are rounded rectangles once the box is known, so they go
-    /// down the same path as [`Scene::draw_rect`] and cost nothing extra; a bevel becomes
-    /// a filled path plus a stroked one. A caller who does this by hand at each site gets
+    /// Three of the shapes are rounded rectangles once the box is known, so they go down
+    /// the same path as [`Scene::draw_rect`] and cost nothing extra; a bevel becomes a
+    /// filled path plus a stroked one, and so does a continuous corner, whose edge is
+    /// drawn inside the outline as the reference draws it
+    /// (`rounded_superellipse_border.dart`). A caller who does this by hand at each site gets
     /// the fast path wrong somewhere, which is the whole reason this is one function.
     pub fn draw_shape(&mut self, rect: Rect, shape: ShapeBorder, fill: Color) {
         let side = shape.side();
@@ -1433,7 +1440,21 @@ impl Scene {
         }
         let outline = shape.outline(rect);
         self.fill_path(&outline, fill);
-        if side.is_drawn() {
+        if !side.is_drawn() {
+            return;
+        }
+        if let ShapeBorder::RoundedSuperellipse { radius, .. } = shape {
+            // Inside the outline: the stroke runs along the shape shrunk by half its width.
+            let half = side.width * 0.5;
+            let inner = Rect::new(
+                rect.x + half,
+                rect.y + half,
+                (rect.width - side.width).max(0.0),
+                (rect.height - side.width).max(0.0),
+            );
+            let path = crate::Path::rounded_superellipse(inner, radius.inflate(-half));
+            self.stroke_path(&path, side.color, side.width);
+        } else {
             self.stroke_path(&outline, side.color, side.width);
         }
     }

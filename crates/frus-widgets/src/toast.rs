@@ -561,10 +561,7 @@ impl<Msg: Clone> Widget<Msg> for SnackBar<Msg> {
             }),
         );
         // The shadow is a rectangle whatever the bar is.
-        let radius = shape
-            .as_rounded(bounds)
-            .map(|(_, radius)| radius)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = shape.corner_radius(bounds);
         let elevation = self
             .elevation
             .or(t.elevation)

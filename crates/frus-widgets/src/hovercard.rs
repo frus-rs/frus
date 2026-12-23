@@ -413,11 +413,7 @@ impl<Msg: Clone> Widget<Msg> for Surface<Msg> {
             (bounds.width - 2.0 * m).max(0.0),
             (bounds.height - 2.0 * m).max(0.0),
         );
-        let radius = look
-            .shape
-            .as_rounded(card)
-            .map(|(_, r)| r)
-            .unwrap_or(BorderRadius::ZERO);
+        let radius = look.shape.corner_radius(card);
         // A height casts only in a colour that shows (milestone 529).
         if look.elevation > 0.0 && look.shadow_color.a > 0.0 {
             frus_core::paint_elevation(
