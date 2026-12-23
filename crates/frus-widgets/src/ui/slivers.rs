@@ -383,6 +383,52 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 build_deferred_at(child.as_ref(), sid.child(0), &self.theme, self.runtime);
                 (main_extent - pinned).max(0.0)
             }
+            SliverKind::MainGroup(children) => {
+                let mut sum = 0.0;
+                for (i, child) in children.iter().enumerate() {
+                    sum += self.sliver_extent(
+                        child,
+                        sid.child(i),
+                        across,
+                        cross,
+                        (main_extent, pinned),
+                        preceding + sum,
+                    );
+                }
+                sum
+            }
+            SliverKind::CrossGroup(children) => {
+                let shares = cross_shares(children, cross);
+                let mut longest: f32 = 0.0;
+                for (i, child) in children.iter().enumerate() {
+                    longest = longest.max(self.sliver_extent(
+                        child,
+                        sid.child(i),
+                        across,
+                        shares[i],
+                        (main_extent, pinned),
+                        preceding,
+                    ));
+                }
+                longest
+            }
+            SliverKind::CrossExpanded(_, inner) | SliverKind::Decorated(_, _, inner) => self
+                .sliver_extent(
+                    inner,
+                    sid.child(0),
+                    across,
+                    cross,
+                    (main_extent, pinned),
+                    preceding,
+                ),
+            SliverKind::ConstrainedCross(max, inner) => self.sliver_extent(
+                inner,
+                sid.child(0),
+                across,
+                max.min(cross),
+                (main_extent, pinned),
+                preceding,
+            ),
         }
     }
 
@@ -683,7 +729,201 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 }
                 box_geometry(c, extent)
             }
+            SliverKind::MainGroup(children) => {
+                self.lay_main_group(children, sid, c, cross_start, f, out, walked)
+            }
+            SliverKind::CrossGroup(children) => {
+                self.lay_cross_group(children, sid, c, cross_start, f, out, walked)
+            }
+            SliverKind::CrossExpanded(_, inner) => {
+                self.lay_sliver(inner, sid.child(0), c, cross_start, f, out, walked)
+            }
+            SliverKind::ConstrainedCross(max, inner) => {
+                let width = max.min(cross);
+                // At the start of the reading direction.
+                let at = if !across && f.rtl { cross - width } else { 0.0 };
+                let inner_c = SliverConstraints {
+                    cross_axis_extent: width,
+                    ..*c
+                };
+                self.lay_sliver(
+                    inner,
+                    sid.child(0),
+                    &inner_c,
+                    cross_start + at,
+                    f,
+                    out,
+                    walked,
+                )
+            }
+            SliverKind::Decorated(decoration, position, inner) => {
+                let first = out.len();
+                let geometry = self.lay_sliver(inner, sid.child(0), c, cross_start, f, out, walked);
+                if geometry.paint_extent > 0.0 {
+                    // The whole extent, from where the piece starts — held back by what a
+                    // pinned header keeps, so that its part of the decoration stays under it
+                    // (`sliver.dart:1745`).
+                    let held = obstruction(inner, &self.theme);
+                    let leading = so.clamp(0.0, (geometry.scroll_extent - held).max(0.0));
+                    let did = sid.child(1);
+                    let paint: Box<dyn Widget<Msg>> =
+                        Box::new(crate::Container::new().decoration((**decoration).clone()));
+                    build_deferred_at(paint.as_ref(), did, &self.theme, runtime);
+                    let rects = self.cached_rects(
+                        did,
+                        paint.as_ref(),
+                        exactly(across, geometry.scroll_extent, cross),
+                    );
+                    let placed = Placed {
+                        widget: self.keep(paint, did),
+                        id: did,
+                        rects,
+                        main: -leading,
+                        cross: cross_start,
+                        row: false,
+                        raised: false,
+                        nest: false,
+                    };
+                    match position {
+                        crate::DecorationPosition::Background => out.insert(first, placed),
+                        crate::DecorationPosition::Foreground => out.push(placed),
+                    }
+                }
+                geometry
+            }
         }
+    }
+
+    /// Lays a [`SliverMainAxisGroup`](crate::SliverMainAxisGroup) out
+    /// (`sliver_group.dart:288`): each piece after the last, told how far into it the view
+    /// has scrolled and what the pieces before it paint over; then whatever paints past the
+    /// group's end pulled back inside it, so that a pinned header leaves with its group.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_main_group(
+        &mut self,
+        children: &'a [Sliver<Msg>],
+        sid: WidgetId,
+        c: &SliverConstraints,
+        cross_start: f32,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+        walked: &mut Walked<'a, Msg>,
+    ) -> SliverGeometry {
+        let mut scroll = 0.0;
+        let mut layout = 0.0;
+        let mut paint = c.overlap;
+        let mut held_total = 0.0;
+        // Each piece's placed children, where its paint ends, and whether it holds room.
+        let mut spans = Vec::with_capacity(children.len());
+        for (i, child) in children.iter().enumerate() {
+            let before = paint_offset(c, 0.0, scroll);
+            let so = (c.scroll_offset - scroll).max(0.0);
+            // The built window, in the piece's own coordinates.
+            let lo = c.scroll_offset - c.cache_before - scroll;
+            let hi = c.scroll_offset + c.remaining_cache_extent - scroll;
+            let child_c = SliverConstraints {
+                scroll_offset: so,
+                overlap: (paint - before).max(0.0),
+                remaining_paint_extent: (c.remaining_paint_extent - before).max(0.0),
+                viewport_main_extent: c.viewport_main_extent,
+                cross_axis_extent: c.cross_axis_extent,
+                preceding_scroll_extent: c.preceding_scroll_extent + scroll,
+                cache_before: (so - lo.max(0.0)).max(0.0),
+                remaining_cache_extent: (hi - so).max(0.0),
+            };
+            let first = out.len();
+            let geometry =
+                self.lay_sliver(child, sid.child(i), &child_c, cross_start, f, out, walked);
+            let at = layout + geometry.paint_origin;
+            for placed in &mut out[first..] {
+                placed.main += at;
+            }
+            let held = obstruction(child, &self.theme);
+            spans.push((first..out.len(), at + geometry.paint_extent, held > 0.0));
+            scroll += geometry.scroll_extent;
+            layout += geometry.layout_extent;
+            held_total += held;
+            paint = f32::max(paint, at + geometry.paint_extent);
+        }
+        let remaining = (scroll - c.scroll_offset).max(0.0);
+        if paint > remaining {
+            let pinned_overflow = held_total > remaining - c.overlap;
+            let correction = paint - remaining;
+            paint = remaining;
+            for (range, end, pinned) in spans {
+                if end > remaining || (pinned_overflow && pinned) {
+                    for placed in &mut out[range] {
+                        placed.main -= correction;
+                    }
+                }
+            }
+        }
+        let painted = paint.clamp(0.0, c.remaining_paint_extent.max(0.0));
+        SliverGeometry {
+            scroll_extent: scroll,
+            paint_extent: painted,
+            paint_origin: 0.0,
+            layout_extent: painted,
+        }
+    }
+
+    /// Lays a [`SliverCrossAxisGroup`](crate::SliverCrossAxisGroup) out
+    /// (`sliver_group.dart:55`): the cross extent shared out, each piece laid out in its
+    /// share under the group's own scroll, the group as long as its longest piece, and a
+    /// piece that would paint past the group's end pulled back inside it.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_cross_group(
+        &mut self,
+        children: &'a [Sliver<Msg>],
+        sid: WidgetId,
+        c: &SliverConstraints,
+        cross_start: f32,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+        walked: &mut Walked<'a, Msg>,
+    ) -> SliverGeometry {
+        let cross = c.cross_axis_extent;
+        let shares = cross_shares(children, cross);
+        let mut along = 0.0;
+        let mut laid = Vec::with_capacity(children.len());
+        let mut group = SliverGeometry::default();
+        for (i, child) in children.iter().enumerate() {
+            let width = shares[i];
+            // Down the screen the pieces follow the reading direction.
+            let at = if !f.across && f.rtl {
+                cross - along - width
+            } else {
+                along
+            };
+            let child_c = SliverConstraints {
+                cross_axis_extent: width,
+                ..*c
+            };
+            let first = out.len();
+            let geometry = self.lay_sliver(
+                child,
+                sid.child(i),
+                &child_c,
+                cross_start + at,
+                f,
+                out,
+                walked,
+            );
+            if group.scroll_extent < geometry.scroll_extent {
+                group = geometry;
+            }
+            laid.push((first..out.len(), geometry));
+            along += width;
+        }
+        let remaining = group.scroll_extent - c.scroll_offset;
+        for (range, geometry) in laid {
+            let correction = (geometry.paint_extent - remaining).max(0.0);
+            let shift = geometry.paint_origin - group.paint_origin - correction;
+            for placed in &mut out[range] {
+                placed.main += shift;
+            }
+        }
+        group
     }
 
     /// Moves `offset` by what the view's refresh controls took or let go of since the last
@@ -834,12 +1074,65 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
 /// What the pinned headers among `slivers` keep of the viewport once collapsed: the sum of
 /// their smallest extents.
 fn pinned_extent<Msg>(slivers: &[Sliver<Msg>], theme: &crate::theme::Theme) -> f32 {
-    fn of<Msg>(sliver: &Sliver<Msg>, theme: &crate::theme::Theme) -> f32 {
-        match &sliver.kind {
-            SliverKind::Header(header) if header.pinned => (header.extents)(theme).0,
-            SliverKind::Padding(_, inner) => of(inner, theme),
-            _ => 0.0,
+    slivers
+        .iter()
+        .map(|sliver| obstruction(sliver, theme))
+        .sum()
+}
+
+/// What `sliver` keeps of the viewport once scrolled past: a pinned header's smallest
+/// extent, the sum along a group, the longest across one (the reference's
+/// `maxScrollObstructionExtent`).
+fn obstruction<Msg>(sliver: &Sliver<Msg>, theme: &crate::theme::Theme) -> f32 {
+    match &sliver.kind {
+        SliverKind::Header(header) if header.pinned => (header.extents)(theme).0,
+        SliverKind::Padding(_, inner)
+        | SliverKind::Decorated(_, _, inner)
+        | SliverKind::CrossExpanded(_, inner)
+        | SliverKind::ConstrainedCross(_, inner) => obstruction(inner, theme),
+        SliverKind::MainGroup(children) => children.iter().map(|s| obstruction(s, theme)).sum(),
+        SliverKind::CrossGroup(children) => children
+            .iter()
+            .map(|s| obstruction(s, theme))
+            .fold(0.0, f32::max),
+        _ => 0.0,
+    }
+}
+
+/// How a cross-axis group shares `cross` out (`sliver_group.dart:61`): a constrained piece
+/// takes its width first, up to what is left, and the rest goes to the others by flex.
+pub(crate) fn cross_shares<Msg>(children: &[Sliver<Msg>], cross: f32) -> Vec<f32> {
+    let flex = |sliver: &Sliver<Msg>| match &sliver.kind {
+        SliverKind::ConstrainedCross(..) => 0,
+        SliverKind::CrossExpanded(flex, _) => *flex,
+        _ => 1,
+    };
+    let mut remaining = cross.max(0.0);
+    let mut total = 0;
+    let mut shares: Vec<f32> = children
+        .iter()
+        .map(|sliver| match &sliver.kind {
+            SliverKind::ConstrainedCross(max, _) => {
+                let width = max.min(remaining);
+                remaining = (remaining - width).max(0.0);
+                width
+            }
+            _ => {
+                total += flex(sliver);
+                0.0
+            }
+        })
+        .collect();
+    let per = if total > 0 {
+        remaining / total as f32
+    } else {
+        0.0
+    };
+    for (share, sliver) in shares.iter_mut().zip(children) {
+        let flex = flex(sliver);
+        if flex > 0 {
+            *share = per * flex as f32;
         }
     }
-    slivers.iter().map(|sliver| of(sliver, theme)).sum()
+    shares
 }
