@@ -891,6 +891,9 @@ pub(crate) struct HeaderSpec<Msg> {
     pub(crate) pinned: bool,
     pub(crate) floating: bool,
     pub(crate) snap: bool,
+    /// Whether, first in its view, it grows into the room a pull past the start opens
+    /// rather than being pulled down (milestone 992).
+    pub(crate) stretch: bool,
     pub(crate) build: HeaderBuild<Msg>,
 }
 
@@ -937,6 +940,7 @@ impl<Msg> SliverPersistentHeader<Msg> {
                 pinned: false,
                 floating: false,
                 snap: false,
+                stretch: false,
                 build: Box::new(move |state| Box::new(build(state)) as Box<dyn Widget<Msg>>),
             },
         }
@@ -960,6 +964,14 @@ impl<Msg> SliverPersistentHeader<Msg> {
         self.spec.snap = snap;
         self
     }
+
+    /// First in its view, **grows** into the room a pull past the start opens (a bounce),
+    /// rather than being pulled down with the rest: its build is given an extent above
+    /// `max_extent`. The reference's `stretchConfiguration`.
+    pub fn stretch(mut self, stretch: bool) -> Self {
+        self.spec.stretch = stretch;
+        self
+    }
 }
 
 impl<Msg> From<SliverPersistentHeader<Msg>> for Sliver<Msg> {
@@ -975,7 +987,7 @@ impl<Msg> From<SliverPersistentHeader<Msg>> for Sliver<Msg> {
 // ---------------------------------------------------------------------------------------
 
 /// A widget shared between the bars a [`SliverAppBar`] builds, one a frame.
-struct Shared<Msg> {
+pub(crate) struct Shared<Msg> {
     inner: Rc<dyn Widget<Msg>>,
 }
 
@@ -1015,7 +1027,7 @@ crate::transparent::forward_transparent!(Shared {
     }
 });
 
-fn shared<Msg: 'static>(widget: &Rc<dyn Widget<Msg>>) -> Shared<Msg> {
+pub(crate) fn shared<Msg: 'static>(widget: &Rc<dyn Widget<Msg>>) -> Shared<Msg> {
     Shared {
         inner: widget.clone(),
     }
@@ -1947,6 +1959,7 @@ impl<Msg: Clone + 'static> From<SliverAppBar<Msg>> for Sliver<Msg> {
                 pinned,
                 floating,
                 snap,
+                stretch: false,
                 build: Box::new(move |state| parts.build(state)),
             }),
         }

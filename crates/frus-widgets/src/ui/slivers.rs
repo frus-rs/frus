@@ -44,6 +44,10 @@ struct Frame {
     /// What the pinned headers keep of the viewport once collapsed: what a nested scroll
     /// view's body is not given.
     pinned: f32,
+    /// How far the view is pulled past its start, when its first piece is a header that
+    /// **stretches** into that room rather than being pulled down with the rest (milestone
+    /// 992); `0` otherwise.
+    stretch: f32,
 }
 
 /// The rows a list built this frame, for what it keeps alive out of view.
@@ -172,14 +176,23 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             rtl: self.rtl(),
             at_rest: self.runtime.scroll_at_rest(id),
             pinned,
+            stretch: match view.slivers.first().map(|s| &s.kind) {
+                Some(SliverKind::Header(header)) if header.stretch => (-offset).max(0.0),
+                _ => 0.0,
+            },
         };
         let cache = view.cache_extent;
 
         // The layout proper, piece after piece. A view pulled past its start (a bounce)
-        // starts its first piece that far down.
+        // starts its first piece that far down — unless that piece is a header that
+        // stretches, which takes the room itself and stays at the top.
         let mut placed: Vec<Placed<'a, Msg>> = Vec::new();
         let mut walked: Walked<'a, Msg> = Vec::new();
-        let mut layout_offset = (-offset).max(0.0);
+        let mut layout_offset = if frame.stretch > 0.0 {
+            0.0
+        } else {
+            (-offset).max(0.0)
+        };
         let mut remaining = offset;
         let mut max_paint = layout_offset;
         let mut preceding = 0.0;
@@ -596,7 +609,16 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 } else {
                     0.0
                 };
-                let laid = header_layout(c, min, max, mode, effective);
+                let mut laid = header_layout(c, min, max, mode, effective);
+                // Pulled past the start, a first header that stretches grows by as much:
+                // its child is given the larger extent, and what follows starts under it.
+                if header.stretch && c.preceding_scroll_extent == 0.0 && f.stretch > 0.0 {
+                    let rem = c.remaining_paint_extent.max(0.0);
+                    laid.child_extent += f.stretch;
+                    laid.geometry.paint_extent = (laid.geometry.paint_extent + f.stretch).min(rem);
+                    laid.geometry.layout_extent =
+                        (laid.geometry.layout_extent + f.stretch).min(rem);
+                }
                 if laid.geometry.paint_extent > 0.0 {
                     let state = SliverHeaderState {
                         shrink_offset: laid.shrink_offset,

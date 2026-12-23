@@ -456,8 +456,8 @@ pub use cupertinodialog::{
 pub use cupertinoformsection::{CupertinoFormRow, CupertinoFormSection};
 pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, CupertinoListTileChevron};
 pub use cupertinonavbar::{
-    CupertinoNavigationBar, CUPERTINO_NAV_BAR_BORDER, CUPERTINO_NAV_BAR_HEIGHT,
-    CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
+    CupertinoNavigationBar, CupertinoSliverNavigationBar, CUPERTINO_NAV_BAR_BORDER,
+    CUPERTINO_NAV_BAR_HEIGHT, CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
 };
 pub use cupertinopicker::{
     CupertinoPicker, CupertinoPickerDefaultSelectionOverlay, CUPERTINO_PICKER_DIAMETER_RATIO,
