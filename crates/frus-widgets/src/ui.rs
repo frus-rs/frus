@@ -9253,9 +9253,16 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // of the room, as before. The vertical margin is kept where the panel fits inside
             // it and given up where it does not: a few more rows of a list are worth more than
             // twenty-four points of scrim.
-            if placement == Placement::Center
+            // A pull-down menu keeps the reference's eight points off the screen's edges
+            // (milestone 995).
+            let height_room = if placement == Placement::PullDown {
+                (bounds.height - 2.0 * crate::cupertinomenu::ATTACHMENT).max(0.0)
+            } else {
+                bounds.height
+            };
+            if matches!(placement, Placement::Center | Placement::PullDown)
                 && !fills_window
-                && size.height > bounds.height
+                && size.height > height_room
                 && content.overlay_fits_height()
             {
                 rects = self.cached_rects(
@@ -9263,7 +9270,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     content,
                     Constraints {
                         tight: true,
-                        ..Constraints::scroll(size.width, bounds.height, false, false)
+                        ..Constraints::scroll(size.width, height_room, false, false)
                     },
                 );
                 size = rects
@@ -9356,6 +9363,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     crate::contextmenu::safe_window(window, full.safe()),
                     self.rtl(),
                 ),
+                // The Apple-style pull-down menu, where the reference puts it (milestone 995),
+                // inside what the system leaves of the window.
+                Placement::PullDown => crate::cupertinomenu::place(
+                    anchor,
+                    Size::new(size.width, size.height),
+                    crate::contextmenu::safe_window(window, full.safe()),
+                ),
             };
 
             // An **anchored** overlay follows a widget; the others (a modal, a drawer, a
@@ -9370,6 +9384,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     | Placement::Covering
                     | Placement::Card(..)
                     | Placement::Pointer
+                    | Placement::PullDown
             );
             // A point (a menu at the pointer) is on screen on the window's edge too: a menu
             // opened in its corner was taken for one whose anchor had left, and was given
@@ -9556,7 +9571,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // centre by the overlay's progress, as one layer. Shown whole, no layer at all.
             let (opacity, scale) = presentation.map_or((1.0, 1.0), |p| p.at(progress));
             if opacity < 0.999 || (scale - 1.0).abs() > 1e-4 {
-                let centre = Point::new(pos.0 + size.width * 0.5, pos.1 + size.height * 0.5);
+                // A pull-down menu grows out of its anchor's edge (milestone 995).
+                let scale = scale.max(1e-3);
+                let centre = if placement == Placement::PullDown {
+                    crate::cupertinomenu::origin(anchor, pos.1)
+                } else {
+                    Point::new(pos.0 + size.width * 0.5, pos.1 + size.height * 0.5)
+                };
                 let matrix = Affine::scale(scale, scale).about(centre);
                 let p0 = self.scene.primitives().len();
                 let base = self.xform_base();

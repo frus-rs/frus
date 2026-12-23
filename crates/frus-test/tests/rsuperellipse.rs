@@ -154,3 +154,44 @@ fn a_layer_clipped_with_continuous_corners() {
         red(ax, 8)
     );
 }
+
+/// **A backdrop under continuous corners is cut by them** (milestone 995): the blur shows
+/// inside the curve and not in the box's corners outside it.
+#[test]
+fn a_backdrop_cut_to_continuous_corners() {
+    let mut scene = Scene::new();
+    for i in 0..16 {
+        let color = if i % 2 == 0 {
+            Color::rgb(0.0, 0.0, 1.0)
+        } else {
+            Color::rgb(0.0, 1.0, 0.0)
+        };
+        scene.fill_rect(Rect::new(0.0, i as f32 * 8.0, 128.0, 8.0), color);
+    }
+    let inner = Rect::new(16.0, 16.0, 96.0, 96.0);
+    scene.push_primitive(Primitive::Layer {
+        primitives: Vec::new(),
+        opacity: 1.0,
+        clip: inner,
+        clip_shape: ClipShape::RSuperellipse(BorderRadius::uniform(32.0)),
+        transform: None,
+        filter: LayerFilter {
+            backdrop: Some(frus_core::Backdrop::blur(12.0)),
+            ..LayerFilter::NONE
+        },
+        owner: 0,
+    });
+    let Some(frame) = render_scene(&scene, 128, 128, Color::BLACK) else {
+        eprintln!("no GPU adapter available: test skipped");
+        return;
+    };
+    // Inside, the stripes are blurred together: blue and green at once.
+    let middle = frame.pixel(64, 60);
+    assert!(middle[1] > 40 && middle[2] > 40, "{middle:?}");
+    // The box's corner, outside the curve, is the stripe it always was.
+    let corner = frame.pixel(17, 17);
+    assert!(
+        corner[1] < 20 || corner[2] < 20,
+        "the corner outside the curve is not blurred: {corner:?}"
+    );
+}

@@ -93,6 +93,13 @@ pub enum Placement {
     /// room — with no scrim: a [`ContextMenu`](crate::ContextMenu) at the pointer
     /// (milestone 809).
     Pointer,
+    /// **Against** the anchor, eight points off it, as the Apple-style pull-down menu is
+    /// placed (milestone 995): below the anchor in the upper part of the screen and above it
+    /// in the lower; lined up with its start edge, its middle or its end edge after where it
+    /// is across; flipped across the anchor or held inside the screen where it would leave
+    /// it. A [`presentation`](crate::OverlayPresentation) scales it from the anchor's edge
+    /// rather than from its own middle. See [`crate::CupertinoMenuAnchor`].
+    PullDown,
 }
 
 /// A portal: an **anchor** (in the flow) and an optional floating **overlay**.

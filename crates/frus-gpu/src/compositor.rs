@@ -1157,10 +1157,18 @@ impl CompositePainter {
 
     /// Points draw `index` at a texture that did not exist when the frame was
     /// prepared — which is every backdrop, since what a backdrop filters is the frame
-    /// itself and the frame is drawn after this.
-    fn rebind(&mut self, device: &wgpu::Device, index: usize, view: &wgpu::TextureView) {
+    /// itself and the frame is drawn after this. `mask` is the layer's coverage: a path's
+    /// mask cuts the backdrop to the path (milestone 995; it was always white, so a
+    /// backdrop under a path filled the box the path is in).
+    fn rebind(
+        &mut self,
+        device: &wgpu::Device,
+        index: usize,
+        view: &wgpu::TextureView,
+        mask: &wgpu::TextureView,
+    ) {
         let white = self.white_mask_view();
-        self.bind_groups[index] = self.bind_group(device, index, view, &white, &white);
+        self.bind_groups[index] = self.bind_group(device, index, view, mask, &white);
     }
 
     /// Gives draw `index` — a layer that blends with what is under it — the copy of
@@ -1603,7 +1611,10 @@ impl Painters {
                         // Filled in once the frame so far has actually been drawn;
                         // until then any texture will do, since nothing samples it.
                         view: self.composite.white_mask_view(),
-                        mask: self.composite.white_mask_view(),
+                        // The layer's own coverage: a path's mask cuts the backdrop to
+                        // the path, as its shape does a rounded one (milestone 995; it
+                        // was white, so a backdrop under a path filled the clip's box).
+                        mask: entry.mask.clone(),
                         opacity: 1.0,
                         clip: entry.clip,
                         shape: entry.shape,
@@ -1823,7 +1834,8 @@ impl Painters {
                             view
                         }
                     };
-                    self.composite.rebind(device, cut.at, &filtered);
+                    self.composite
+                        .rebind(device, cut.at, &filtered, &draws[cut.at].mask);
                     replace_at = replace.then_some(cut.at);
                 }
                 CutKind::Blend => {

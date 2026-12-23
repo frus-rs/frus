@@ -69,6 +69,7 @@ mod cupertinodatepicker;
 mod cupertinodialog;
 mod cupertinoformsection;
 mod cupertinolistsection;
+mod cupertinomenu;
 mod cupertinonavbar;
 mod cupertinopicker;
 mod cupertinoradio;
@@ -456,6 +457,7 @@ pub use cupertinodialog::{
 };
 pub use cupertinoformsection::{CupertinoFormRow, CupertinoFormSection};
 pub use cupertinolistsection::{CupertinoListSection, CupertinoListTile, CupertinoListTileChevron};
+pub use cupertinomenu::{CupertinoMenuAnchor, CupertinoMenuDivider, CupertinoMenuItem};
 pub use cupertinonavbar::{
     CupertinoNavigationBar, CupertinoSliverNavigationBar, CUPERTINO_NAV_BAR_BORDER,
     CUPERTINO_NAV_BAR_HEIGHT, CUPERTINO_NAV_BAR_LARGE_TITLE_EXTENSION,
