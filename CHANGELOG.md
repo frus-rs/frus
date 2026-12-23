@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **An Apple-style bar whose large title belongs to the list** (J992, #596).
+  `CupertinoSliverNavigationBar` is a sliver for a `CustomScrollView` or a `NestedScrollView`.
+  The large title goes up under the bar with the list, and the title then fades into the bar's
+  middle. The bar stays pinned. With `stretch(true)`, a pull past the top grows the bar and its
+  title a little. It takes the same controls as `CupertinoNavigationBar`.
+- **`SliverPersistentHeader::stretch`** (J992). A header placed first in its view grows into
+  the room a pull past the start opens, instead of being pulled down with the rest.
 - **A time picker dialog with a dial** (J991, #601). `TimePickerDialog` is the counterpart of
   `DatePickerDialog`, over a `TimePickerModel` the application keeps. It shows a clock dial:
   twelve hours with AM / PM, or twenty-four on two rings, following the reader's language. Drag

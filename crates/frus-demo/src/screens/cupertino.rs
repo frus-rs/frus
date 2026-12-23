@@ -4,13 +4,16 @@
 //! The Apple-style widgets (milestone 812): a navigation bar with a back chevron, the three
 //! buttons in their sizes, switches, spinners, an alert, an action sheet and a tab bar —
 //! and the adaptive switch and spinner, which follow the theme's platform. Checkboxes and
-//! radio buttons, plain and adaptive (milestone 990).
+//! radio buttons, plain and adaptive (milestone 990). The bar's large title belongs to the
+//! page: it goes up under the bar as the page scrolls, and stretches when the page is pulled
+//! down (milestone 992).
 
 use frus_widgets::{
     CircularProgressIndicator, CupertinoActionSheet, CupertinoActionSheetAction,
     CupertinoActivityIndicator, CupertinoAlertDialog, CupertinoButton, CupertinoButtonSize,
-    CupertinoCheckbox, CupertinoDialogAction, CupertinoNavigationBar, CupertinoRadio,
-    CupertinoSwitch, CupertinoTabBar, CupertinoTabBarItem, Radio, Text,
+    CupertinoCheckbox, CupertinoDialogAction, CupertinoRadio, CupertinoSliverNavigationBar,
+    CupertinoSwitch, CupertinoTabBar, CupertinoTabBarItem, CustomScrollView, Radio,
+    SliverToBoxAdapter, Text,
 };
 
 use crate::prelude::*;
@@ -240,23 +243,11 @@ impl State for CupertinoState {
                     ),
             );
 
-        let content = SingleChildScrollView::new().flex(1.0).child(
-            Flex::column()
-                .gap(24.0)
-                .padding(16.0)
-                .child(buttons)
-                .child(switches)
-                .child(spinners)
-                .child(dialogs)
-                .child(toggles),
-        );
-
         let router = cx.router();
-        let page = Flex::column()
+        let content = CustomScrollView::new()
             .flex(1.0)
-            .child(
-                CupertinoNavigationBar::new()
-                    .title("Apple-style widgets")
+            .sliver(
+                CupertinoSliverNavigationBar::new("Apple-style")
                     .back(Callback::new(move || {
                         router.pop();
                     }))
@@ -265,15 +256,26 @@ impl State for CupertinoState {
                         CupertinoButton::new("Edit")
                             .padding(Default::default())
                             .on_press(said("Edit")),
-                    ),
+                    )
+                    .stretch(true),
             )
-            .child(content)
-            .child(
-                CupertinoTabBar::new(self.tab, cx.handler(|s, i: usize| s.tab = i))
-                    .item(CupertinoTabBarItem::new(Icons::HOME, "Home"))
-                    .item(CupertinoTabBarItem::new(Icons::SEARCH, "Search"))
-                    .item(CupertinoTabBarItem::new(Icons::SETTINGS, "Settings")),
-            );
+            .sliver(SliverToBoxAdapter::new(
+                Flex::column()
+                    .gap(24.0)
+                    .padding(16.0)
+                    .child(buttons)
+                    .child(switches)
+                    .child(spinners)
+                    .child(dialogs)
+                    .child(toggles),
+            ));
+
+        let page = Flex::column().flex(1.0).child(content).child(
+            CupertinoTabBar::new(self.tab, cx.handler(|s, i: usize| s.tab = i))
+                .item(CupertinoTabBarItem::new(Icons::HOME, "Home"))
+                .item(CupertinoTabBarItem::new(Icons::SEARCH, "Search"))
+                .item(CupertinoTabBarItem::new(Icons::SETTINGS, "Settings")),
+        );
 
         let sheet = CupertinoActionSheet::new(self.sheet)
             .title("Share this photo")
