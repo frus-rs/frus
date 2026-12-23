@@ -80,6 +80,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # This job builds the workspace again under a dozen feature sets in one target
+      # directory, and on the ubuntu-26.04 image the disk ran out by the tray step: the
+      # linker died with a bus error writing its output. Toolchains nothing here uses go first.
+      - name: Free disk space on Linux
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -128,6 +138,7 @@ jobs:
       - name: The tray icon on Linux
         if: runner.os == 'Linux'
         run: |
+          df -h /
           sudo apt-get install -y --no-install-recommends libgtk-3-dev
           cargo build -p frus-shell --features tray
           cargo test -p frus-shell --features tray --lib tray::
