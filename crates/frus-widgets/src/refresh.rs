@@ -262,6 +262,9 @@ pub struct RefreshSpec {
     pub color: Option<Color>,
     /// The disc behind the ring; `None` takes the theme's surface.
     pub background: Option<Color>,
+    /// Draws the Apple-style spinner in place of the ring under an Apple platform's theme
+    /// (milestone 993). See [`RefreshIndicator::adaptive`].
+    pub adaptive: bool,
 }
 
 impl Default for RefreshSpec {
@@ -272,6 +275,7 @@ impl Default for RefreshSpec {
             size: 36.0,
             color: None,
             background: None,
+            adaptive: false,
         }
     }
 }
@@ -313,6 +317,20 @@ impl<Msg> RefreshIndicator<Msg> {
             message: None,
             children: vec![Box::new(child)],
         }
+    }
+
+    /// **A refresh indicator in its platform's style** (milestone 993): under a theme whose
+    /// platform is iOS or macOS, the Apple-style spinner takes the ring's place, turning, with
+    /// no disc behind it; everywhere else it is the ring. It moves and scales as the ring
+    /// does. The [`color`](Self::color) is the spinner's ticks; the size and background are
+    /// the ring's only.
+    ///
+    /// For the Apple-style control that opens a gap in the list itself, see
+    /// [`CupertinoSliverRefreshControl`](crate::CupertinoSliverRefreshControl).
+    pub fn adaptive(child: impl Widget<Msg> + 'static) -> Self {
+        let mut indicator = Self::new(child);
+        indicator.spec.adaptive = true;
+        indicator
     }
 
     /// The message dispatched when an armed pull is released.
@@ -387,12 +405,16 @@ impl<Msg: Clone> Widget<Msg> for RefreshIndicator<Msg> {
 /// The geometry is a single factor: `position × DRAG_SIZE_FACTOR_LIMIT` runs from 0 to
 /// 1.5, and carries the indicator from just above the edge (invisible) to `displacement`
 /// px below it (at rest) and half as far again (a drag that overshoots).
+///
+/// `time` is the application's clock, in seconds: what turns the Apple-style spinner of an
+/// [adaptive](RefreshIndicator::adaptive) indicator.
 pub fn paint_refresh(
     scene: &mut Scene,
     area: &Refreshable,
     pull: &RefreshPull,
     theme: &Theme,
     clip: Rect,
+    time: f32,
 ) {
     let scale = pull.scale();
     if scale <= 0.0 || pull.position() <= 0.0 {
@@ -421,6 +443,31 @@ pub fn paint_refresh(
     }
     let previous = scene.current_clip();
     scene.set_clip(outer);
+
+    // The reference's adaptive indicator under an Apple platform: the spinner, turning, in
+    // the ring's place and moving as it does; no disc.
+    if area.spec.adaptive && theme.platform.is_apple() {
+        let mut spinner = crate::CupertinoActivityIndicator::new()
+            .radius(crate::cupertinoactivity::CUPERTINO_ACTIVITY_RADIUS * scale);
+        if let Some(color) = area.spec.color {
+            spinner = spinner.color(color);
+        }
+        let r = crate::cupertinoactivity::CUPERTINO_ACTIVITY_RADIUS * scale;
+        let status = Status {
+            opacity,
+            time,
+            ..Status::default()
+        };
+        Widget::<()>::paint(
+            &spinner,
+            Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+            status,
+            theme,
+            scene,
+        );
+        scene.set_clip(previous);
+        return;
+    }
 
     scene.draw_rect(
         Rect::new(cx - radius, cy - radius, size, size),

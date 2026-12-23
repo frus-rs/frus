@@ -882,6 +882,13 @@ pub struct Runtime {
     /// with [`Runtime::apply_scroll_corrections`]. Interior mutability: it is found while
     /// the tree is walked.
     pub(crate) scroll_corrections: RefCell<Vec<(WidgetId, (f32, f32))>>,
+    /// The regions a refresh control moved past their start when it let its room go
+    /// (milestone 993): once corrected, they spring back rather than being put back at once.
+    pub(crate) spring_back: RefCell<Vec<WidgetId>>,
+    /// What each [`CupertinoSliverRefreshControl`](crate::CupertinoSliverRefreshControl)
+    /// keeps between frames (milestone 993).
+    pub(crate) refresh_controls:
+        RefCell<HashMap<WidgetId, crate::cupertinorefresh::RefreshControlMachine>>,
     /// The shape of each list the last frame laid out, so that a request for an item can be
     /// turned into an offset (milestone 719).
     pub(crate) list_shapes: RefCell<HashMap<WidgetId, crate::list::ListShape>>,
@@ -2555,6 +2562,15 @@ impl Runtime {
                 fling.shift.0 += dx;
                 fling.shift.1 += dy;
             }
+        }
+        // A region a refresh control left past its start bounces back, as it would from a
+        // pull: at rest, it would be put back inside at once and the closing gap never seen.
+        for id in std::mem::take(self.spring_back.get_mut()) {
+            if self.scroll_held == Some(id) || self.scroll_ballistic.contains_key(&id) {
+                continue;
+            }
+            let offset = self.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+            self.scroll_target.entry(id).or_insert(offset);
         }
         self.follow_item_targets();
         // Lists sent back to their start (milestone 815): a glide, which a finger on the list

@@ -1204,7 +1204,8 @@ mod tests {
     }
 
     /// **Pulled past the top**, a bar that stretches grows with the pull and its large
-    /// title grows a little, from its start; one that does not is pulled down whole.
+    /// title grows a little, from its start; one that does not stays at the top, and the gap
+    /// opens under it (milestone 993, as the reference's viewport has it).
     #[test]
     fn pulled_past_the_top_a_stretching_bar_grows() {
         let ui = list(
@@ -1223,7 +1224,7 @@ mod tests {
         );
         // Further, it grows no more than 10%.
         assert_eq!(stretch_scale(1000.0), STRETCH_MAX_SCALE);
-        // Not stretching, the bar keeps its height and comes down with the list.
+        // Not stretching, the bar keeps its height and its place; the list comes down.
         let ui = list(CupertinoSliverNavigationBar::new("Inbox"), -88.0, true);
         assert_eq!(bar_height(&ui), 116.0);
         assert_eq!(
@@ -1232,7 +1233,11 @@ mod tests {
                 CupertinoTheme::of(&Theme::light()).bar_background_color
             )
             .y,
-            88.0
+            0.0
+        );
+        assert!(
+            visible(&ui, "Row 0")[0].y >= 116.0 + 88.0,
+            "the gap opens under the bar"
         );
     }
 
