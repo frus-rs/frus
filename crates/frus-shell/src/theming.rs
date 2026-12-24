@@ -400,4 +400,65 @@ mod tests {
         let fade = ThemeFade::default();
         assert_eq!(fade.displayed(&Two::default()).radius, marked(0.0).radius);
     }
+
+    /// **A switch the system makes with the window in front reaches the interface**
+    /// (milestone 1001). The brightness used to be read only when the window came back,
+    /// so a user flipping dark mode from a quick setting, or the system doing it at
+    /// sunset, left the application in the old theme until it next lost the focus.
+    /// `WindowEvent::ThemeChanged` now rebuilds it on the spot, and the application hears
+    /// of each switch, though not of the first reading, which is where it started.
+    #[test]
+    fn a_system_switch_to_dark_rethemes_the_running_application() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        #[derive(Default)]
+        struct Follows {
+            seen: Rc<Cell<f32>>,
+            heard: Rc<RefCell<Vec<Brightness>>>,
+        }
+        impl Application for Follows {
+            type Message = ();
+            fn update(&mut self, _message: ()) -> crate::Command<()> {
+                crate::Command::none()
+            }
+            fn view(&self, theme: &Theme) -> Box<dyn Widget<()>> {
+                self.seen.set(theme.radius);
+                Box::new(frus_widgets::Flex::<()>::column())
+            }
+            fn theme(&self) -> Theme {
+                marked(0.0)
+            }
+            fn dark_theme(&self) -> Option<Theme> {
+                Some(marked(100.0))
+            }
+            fn on_platform_brightness(&mut self, brightness: Brightness) {
+                self.heard.borrow_mut().push(brightness);
+            }
+        }
+
+        let app = Follows::default();
+        let (seen, heard) = (app.seen.clone(), app.heard.clone());
+        let mut driver = crate::app::testing::Driver::new(app, 400.0, 600.0);
+        driver.system_brightness(Brightness::Light);
+        driver.run(1.0);
+        assert_eq!(seen.get(), 0.0, "light, as the system started");
+        assert!(heard.borrow().is_empty(), "the first reading is no switch");
+
+        driver.system_brightness(Brightness::Dark);
+        driver.run(1.0);
+        assert_eq!(
+            seen.get(),
+            100.0,
+            "the dark theme, without the window leaving"
+        );
+        assert_eq!(*heard.borrow(), [Brightness::Dark]);
+
+        // The same report again is no switch; back to light is one.
+        driver.system_brightness(Brightness::Dark);
+        driver.system_brightness(Brightness::Light);
+        driver.run(1.0);
+        assert_eq!(seen.get(), 0.0);
+        assert_eq!(*heard.borrow(), [Brightness::Dark, Brightness::Light]);
+    }
 }

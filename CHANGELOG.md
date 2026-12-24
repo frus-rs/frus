@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Light and dark switches followed while the window is in front** (J1001). The shell
+  now handles `WindowEvent::ThemeChanged`, sent on Windows, macOS and the web. Before,
+  the system's setting was read only when the window came back, so a switch made from a
+  quick setting or at sunset left the old theme in place. New hook:
+  `Application::on_platform_brightness`, called once per switch, for what the application
+  keeps outside the widget tree.
+
 - **Subtree switches, `ExpandIcon` and a corner `Banner`** (J1000, #603).
   `TooltipVisibility` hides every tooltip below it. `HeroMode` takes the heroes below it
   out of route transitions, for example in a background tab. Both are transparent and

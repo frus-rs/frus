@@ -1272,6 +1272,9 @@ pub struct App<A: Application> {
     /// change the manifest declares (milestone 755: the font size, the night setting, the
     /// language), and on a theme change where the platform sends one.
     platform: PlatformSettings,
+    /// The system's brightness as last read, `None` before the first reading: a change
+    /// from it is what [`Application::on_platform_brightness`] hears (milestone 1001).
+    heard_brightness: Option<frus_widgets::Brightness>,
     /// The Android activity's handle, used to query the insets, the keyboard and so on.
     /// The current **lifecycle** state, so the app is notified only on real
     /// **transitions**.
@@ -1842,6 +1845,7 @@ impl<A: Application> App<A> {
             shortcuts_refused: Default::default(),
             window_icon: None,
             platform: PlatformSettings::default(),
+            heard_brightness: None,
             // The app starts out detached; `resumed` will move it to `Resumed`.
             lifecycle: Lifecycle::Detached,
             #[cfg(android)]
@@ -3528,6 +3532,7 @@ impl<A: Application> App<A> {
         #[cfg(android)]
         if let Some(app) = &self.android_app {
             let read = crate::android_settings::read(app);
+            self.platform_brightness_changed(read.brightness);
             if read != self.platform {
                 self.platform = read;
                 self.win.build_dirty = true;
@@ -3544,15 +3549,9 @@ impl<A: Application> App<A> {
             .window
             .as_ref()
             .and_then(|window| window.theme())
-            .map(|theme| match theme {
-                winit::window::Theme::Dark => frus_widgets::Brightness::Dark,
-                winit::window::Theme::Light => frus_widgets::Brightness::Light,
-            })
+            .map(brightness_of)
             .unwrap_or_default();
-        if brightness != self.platform.brightness {
-            self.platform.brightness = brightness;
-            self.win.build_dirty = true;
-        }
+        self.platform_brightness_changed(brightness);
 
         // **Reduced motion** (milestone 778): the system's own switch, where it has one and
         // it can be read. Unreadable, it stays as it was: off unless something said so.
@@ -3576,6 +3575,32 @@ impl<A: Application> App<A> {
                 self.win.build_dirty = true;
             }
         }
+    }
+
+    /// **The system's light or dark setting**, as it stands now (milestone 1001): read when the
+    /// window comes back, and pushed by `WindowEvent::ThemeChanged` the moment the user
+    /// or the system flips it with the window in front. The interface is rebuilt with the
+    /// new `MediaQuery::platform_brightness`, which moves the theme of an application
+    /// that follows the system, and the application hears of it once per change: not for
+    /// the first reading, which is where it started rather than a switch.
+    fn platform_brightness_changed(&mut self, brightness: frus_widgets::Brightness) {
+        let heard = self.heard_brightness.replace(brightness);
+        if heard.is_some_and(|was| was != brightness) {
+            self.app.on_platform_brightness(brightness);
+        }
+        if brightness != self.platform.brightness {
+            self.platform.brightness = brightness;
+            self.win.build_dirty = true;
+            self.request_redraw();
+        }
+    }
+}
+
+/// The brightness a window system's theme stands for.
+fn brightness_of(theme: winit::window::Theme) -> frus_widgets::Brightness {
+    match theme {
+        winit::window::Theme::Dark => frus_widgets::Brightness::Dark,
+        winit::window::Theme::Light => frus_widgets::Brightness::Light,
     }
 }
 
@@ -4181,6 +4206,13 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
             // Where the window is, for the next run (milestone 783).
             #[cfg(desktop)]
             WindowEvent::Moved(_) => self.window_placed(),
+
+            // The system switched between light and dark with the window in front: a
+            // setting flipped, or the evening came (milestone 1001). winit reports it on
+            // Windows, macOS and the web; elsewhere the window coming back reads it.
+            WindowEvent::ThemeChanged(theme) => {
+                self.platform_brightness_changed(brightness_of(theme))
+            }
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.win.scale = scale_factor as f32;
@@ -16243,6 +16275,13 @@ pub mod testing {
         /// Escape, as the keyboard delivers it.
         pub fn escape(&mut self) {
             self.shell.escape();
+        }
+
+        /// **The system's light or dark setting**, as `WindowEvent::ThemeChanged` or the
+        /// window coming back reports it (milestone 1001). The first report is where the
+        /// system started; the ones after it are switches.
+        pub fn system_brightness(&mut self, brightness: frus_widgets::Brightness) {
+            self.shell.platform_brightness_changed(brightness);
         }
 
         /// **A key pressed**, with the modifiers the stroke names held down for it, through

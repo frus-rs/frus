@@ -656,6 +656,15 @@ pub trait Application {
     /// content away by `insets.safe()`. In **logical** px. Always zero on desktop.
     fn on_insets(&mut self, _insets: WindowInsets) {}
 
+    /// Called when the **system switches between light and dark** while the application
+    /// runs: the user flipped the setting, or the system did at sunset. The theme follows
+    /// on its own under [`ThemeMode::System`], with [`MediaQuery::platform_brightness`]
+    /// rebuilt to match; this is for whatever the application keeps outside the widget
+    /// tree, such as a map style or a native view's colours. The default does nothing.
+    ///
+    /// [`MediaQuery::platform_brightness`]: frus_widgets::MediaQuery::platform_brightness
+    fn on_platform_brightness(&mut self, _brightness: Brightness) {}
+
     /// **Live reload**, in development: a serialised snapshot of the state, captured
     /// just before a recompiled binary relaunches the application (`FRUS_WATCH=1`).
     /// `None`, the default, means the app opts out, and a reload then starts from a
