@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **`YearPicker`, `CupertinoSegmentedControl` and `CupertinoLinearActivityIndicator`**
+  (J1002, #603). `YearPicker` is the date picker's grid of years on its own, opening on
+  the selected year. `CupertinoSegmentedControl` is the outlined Apple-style segmented
+  control of before the sliding one. `CupertinoLinearActivityIndicator` is the
+  Apple-style progress bar. Fixed: the date picker dialog's list of years opened on the
+  first year of the range instead of the shown one.
+
 - **Light and dark switches followed while the window is in front** (J1001). The shell
   now handles `WindowEvent::ThemeChanged`, sent on Windows, macOS and the web. Before,
   the system's setting was read only when the window came back, so a switch made from a

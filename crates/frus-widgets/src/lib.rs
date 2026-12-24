@@ -77,6 +77,7 @@ mod cupertinoradio;
 mod cupertinorefresh;
 mod cupertinoscrollbar;
 mod cupertinosearchfield;
+mod cupertinosegmented;
 mod cupertinoslider;
 mod cupertinoslidingsegmented;
 mod cupertinoswitch;
@@ -439,8 +440,8 @@ pub use contextmenu::{ContextMenu, ContextMenuState};
 pub use controltile::{CheckboxListTile, RadioListTile, SwitchListTile};
 pub use crossfade::AnimatedCrossFade;
 pub use cupertinoactivity::{
-    AdaptiveProgressIndicator, CupertinoActivityIndicator, CUPERTINO_ACTIVITY_COLOR,
-    CUPERTINO_ACTIVITY_RADIUS,
+    AdaptiveProgressIndicator, CupertinoActivityIndicator, CupertinoLinearActivityIndicator,
+    CUPERTINO_ACTIVITY_COLOR, CUPERTINO_ACTIVITY_RADIUS, CUPERTINO_LINEAR_ACTIVITY_HEIGHT,
 };
 pub use cupertinobutton::{
     CupertinoButton, CupertinoButtonSize, CupertinoButtonStyle, CUPERTINO_PRESSED_OPACITY,
@@ -480,6 +481,7 @@ pub use cupertinorefresh::{
 };
 pub use cupertinoscrollbar::CupertinoScrollbar;
 pub use cupertinosearchfield::CupertinoSearchTextField;
+pub use cupertinosegmented::CupertinoSegmentedControl;
 pub use cupertinoslider::CupertinoSlider;
 pub use cupertinoslidingsegmented::CupertinoSlidingSegmentedControl;
 pub use cupertinoswitch::{AdaptiveSwitch, CupertinoSwitch};
@@ -502,7 +504,8 @@ pub use datepicker::DatePicker;
 pub use datepickerdialog::{
     days_in_month, format_date, is_leap_year, month_lead_cells, parse_date, CalendarDate,
     DatePickerDialog, DatePickerDialogTheme, DatePickerEvent, DatePickerMode, DatePickerModel,
-    DatePickerOutcome, DATE_PICKER_INSET_PADDING, DATE_PICKER_MIN_DAY_WIDTH, DATE_PICKER_WIDTH,
+    DatePickerOutcome, YearPicker, DATE_PICKER_INSET_PADDING, DATE_PICKER_MIN_DAY_WIDTH,
+    DATE_PICKER_WIDTH,
 };
 pub use datetimepicker::DateTimePicker;
 pub use datetimerange::DateTimeRange;

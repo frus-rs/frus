@@ -660,6 +660,14 @@ const COLUMN: f32 = 48.0;
 const YEAR_CELL: f32 = 104.0;
 /// The pill drawn around a year.
 const YEAR_PILL: (f32, f32) = (72.0, 36.0);
+/// A row of years (`calendar_date_picker.dart:49`).
+const YEAR_ROW: f32 = 52.0;
+/// A [`YearPicker`]'s columns, the room between them and either side of them (`:47-50`).
+const YEAR_COLUMNS: usize = 3;
+const YEAR_SPACING: f32 = 8.0;
+const YEAR_PADDING: f32 = 16.0;
+/// The fewest years a [`YearPicker`] shows, years out of range filling the rest (`:1436`).
+const YEAR_MIN_SHOWN: i32 = 18;
 
 /// A column of the calendar or of the list of years: `basis` wide where there is room,
 /// narrower where there is not, never below `min` (milestone 868).
@@ -830,17 +838,76 @@ impl<Msg: Clone> Widget<Msg> for DayCell<Msg> {
     }
 }
 
+/// The rows of a list of years, inside `padding` either side. The row holding the chosen
+/// year asks the list around it to keep it in the middle (milestone 1002): the list opens on
+/// it, as the reference's opens two rows above it, and glides to a year chosen from outside.
+/// The scroll view asks only its content, so the rows ask rather than the year's cell.
+struct YearRows<Msg> {
+    padding: f32,
+    /// The chosen year and its row.
+    keep: Option<(i32, usize)>,
+    children: Vec<Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg: Clone> Widget<Msg> for YearRows<Msg> {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            align: Align::Stretch,
+            padding: Insets::symmetric(self.padding, 0.0),
+            ..Default::default()
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.children
+    }
+
+    fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn keep_visible(
+        &self,
+        size: frus_core::Size,
+        _theme: &Theme,
+    ) -> Option<crate::ui::KeepVisible> {
+        let (year, row) = self.keep?;
+        Some(crate::ui::KeepVisible {
+            key: year as u32 as u64,
+            rect: Rect::new(0.0, row as f32 * YEAR_ROW, size.width, YEAR_ROW),
+            centre: true,
+        })
+    }
+}
+
 /// A year in the list of years.
 struct YearCell<Msg> {
     year: i32,
     selected: bool,
     current: bool,
     message: Option<Msg>,
+    /// A share of its row, as a [`YearPicker`]'s tiles are, rather than the dialog's
+    /// fixed column.
+    fill: bool,
 }
 
 impl<Msg: Clone> Widget<Msg> for YearCell<Msg> {
     fn style(&self) -> Style {
-        column_style(YEAR_CELL, YEAR_PILL.0, 52.0)
+        if self.fill {
+            return Style {
+                flex_grow: 1.0,
+                flex_basis: Dimension::Length(0.0),
+                min_width: Dimension::Length(YEAR_PILL.0),
+                height: Dimension::Length(YEAR_ROW),
+                justify: Justify::Center,
+                align: Align::Center,
+                ..Default::default()
+            };
+        }
+        column_style(YEAR_CELL, YEAR_PILL.0, YEAR_ROW)
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
@@ -906,6 +973,9 @@ impl<Msg: Clone> Widget<Msg> for YearCell<Msg> {
             .label(self.year.to_string());
         if self.selected {
             s = s.toggled(true);
+        }
+        if self.message.is_none() {
+            s = s.disabled(true);
         }
         Some(s)
     }
@@ -1276,7 +1346,7 @@ fn year_grid<Msg: Clone + 'static>(
     on: &std::rc::Rc<dyn Fn(DatePickerEvent) -> Msg>,
 ) -> Box<dyn Widget<Msg>> {
     let years: Vec<i32> = (model.first.year..=model.last.year).collect();
-    let mut col = Flex::column().padding_each(0.0, 24.0, 0.0, 24.0);
+    let mut rows: Vec<Box<dyn Widget<Msg>>> = Vec::new();
     for row_years in years.chunks(3) {
         let mut row = Flex::row();
         for &year in row_years {
@@ -1285,17 +1355,163 @@ fn year_grid<Msg: Clone + 'static>(
                 selected: year == model.shown.0,
                 current: year == model.today.year,
                 message: Some(on(DatePickerEvent::PickYear(year))),
+                fill: false,
             });
         }
-        col = col.child(row);
+        rows.push(Box::new(row));
     }
-    // Opened on the shown year: it is in the first rows a reader sees.
-    let row = years.iter().position(|y| *y == model.shown.0).unwrap_or(0) / 3;
-    let _ = row;
+    // Opened on the shown year, which the rows ask the list to keep in view.
+    let keep = years
+        .iter()
+        .position(|y| *y == model.shown.0)
+        .map(|i| (model.shown.0, i / 3));
+    let col = YearRows {
+        padding: 24.0,
+        keep,
+        children: rows,
+    };
     let list = crate::SingleChildScrollView::new()
         .height(7.0 * ROW)
         .child(col);
     Box::new(list)
+}
+
+/// What a [`YearPicker`] was told, until it is laid out.
+struct YearParts<Msg> {
+    first: CalendarDate,
+    last: CalendarDate,
+    selected: Option<CalendarDate>,
+    current: Option<CalendarDate>,
+    on_changed: Option<std::rc::Rc<dyn Fn(CalendarDate) -> Msg>>,
+}
+
+/// **A scrolling grid of years to pick one from** (milestone 1002), three to a row: the
+/// list of years a [`DatePickerDialog`] opens, on its own.
+///
+/// ```
+/// use frus_widgets::{CalendarDate, YearPicker};
+///
+/// #[derive(Clone)]
+/// enum Msg { Year(CalendarDate) }
+/// let _years: YearPicker<Msg> = YearPicker::new(
+///     CalendarDate::new(1990, 1, 1),
+///     CalendarDate::new(2040, 12, 31),
+///     Some(CalendarDate::new(2026, 8, 17)),
+/// )
+/// .on_changed(Msg::Year);
+/// ```
+///
+/// It opens with the selected year in the middle, and the current year is ringed. A tap
+/// sends the first of the selected date's month in the year tapped (January without a
+/// selected date), moved into the range when that month falls outside it. A range of
+/// fewer than 18 years is padded on either side with years that cannot be picked, so the
+/// grid still fills its room. A divider runs above and below, and the grid takes the
+/// height its parent gives it.
+pub struct YearPicker<Msg = crate::callback::Callback> {
+    inner: crate::lazy::Lazy<YearParts<Msg>, Msg>,
+}
+
+impl<Msg: Clone + 'static> YearPicker<Msg> {
+    /// The years from `first`'s to `last`'s, `selected`'s year chosen when there is one.
+    pub fn new(first: CalendarDate, last: CalendarDate, selected: Option<CalendarDate>) -> Self {
+        Self {
+            inner: crate::lazy::Lazy::new(
+                YearParts {
+                    first,
+                    last: last.max(first),
+                    selected,
+                    current: None,
+                    on_changed: None,
+                },
+                build_year_picker,
+            ),
+        }
+    }
+
+    /// What picking a year sends, made from the date it picks. Without it the years show
+    /// and none can be picked.
+    pub fn on_changed<R: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        on_changed: impl Fn(CalendarDate) -> R + 'static,
+    ) -> Self {
+        self.inner.parts_mut().on_changed =
+            Some(std::rc::Rc::new(crate::callback::handler1(on_changed)));
+        self
+    }
+
+    /// The date whose year is ringed as the current one. Today by default.
+    pub fn current_date(mut self, date: CalendarDate) -> Self {
+        self.inner.parts_mut().current = Some(date);
+        self
+    }
+}
+
+crate::composite::composite_widget!(YearPicker);
+
+/// The date a tap on `year` picks (`calendar_date_picker.dart:1556-1570`): the selected
+/// month's first, moved to the first or last month of the range when it falls outside.
+fn year_pick(year: i32, first: CalendarDate, last: CalendarDate, month: u32) -> CalendarDate {
+    let date = CalendarDate::new(year, month, 1);
+    if date < CalendarDate::new(first.year, first.month, 1) {
+        CalendarDate::new(year, first.month, 1)
+    } else if date > last {
+        CalendarDate::new(year, last.month, 1)
+    } else {
+        date
+    }
+}
+
+fn build_year_picker<Msg: Clone + 'static>(parts: YearParts<Msg>) -> Box<dyn Widget<Msg>> {
+    let (first, last) = (parts.first, parts.last);
+    let count = last.year - first.year + 1;
+    let shown = count.max(YEAR_MIN_SHOWN);
+    let before = if count < YEAR_MIN_SHOWN {
+        (YEAR_MIN_SHOWN - count) / 2
+    } else {
+        0
+    };
+    let current = parts.current.unwrap_or_else(CalendarDate::today).year;
+    let month = parts.selected.map_or(1, |d| d.month);
+    let years: Vec<i32> = (0..shown).map(|i| first.year + i - before).collect();
+    let mut rows: Vec<Box<dyn Widget<Msg>>> = Vec::new();
+    for row_years in years.chunks(YEAR_COLUMNS) {
+        let mut row = Flex::row().gap(YEAR_SPACING);
+        for &year in row_years {
+            let in_range = (first.year..=last.year).contains(&year);
+            row = row.child(YearCell {
+                year,
+                selected: parts.selected.map(|d| d.year) == Some(year),
+                current: year == current,
+                message: parts
+                    .on_changed
+                    .as_ref()
+                    .filter(|_| in_range)
+                    .map(|make| make(year_pick(year, first, last, month))),
+                fill: true,
+            });
+        }
+        rows.push(Box::new(row));
+    }
+    let selected = parts.selected.map(|d| d.year);
+    let keep = selected.and_then(|year| {
+        years
+            .iter()
+            .position(|y| *y == year)
+            .map(|i| (year, i / YEAR_COLUMNS))
+    });
+    let grid = YearRows {
+        padding: YEAR_PADDING,
+        keep,
+        children: rows,
+    };
+    Box::new(
+        Flex::column()
+            .flex(1.0)
+            .align(Align::Stretch)
+            .child(crate::Divider::new())
+            .child(crate::SingleChildScrollView::new().flex(1.0).child(grid))
+            .child(crate::Divider::new()),
+    )
 }
 
 /// The text field, or a range's two.
@@ -1729,5 +1945,130 @@ mod tests {
             .map(|(_, r, _)| *r)
             .expect("day 1");
         assert_eq!(one.width, COLUMN, "{one:?}");
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum YearMsg {
+        Year(CalendarDate),
+    }
+
+    /// A year picker in a 360 by 400 column.
+    fn year_frame(picker: YearPicker<YearMsg>, runtime: &crate::Runtime) -> crate::Ui<YearMsg> {
+        let root = Flex::column().width(360.0).height(400.0).child(picker);
+        crate::build_ui(
+            &root,
+            frus_core::Size::new(360.0, 400.0),
+            runtime,
+            &Theme::light(),
+        )
+    }
+
+    /// Each year's box and whether it can be picked, in reading order.
+    fn year_boxes(ui: &crate::Ui<YearMsg>) -> Vec<(i32, Rect, bool)> {
+        ui.semantics()
+            .iter()
+            .filter(|(_, _, s)| s.role == frus_core::Role::Button)
+            .filter_map(|(_, rect, s)| {
+                let year = s.label.as_deref()?.parse().ok()?;
+                Some((year, *rect, !s.disabled))
+            })
+            .collect()
+    }
+
+    /// **Three years to a row, 52 points high, 8 apart, inside 16 either side**, between
+    /// two dividers.
+    #[test]
+    fn a_year_picker_lays_three_years_to_a_row() {
+        let runtime = crate::Runtime::default();
+        let picker = YearPicker::new(d(2000, 1, 1), d(2030, 12, 31), None)
+            .current_date(d(2026, 1, 1))
+            .on_changed(YearMsg::Year);
+        let boxes = year_boxes(&year_frame(picker, &runtime));
+        let tile = (360.0 - 32.0 - 16.0) / 3.0;
+        let (y0, first, _) = boxes[0];
+        let (y1, second, _) = boxes[1];
+        let (y3, fourth, _) = boxes[3];
+        assert_eq!((y0, y1, y3), (2000, 2001, 2003));
+        assert!((first.x - 16.0).abs() < 0.01, "{first:?}");
+        assert!((first.width - tile).abs() < 0.01, "{first:?}");
+        assert!((second.x - (16.0 + tile + 8.0)).abs() < 0.01, "{second:?}");
+        assert_eq!(first.height, 52.0);
+        assert!((fourth.y - (first.y + 52.0)).abs() < 0.01, "{fourth:?}");
+    }
+
+    /// **A tap picks the selected month's first in that year**, moved into the range at
+    /// either end, and January without a selected date.
+    #[test]
+    fn a_year_picks_the_selected_month_in_range() {
+        let (first, last) = (d(2000, 6, 15), d(2030, 3, 10));
+        assert_eq!(year_pick(2010, first, last, 8), d(2010, 8, 1));
+        assert_eq!(
+            year_pick(2000, first, last, 2),
+            d(2000, 6, 1),
+            "before the range"
+        );
+        assert_eq!(
+            year_pick(2030, first, last, 8),
+            d(2030, 3, 1),
+            "after the range"
+        );
+        let picker = YearPicker::new(first, last, None).on_changed(YearMsg::Year);
+        let root = Flex::column().width(360.0).height(400.0).child(picker);
+        let ui = crate::build_ui(
+            &root,
+            frus_core::Size::new(360.0, 400.0),
+            &crate::Runtime::default(),
+            &Theme::light(),
+        );
+        let (_, rect, _) = year_boxes(&ui)[1];
+        let at = Point::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        let hit = ui.hit(at).expect("a year");
+        assert_eq!(
+            ui.msg_for(hit),
+            Some(YearMsg::Year(d(2001, 1, 1))),
+            "January, with no date selected"
+        );
+    }
+
+    /// **A short range is padded to 18 years**, those outside it not to be picked.
+    #[test]
+    fn a_short_range_is_padded_with_years_out_of_reach() {
+        let runtime = crate::Runtime::default();
+        let picker =
+            YearPicker::new(d(2020, 1, 1), d(2025, 12, 31), None).on_changed(YearMsg::Year);
+        let boxes = year_boxes(&year_frame(picker, &runtime));
+        assert_eq!(boxes.len(), 18);
+        // Six years in range, six out of it on either side.
+        assert_eq!(boxes[0].0, 2014);
+        assert!(!boxes[0].2);
+        assert!(boxes[6].2 && boxes[11].2);
+        assert!(!boxes[12].2);
+    }
+
+    /// **It opens on the selected year, in the middle of the list**; the first years open at
+    /// the start.
+    #[test]
+    fn a_year_picker_opens_on_the_selected_year() {
+        let mut runtime = crate::Runtime::default();
+        let picker = || {
+            YearPicker::new(d(1900, 1, 1), d(2100, 12, 31), Some(d(2026, 5, 4)))
+                .on_changed(YearMsg::Year)
+        };
+        let regions = year_frame(picker(), &runtime).scroll_regions().to_vec();
+        assert_eq!(regions.len(), 1);
+        runtime.sync_visible(&regions);
+        let offset = runtime.scroll[&regions[0].id].1;
+        // 2026 is on row 42; centred in a window of about 400 points, the list is scrolled
+        // to within a row of 42 × 52 + 26 − half the window.
+        let window = regions[0].viewport.height;
+        let expected = 42.0 * 52.0 + 26.0 - window * 0.5;
+        assert!(
+            (offset - expected).abs() < 52.0,
+            "{offset} against {expected}"
+        );
+        assert!(
+            !runtime.scroll_target.contains_key(&regions[0].id),
+            "a jump"
+        );
     }
 }

@@ -5,11 +5,13 @@
 //! their brightness turning clockwise once a second (milestone 812). And
 //! [`CircularProgressIndicator::adaptive`], which is this spinner under an Apple platform's
 //! theme and the circular one everywhere else.
+//!
+//! And [`CupertinoLinearActivityIndicator`], the Apple-style progress bar (milestone 1002).
 
 use frus_core::{Color, Path, Point, Rect, Scene, Stroke, StrokeCap};
 use frus_layout::{Dimension, Style};
 
-use crate::cupertinocolors::CupertinoDynamicColor;
+use crate::cupertinocolors::{CupertinoColors, CupertinoDynamicColor};
 use crate::interaction::Status;
 use crate::spinner::CircularProgressIndicator;
 use crate::theme::Theme;
@@ -294,6 +296,145 @@ impl<Msg> Widget<Msg> for AdaptiveProgressIndicator {
     }
 }
 
+/// The linear indicator's height unless told (`activity_indicator.dart:219`).
+pub const CUPERTINO_LINEAR_ACTIVITY_HEIGHT: f32 = 4.5;
+/// Its width where nothing gives it room; the room replaces it wherever there is some.
+const LINEAR_DEFAULT_WIDTH: f32 = 200.0;
+
+/// **The Apple-style linear activity indicator** (milestone 1002): a rounded bar, the
+/// share of it that is done filled in from the left.
+///
+/// ```
+/// use frus_widgets::CupertinoLinearActivityIndicator;
+///
+/// let _half = CupertinoLinearActivityIndicator::new(0.5);
+/// let _thick = CupertinoLinearActivityIndicator::new(0.25).height(8.0);
+/// ```
+///
+/// It takes the width on offer and stands [`CUPERTINO_LINEAR_ACTIVITY_HEIGHT`] high. The
+/// track is the system fill, the done part the active blue unless
+/// [`color`](Self::color) says otherwise; both adapt to the dark. As the reference's, it
+/// fills from the left in a right-to-left layout too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CupertinoLinearActivityIndicator {
+    progress: f32,
+    height: f32,
+    color: Option<Color>,
+    width: Option<f32>,
+    semantics_label: Option<String>,
+}
+
+impl CupertinoLinearActivityIndicator {
+    /// A bar showing `progress` done, from `0.0` (nothing) to `1.0` (all).
+    pub fn new(progress: f32) -> Self {
+        Self {
+            progress: progress.clamp(0.0, 1.0),
+            height: CUPERTINO_LINEAR_ACTIVITY_HEIGHT,
+            color: None,
+            width: None,
+            semantics_label: None,
+        }
+    }
+
+    /// Its height; the ends are rounded by half of it.
+    #[must_use]
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height.max(0.0);
+        self
+    }
+
+    /// The done part's colour, in place of the active blue.
+    #[must_use]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// A width of its own, in place of the room on offer.
+    #[must_use]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width.max(0.0));
+        self
+    }
+
+    /// What a screen reader says it is.
+    #[must_use]
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+}
+
+impl<Msg> Widget<Msg> for CupertinoLinearActivityIndicator {
+    fn style(&self) -> Style {
+        Style {
+            width: Dimension::Length(self.width.unwrap_or(LINEAR_DEFAULT_WIDTH)),
+            height: Dimension::Length(self.height),
+            ..Default::default()
+        }
+    }
+
+    /// **All the width on offer** unless it was given one, as the reference's
+    /// `minWidth: double.infinity` takes it.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width.is_none(),
+            vertical: false,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width.is_none(),
+            vertical: false,
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &[]
+    }
+
+    fn decorative(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
+        let o = status.opacity;
+        let radius = bounds.height * 0.5;
+        let track = CupertinoColors::SYSTEM_FILL.resolve(theme);
+        scene.draw_rect(bounds, track.fade(o), radius, 0.0, Color::TRANSPARENT);
+        if self.progress > 0.0 {
+            let done = self
+                .color
+                .unwrap_or_else(|| CupertinoColors::ACTIVE_BLUE.resolve(theme));
+            let rect = Rect::new(
+                bounds.x,
+                bounds.y,
+                bounds.width * self.progress,
+                bounds.height,
+            );
+            scene.draw_rect(rect, done.fade(o), radius, 0.0, Color::TRANSPARENT);
+        }
+    }
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+
+    fn semantics(&self) -> Option<frus_core::SemanticsProperties> {
+        let mut s = frus_core::SemanticsProperties::new(frus_core::Role::ProgressBar)
+            .value(format!("{}%", (self.progress * 100.0).round() as u32));
+        if let Some(label) = &self.semantics_label {
+            s = s.label(label.clone());
+        }
+        Some(s)
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "CupertinoLinearActivityIndicator"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +550,73 @@ mod tests {
             ticks(&CircularProgressIndicator::adaptive(None), &theme).len(),
             8
         );
+    }
+
+    /// **The linear bar: the system fill across, the done share in blue from the left**,
+    /// both rounded by half the height, which is 4.5 unless told.
+    #[test]
+    fn the_linear_bar_fills_its_share_from_the_left() {
+        let theme = Theme::light();
+        let bar = CupertinoLinearActivityIndicator::new(0.25).width(200.0);
+        let s = Widget::<()>::style(&bar);
+        assert_eq!(s.height, Dimension::Length(4.5));
+        let rects: Vec<(Rect, Color)> =
+            build_ui::<()>(&bar, Size::new(400.0, 100.0), &Runtime::default(), &theme)
+                .scene()
+                .all()
+                .into_iter()
+                .filter_map(|p| match p {
+                    Primitive::Rect { rect, color, .. } => Some((*rect, *color)),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(rects.len(), 2, "the track and the done part");
+        let (track, track_color) = rects[0];
+        let (done, done_color) = rects[1];
+        // Laid out on whole logical pixels, the 4.5 rounds to 5.
+        assert_eq!((track.width, track.height), (200.0, 5.0));
+        assert_eq!((done.x, done.width), (track.x, 50.0));
+        assert_eq!(track_color, CupertinoColors::SYSTEM_FILL.resolve(&theme));
+        assert_eq!(done_color, CupertinoColors::ACTIVE_BLUE.resolve(&theme));
+
+        // Nothing done draws the track alone; a colour of the caller's fills the rest.
+        let none = build_ui::<()>(
+            &CupertinoLinearActivityIndicator::new(0.0),
+            Size::new(400.0, 100.0),
+            &Runtime::default(),
+            &theme,
+        );
+        let count = none
+            .scene()
+            .all()
+            .into_iter()
+            .filter(|p| matches!(p, Primitive::Rect { .. }))
+            .count();
+        assert_eq!(count, 1);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let painted = build_ui::<()>(
+            &CupertinoLinearActivityIndicator::new(1.0).color(red),
+            Size::new(400.0, 100.0),
+            &Runtime::default(),
+            &theme,
+        );
+        assert!(painted
+            .scene()
+            .all()
+            .into_iter()
+            .any(|p| matches!(p, Primitive::Rect { color, .. } if *color == red)));
+    }
+
+    /// **Unsized, it takes the width on offer**; its progress is read out as a percentage.
+    #[test]
+    fn the_linear_bar_takes_the_width_on_offer() {
+        let bar = CupertinoLinearActivityIndicator::new(0.5);
+        assert!(Widget::<()>::fill_axes(&bar, &Theme::light()).horizontal);
+        assert!(!Widget::<()>::fill_axes(&bar.clone().width(80.0), &Theme::light()).horizontal);
+        let s = Widget::<()>::semantics(&bar.semantics_label("Upload")).unwrap();
+        assert_eq!(s.role, frus_core::Role::ProgressBar);
+        assert_eq!(s.value.as_deref(), Some("50%"));
+        assert_eq!(s.label.as_deref(), Some("Upload"));
+        assert_eq!(CupertinoLinearActivityIndicator::new(3.0).progress, 1.0);
     }
 }
