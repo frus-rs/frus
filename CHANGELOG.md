@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Subtree switches, `ExpandIcon` and a corner `Banner`** (J1000, #603).
+  `TooltipVisibility` hides every tooltip below it. `HeroMode` takes the heroes below it
+  out of route transitions, for example in a background tab. Both are transparent and
+  rely on a new `subtree_modes` hook that the render walk carries down. `ExpandIcon` is a
+  chevron button that turns half a circle when what it controls opens. `Banner` draws a
+  diagonal ribbon across a corner of its child, such as "BETA".
+
 - **Reorderable list and tree as slivers** (J999, #600). `SliverReorderableList` is
   `ReorderableList` as a piece of a `CustomScrollView`, with the same grip or hold and the
   same `on_reorder(from, to)`. `SliverTree` is the controlled `Tree` as a piece. Both build

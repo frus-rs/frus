@@ -4247,6 +4247,9 @@ struct Builder<'a, Msg> {
     /// entering); `None` outside one. Recorded on each hero so the two sides of a
     /// flight are told apart rather than guessed from paint order.
     hero_screen: Option<u8>,
+    /// What the wrappers above have switched on or off for this subtree (milestone 1000):
+    /// its tooltips and its heroes.
+    modes: crate::SubtreeModes,
     /// The shared elements seen so far, each with the widget that declared it (needed
     /// to lift its subtree's painting) and the transition screen it belongs to.
     heroes: Vec<(HeroSpot, &'a dyn Widget<Msg>)>,
@@ -4521,6 +4524,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.refresh_host,
             self.nest_host,
             self.hero_screen,
+            self.modes,
         )
             .hash(h);
         (self.runtime.page_text, self.runtime.focus_visible).hash(h);
@@ -6050,6 +6054,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // The values a `Scoped` puts in scope (milestone 825): a list built on demand builds
         // its rows in this walk, and a row's components find them.
         let _values = crate::scoped::hold(widget, self.runtime);
+        // What this widget switches on or off for its subtree (milestone 1000), put back
+        // once the subtree is walked.
+        let outer_modes = self.modes;
+        self.modes = widget.subtree_modes(outer_modes);
         // A region the mouse enters and leaves: registered before its subtree, so that the
         // regions inside it name it as their parent (milestone 583).
         let outer_hover = match (widget.hover_region(), over) {
@@ -6066,6 +6074,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         let tap_area =
             widget.on_click().is_some() && widget.semantics().is_none_or(|own| own.label.is_none());
         self.walk_node_themed(widget, id, translation, clip, rects, index);
+        self.modes = outer_modes;
         if let (true, Some(whole)) = (tap_area, over) {
             self.apply_tap_area(sem_base, id, whole.intersect(clip));
         }
@@ -6201,7 +6210,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // through a transition the one being left behind has usually slid off the edge,
         // and its box is exactly what the flight starts from. Every other registry here
         // is about what a pointer can reach, which is why they are inside the guard.
-        if let Some(screen) = self.hero_screen {
+        // Unless a `HeroMode` above has turned the heroes off (milestone 1000).
+        if let Some(screen) = self.hero_screen.filter(|_| self.modes.heroes) {
             if let Some(tag) = widget.hero_tag() {
                 self.heroes.push((
                     HeroSpot {
@@ -8248,9 +8258,11 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             let visible = match placement {
                 // A pinned one — a persistent rich tooltip — shows for as long as it is
                 // told to (milestone 786).
+                // Neither under a `TooltipVisibility` that hides them (milestone 1000).
                 Placement::Tooltip => {
-                    widget.overlay_pinned()
-                        || self.tooltip_shown(widget, id, draw_rect.intersect(clip))
+                    self.modes.tooltips
+                        && (widget.overlay_pinned()
+                            || self.tooltip_shown(widget, id, draw_rect.intersect(clip)))
                 }
                 // A hover card, while the pointer has rested on it (milestone 809).
                 Placement::Card(..) => self.card_open(
@@ -10039,6 +10051,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         nest_host: None,
         scroll_host: None,
         hero_screen: None,
+        modes: crate::SubtreeModes::ALL,
         heroes: Vec::new(),
         refreshes: Vec::new(),
         dismissables: Vec::new(),
