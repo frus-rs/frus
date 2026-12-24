@@ -17,6 +17,7 @@ use crate::sliver::{
     padded_geometry, paint_offset, CustomScrollView, ListItems, Sliver, SliverConstraints,
     SliverGeometry, SliverHeaderState, SliverKind, SliverList,
 };
+use frus_core::Insets;
 
 /// A child the layout placed, waiting to be walked.
 struct Placed<'a, Msg> {
@@ -33,6 +34,29 @@ struct Placed<'a, Msg> {
     raised: bool,
     /// The body of a nested scroll view: the scroll areas in it name the view as theirs.
     nest: bool,
+    /// The effects it is walked under (milestone 998), outermost first: indices into
+    /// [`Frame::effects`]. A piece's children are placed one after the other, so the
+    /// children under one effect are a run, and the run is walked as one group.
+    groups: Vec<usize>,
+}
+
+/// What a sliver modifier does to the children its piece placed (milestone 998): walked as
+/// one group, which is faded as a whole, kept from input, and told a surface of its own.
+struct Effect {
+    id: WidgetId,
+    /// `1.0`: no layer at all.
+    opacity: f32,
+    barrier: crate::barrier::ModalBarrier,
+    media: Option<crate::MediaQuery>,
+}
+
+/// A group open while the children are walked.
+struct OpenGroup {
+    effect: usize,
+    base: BarrierBase,
+    /// How many raised headers had been seen when it opened.
+    raised: usize,
+    _surface: Option<crate::SurfaceGuard>,
 }
 
 /// What every piece of one view shares while it is laid out.
@@ -48,6 +72,8 @@ struct Frame {
     /// **stretches** into that room rather than being pulled down with the rest (milestone
     /// 992); `0` otherwise.
     stretch: f32,
+    /// The effects the pieces asked for, in the order they were laid out.
+    effects: std::cell::RefCell<Vec<Effect>>,
 }
 
 /// The rows a list built this frame, for what it keeps alive out of view.
@@ -181,6 +207,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Some(SliverKind::Header(header)) if header.stretch => (-offset).max(0.0),
                 _ => 0.0,
             },
+            effects: Default::default(),
         };
         let cache = view.cache_extent;
 
@@ -237,7 +264,28 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // last first, so that an earlier header ends up over a later one.
         let runtime: &'a Runtime = self.runtime;
         let mut raised = Vec::new();
+        let effects = frame.effects.take();
+        let mut open: Vec<OpenGroup> = Vec::new();
         for child in placed {
+            // The groups this child is not in close; those it is in and that are not open
+            // yet open, outermost first.
+            let common = open
+                .iter()
+                .zip(&child.groups)
+                .take_while(|(g, e)| g.effect == **e)
+                .count();
+            while open.len() > common {
+                let group = open.pop().expect("open");
+                self.close_group(group, &effects, content_clip, &mut raised);
+            }
+            for &effect in &child.groups[common..] {
+                open.push(OpenGroup {
+                    effect,
+                    base: self.barrier_base(),
+                    raised: raised.len(),
+                    _surface: effects[effect].media.map(crate::MediaQuery::install),
+                });
+            }
             let (x, y) = if across {
                 (viewport.x + child.main, viewport.y + child.cross)
             } else {
@@ -263,6 +311,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             if let Some(start) = start {
                 raised.push((start, self.barrier_base()));
             }
+        }
+        while let Some(group) = open.pop() {
+            self.close_group(group, &effects, content_clip, &mut raised);
         }
         for (start, end) in raised.iter().rev() {
             self.raise_segment(start, end);
@@ -303,6 +354,41 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     visible: widget.thumb_visibility(),
                 },
             );
+        }
+    }
+
+    /// Closes a group the children under one effect were walked in: what they painted
+    /// composited at the effect's opacity, as one layer, or not at all; what they registered
+    /// held back as its barrier says. A header raised inside it raises the whole group, which
+    /// is one layer by now.
+    fn close_group(
+        &mut self,
+        group: OpenGroup,
+        effects: &[Effect],
+        clip: Rect,
+        raised: &mut Vec<(BarrierBase, BarrierBase)>,
+    ) {
+        let effect = &effects[group.effect];
+        if !effect.barrier.paint && effect.opacity < 0.999 {
+            let primitives = self.split_scene(group.base.scene);
+            if effect.opacity >= 0.001 {
+                self.scene.push_primitive(Primitive::Layer {
+                    primitives,
+                    opacity: effect.opacity,
+                    clip,
+                    clip_shape: ClipShape::Rect,
+                    transform: None,
+                    filter: LayerFilter::NONE,
+                    owner: effect.id.as_u64(),
+                });
+            }
+        }
+        if !effect.barrier.is_none() {
+            self.apply_barrier(effect.barrier, &group.base, effect.id, clip);
+        }
+        if raised.len() > group.raised {
+            raised.truncate(group.raised);
+            raised.push((group.base, self.barrier_base()));
         }
     }
 
@@ -429,7 +515,67 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 (main_extent, pinned),
                 preceding,
             ),
+            SliverKind::Fade(_, _, inner)
+            | SliverKind::IgnorePointer(_, inner)
+            | SliverKind::Offstage(false, inner) => self.sliver_extent(
+                inner,
+                sid.child(0),
+                across,
+                cross,
+                (main_extent, pinned),
+                preceding,
+            ),
+            SliverKind::Offstage(true, _) => 0.0,
+            SliverKind::Visibility(shown, inner) => match shown_piece(shown, inner, sid) {
+                Some((piece, pid)) => {
+                    self.sliver_extent(piece, pid, across, cross, (main_extent, pinned), preceding)
+                }
+                None => 0.0,
+            },
+            SliverKind::SafeArea(edges, minimum, inner) => {
+                let (pad, surface) = safe_insets(*edges, *minimum);
+                let (before, after, cross_pad) = if across {
+                    (pad.left, pad.right, pad.top + pad.bottom)
+                } else {
+                    (pad.top, pad.bottom, pad.left + pad.right)
+                };
+                let _surface = surface.install();
+                before
+                    + after
+                    + self.sliver_extent(
+                        inner,
+                        sid.child(0),
+                        across,
+                        (cross - cross_pad).max(0.0),
+                        (main_extent, pinned),
+                        preceding + before,
+                    )
+            }
+            SliverKind::FillViewport(fraction, pad_ends, list) => {
+                let end = viewport_end_padding(*fraction, *pad_ends, main_extent);
+                list.count as f32 * fraction * main_extent + 2.0 * end
+            }
+            SliverKind::Prototype(prototype, list) => {
+                list.count as f32
+                    * self.prototype_extent(prototype.as_ref(), sid, across, (cross, main_extent))
+            }
         }
+    }
+
+    /// The extent along the scroll of a [`SliverPrototypeExtentList`](crate::SliverPrototypeExtentList)'s
+    /// prototype: laid out under the list's own id, out of the way of its items, and never
+    /// walked.
+    fn prototype_extent(
+        &mut self,
+        prototype: &dyn Widget<Msg>,
+        sid: WidgetId,
+        across: bool,
+        (cross, main): (f32, f32),
+    ) -> f32 {
+        let pid = sid.child(1);
+        build_deferred_at(prototype, pid, &self.theme, self.runtime);
+        let rects = self.cached_rects(pid, prototype, natural(across, cross, main));
+        main_of(across, rects.first())
     }
 
     /// Lays `sliver` out under `c`, its children placed in `out` relative to where it
@@ -465,88 +611,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         row: false,
                         raised: false,
                         nest: false,
+                        groups: Vec::new(),
                     });
                 }
                 box_geometry(c, extent)
             }
             SliverKind::List(list) => {
-                let lo = so - c.cache_before;
-                let hi = so + c.remaining_cache_extent;
-                let mut rows = Vec::new();
-                let geometry = match list.item_extent {
-                    Some(extent) => {
-                        for i in fixed_window(list.count, extent, lo, hi) {
-                            let (item, row, rects) =
-                                self.list_item(list, sid, i, exactly(across, extent, cross));
-                            if let Some(row) = row {
-                                rows.push(crate::list::KeptRow {
-                                    row,
-                                    key: item.key(),
-                                    index: i,
-                                });
-                            }
-                            out.push(Placed {
-                                widget: item,
-                                id: row.unwrap_or_else(|| child_id(sid, i, item)),
-                                rects,
-                                main: i as f32 * extent - so,
-                                cross: cross_start,
-                                row: row.is_some(),
-                                raised: false,
-                                nest: false,
-                            });
-                        }
-                        box_geometry(c, list.count as f32 * extent)
-                    }
-                    None => {
-                        let mut known = runtime
-                            .item_extents
-                            .borrow_mut()
-                            .remove(&sid)
-                            .unwrap_or_default();
-                        known.fit(list.count);
-                        let guess = known.estimate(list.estimate);
-                        let (mut i, mut start) = known.first_at(lo.max(0.0), guess);
-                        let mut changed = false;
-                        while i < list.count && start < hi {
-                            let (item, row, rects) =
-                                self.list_item(list, sid, i, natural(across, cross, f.main_extent));
-                            let length = main_of(across, rects.first());
-                            changed |= known.measure(i, length);
-                            if let Some(row) = row {
-                                rows.push(crate::list::KeptRow {
-                                    row,
-                                    key: item.key(),
-                                    index: i,
-                                });
-                            }
-                            out.push(Placed {
-                                widget: item,
-                                id: row.unwrap_or_else(|| child_id(sid, i, item)),
-                                rects,
-                                main: start - so,
-                                cross: cross_start,
-                                row: row.is_some(),
-                                raised: false,
-                                nest: false,
-                            });
-                            start += length;
-                            i += 1;
-                        }
-                        let total = known.total(known.estimate(list.estimate));
-                        runtime.item_extents.borrow_mut().insert(sid, known);
-                        if changed {
-                            // Measured something new: the extent the offset was kept inside
-                            // of was a guess, and the next frame has the measurement.
-                            self.wants_animation = true;
-                        }
-                        box_geometry(c, total)
-                    }
-                };
-                if matches!(list.items, ListItems::Built(_)) {
-                    walked.push((sid, list, rows));
-                }
-                geometry
+                self.lay_list(list, list.item_extent, sid, c, cross_start, f, out, walked)
             }
             SliverKind::Grid(grid) => {
                 let m = grid_metrics(grid, cross);
@@ -586,6 +657,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             row: true,
                             raised: false,
                             nest: false,
+                            groups: Vec::new(),
                         });
                     }
                 }
@@ -641,6 +713,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                             row: false,
                             raised: false,
                             nest: false,
+                            groups: Vec::new(),
                         });
                     }
                 }
@@ -702,6 +775,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         row: false,
                         raised: true,
                         nest: false,
+                        groups: Vec::new(),
                     });
                 }
                 laid.geometry
@@ -725,6 +799,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         row: false,
                         raised: false,
                         nest: true,
+                        groups: Vec::new(),
                     });
                 }
                 box_geometry(c, extent)
@@ -783,6 +858,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                         row: false,
                         raised: false,
                         nest: false,
+                        groups: Vec::new(),
                     };
                     match position {
                         crate::DecorationPosition::Background => out.insert(first, placed),
@@ -791,7 +867,286 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 }
                 geometry
             }
+            SliverKind::Fade(fade, semantics, inner) => {
+                // The animated one goes where the runtime has taken it; a value it has not
+                // seen yet is at its target.
+                let opacity = match fade {
+                    crate::sliverfx::Fade::Fixed(v) => *v,
+                    crate::sliverfx::Fade::Animated { to, .. } => runtime.value_or(sid, *to),
+                }
+                .clamp(0.0, 1.0);
+                let effect = Effect {
+                    id: sid,
+                    opacity,
+                    barrier: ModalBarrier {
+                        semantics: opacity < 0.001 && !semantics,
+                        ..ModalBarrier::NONE
+                    },
+                    media: None,
+                };
+                self.lay_with(effect, f, out, walked, |this, out, walked| {
+                    this.lay_sliver(inner, sid.child(0), c, cross_start, f, out, walked)
+                })
+            }
+            SliverKind::IgnorePointer(ignoring, inner) => {
+                let effect = Effect {
+                    id: sid,
+                    opacity: 1.0,
+                    barrier: ModalBarrier {
+                        pointer: *ignoring,
+                        ..ModalBarrier::NONE
+                    },
+                    media: None,
+                };
+                self.lay_with(effect, f, out, walked, |this, out, walked| {
+                    this.lay_sliver(inner, sid.child(0), c, cross_start, f, out, walked)
+                })
+            }
+            // Out of the view: no extent, nothing drawn and nothing touched, as the reference's
+            // offstage sliver has it; and here, as a box `Offstage` has it, not laid out.
+            SliverKind::Offstage(true, _) => SliverGeometry::default(),
+            SliverKind::Offstage(false, inner) => {
+                self.lay_sliver(inner, sid.child(0), c, cross_start, f, out, walked)
+            }
+            SliverKind::Visibility(shown, inner) => match shown_piece(shown, inner, sid) {
+                None => SliverGeometry::default(),
+                // Hidden, keeping its extent: laid out, not drawn, and out of the input path
+                // and the accessibility tree unless kept there.
+                Some((piece, pid)) if !shown.visible && shown.maintain_size => {
+                    let effect = Effect {
+                        id: sid,
+                        opacity: 1.0,
+                        barrier: ModalBarrier {
+                            paint: true,
+                            pointer: !shown.maintain_interactivity,
+                            semantics: !shown.maintain_semantics,
+                            absorb: false,
+                        },
+                        media: None,
+                    };
+                    self.lay_with(effect, f, out, walked, |this, out, walked| {
+                        this.lay_sliver(piece, pid, c, cross_start, f, out, walked)
+                    })
+                }
+                Some((piece, pid)) => self.lay_sliver(piece, pid, c, cross_start, f, out, walked),
+            },
+            SliverKind::SafeArea(edges, minimum, inner) => {
+                let (pad, surface) = safe_insets(*edges, *minimum);
+                let effect = Effect {
+                    id: sid,
+                    opacity: 1.0,
+                    barrier: ModalBarrier::NONE,
+                    media: Some(surface),
+                };
+                self.lay_with(effect, f, out, walked, |this, out, walked| {
+                    let _surface = surface.install();
+                    this.lay_padded(
+                        pad,
+                        c,
+                        cross_start,
+                        f,
+                        out,
+                        walked,
+                        |this, ic, cs, out, w| {
+                            this.lay_sliver(inner, sid.child(0), ic, cs, f, out, w)
+                        },
+                    )
+                })
+            }
+            SliverKind::FillViewport(fraction, pad_ends, list) => {
+                let end = viewport_end_padding(*fraction, *pad_ends, c.viewport_main_extent);
+                let pad = if across {
+                    Insets::new(0.0, end, 0.0, end)
+                } else {
+                    Insets::new(end, 0.0, end, 0.0)
+                };
+                let extent = fraction * c.viewport_main_extent;
+                self.lay_padded(
+                    pad,
+                    c,
+                    cross_start,
+                    f,
+                    out,
+                    walked,
+                    |this, ic, cs, out, w| {
+                        this.lay_list(list, Some(extent), sid, ic, cs, f, out, w)
+                    },
+                )
+            }
+            SliverKind::Prototype(prototype, list) => {
+                let extent =
+                    self.prototype_extent(prototype.as_ref(), sid, across, (cross, f.main_extent));
+                self.lay_list(
+                    list,
+                    Some(extent),
+                    sid.child(0),
+                    c,
+                    cross_start,
+                    f,
+                    out,
+                    walked,
+                )
+            }
         }
+    }
+
+    /// Lays a piece out with `lay`, and has the children it placed walked under `effect`,
+    /// as one group.
+    fn lay_with(
+        &mut self,
+        effect: Effect,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+        walked: &mut Walked<'a, Msg>,
+        lay: impl FnOnce(&mut Self, &mut Vec<Placed<'a, Msg>>, &mut Walked<'a, Msg>) -> SliverGeometry,
+    ) -> SliverGeometry {
+        let first = out.len();
+        let geometry = lay(self, out, walked);
+        let idle = effect.opacity >= 0.999 && effect.barrier.is_none() && effect.media.is_none();
+        if out.len() > first && !idle {
+            let index = {
+                let mut effects = f.effects.borrow_mut();
+                effects.push(effect);
+                effects.len() - 1
+            };
+            for placed in &mut out[first..] {
+                placed.groups.insert(0, index);
+            }
+        }
+        geometry
+    }
+
+    /// Lays a piece out with `lay` inside `pad`: told it starts that much later and is that
+    /// much narrower, and placed after the room in front of it.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_padded(
+        &mut self,
+        pad: Insets,
+        c: &SliverConstraints,
+        cross_start: f32,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+        walked: &mut Walked<'a, Msg>,
+        lay: impl FnOnce(
+            &mut Self,
+            &SliverConstraints,
+            f32,
+            &mut Vec<Placed<'a, Msg>>,
+            &mut Walked<'a, Msg>,
+        ) -> SliverGeometry,
+    ) -> SliverGeometry {
+        let (before, after, cross_before, cross_after) = if f.across {
+            (pad.left, pad.right, pad.top, pad.bottom)
+        } else {
+            (pad.top, pad.bottom, pad.left, pad.right)
+        };
+        let inner_c = padded_constraints(c, before, cross_before + cross_after);
+        let first = out.len();
+        let child = lay(self, &inner_c, cross_start + cross_before, out, walked);
+        let before_paint = paint_offset(c, 0.0, before);
+        for placed in &mut out[first..] {
+            placed.main += before_paint;
+        }
+        padded_geometry(c, before, after, child)
+    }
+
+    /// Lays a list out, each item `item_extent` long along the scroll when that is given,
+    /// as long as it measures otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_list(
+        &mut self,
+        list: &'a SliverList<Msg>,
+        item_extent: Option<f32>,
+        sid: WidgetId,
+        c: &SliverConstraints,
+        cross_start: f32,
+        f: &Frame,
+        out: &mut Vec<Placed<'a, Msg>>,
+        walked: &mut Walked<'a, Msg>,
+    ) -> SliverGeometry {
+        let across = f.across;
+        let so = c.scroll_offset;
+        let cross = c.cross_axis_extent;
+        let runtime: &'a Runtime = self.runtime;
+        let lo = so - c.cache_before;
+        let hi = so + c.remaining_cache_extent;
+        let mut rows = Vec::new();
+        let geometry = match item_extent {
+            Some(extent) => {
+                for i in fixed_window(list.count, extent, lo, hi) {
+                    let (item, row, rects) =
+                        self.list_item(list, sid, i, exactly(across, extent, cross));
+                    if let Some(row) = row {
+                        rows.push(crate::list::KeptRow {
+                            row,
+                            key: item.key(),
+                            index: i,
+                        });
+                    }
+                    out.push(Placed {
+                        widget: item,
+                        id: row.unwrap_or_else(|| child_id(sid, i, item)),
+                        rects,
+                        main: i as f32 * extent - so,
+                        cross: cross_start,
+                        row: row.is_some(),
+                        raised: false,
+                        nest: false,
+                        groups: Vec::new(),
+                    });
+                }
+                box_geometry(c, list.count as f32 * extent)
+            }
+            None => {
+                let mut known = runtime
+                    .item_extents
+                    .borrow_mut()
+                    .remove(&sid)
+                    .unwrap_or_default();
+                known.fit(list.count);
+                let guess = known.estimate(list.estimate);
+                let (mut i, mut start) = known.first_at(lo.max(0.0), guess);
+                let mut changed = false;
+                while i < list.count && start < hi {
+                    let (item, row, rects) =
+                        self.list_item(list, sid, i, natural(across, cross, f.main_extent));
+                    let length = main_of(across, rects.first());
+                    changed |= known.measure(i, length);
+                    if let Some(row) = row {
+                        rows.push(crate::list::KeptRow {
+                            row,
+                            key: item.key(),
+                            index: i,
+                        });
+                    }
+                    out.push(Placed {
+                        widget: item,
+                        id: row.unwrap_or_else(|| child_id(sid, i, item)),
+                        rects,
+                        main: start - so,
+                        cross: cross_start,
+                        row: row.is_some(),
+                        raised: false,
+                        nest: false,
+                        groups: Vec::new(),
+                    });
+                    start += length;
+                    i += 1;
+                }
+                let total = known.total(known.estimate(list.estimate));
+                runtime.item_extents.borrow_mut().insert(sid, known);
+                if changed {
+                    // Measured something new: the extent the offset was kept inside
+                    // of was a guess, and the next frame has the measurement.
+                    self.wants_animation = true;
+                }
+                box_geometry(c, total)
+            }
+        };
+        if matches!(list.items, ListItems::Built(_)) {
+            walked.push((sid, list, rows));
+        }
+        geometry
     }
 
     /// Lays a [`SliverMainAxisGroup`](crate::SliverMainAxisGroup) out
@@ -1029,6 +1384,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 row: false,
                 raised: false,
                 nest: false,
+                groups: Vec::new(),
             });
         }
         SliverGeometry {
@@ -1089,13 +1445,64 @@ fn obstruction<Msg>(sliver: &Sliver<Msg>, theme: &crate::theme::Theme) -> f32 {
         SliverKind::Padding(_, inner)
         | SliverKind::Decorated(_, _, inner)
         | SliverKind::CrossExpanded(_, inner)
-        | SliverKind::ConstrainedCross(_, inner) => obstruction(inner, theme),
+        | SliverKind::ConstrainedCross(_, inner)
+        | SliverKind::Fade(_, _, inner)
+        | SliverKind::IgnorePointer(_, inner)
+        | SliverKind::Offstage(false, inner)
+        | SliverKind::SafeArea(_, _, inner) => obstruction(inner, theme),
+        SliverKind::Visibility(shown, inner) => {
+            shown_piece(shown, inner, WidgetId::ROOT).map_or(0.0, |(s, _)| obstruction(s, theme))
+        }
         SliverKind::MainGroup(children) => children.iter().map(|s| obstruction(s, theme)).sum(),
         SliverKind::CrossGroup(children) => children
             .iter()
             .map(|s| obstruction(s, theme))
             .fold(0.0, f32::max),
         _ => 0.0,
+    }
+}
+
+/// The piece a [`SliverVisibility`](crate::SliverVisibility) lays out, and its id: its own
+/// while shown or keeping its extent, its replacement while hidden, nothing when it has
+/// none.
+fn shown_piece<'s, Msg>(
+    shown: &'s crate::sliverfx::Shown<Msg>,
+    inner: &'s Sliver<Msg>,
+    sid: WidgetId,
+) -> Option<(&'s Sliver<Msg>, WidgetId)> {
+    if shown.visible || shown.maintain_size {
+        Some((inner, sid.child(0)))
+    } else {
+        shown.replacement.as_ref().map(|r| (r, sid.child(1)))
+    }
+}
+
+/// The room a [`SliverSafeArea`](crate::SliverSafeArea) leaves (`safe_area.dart:208`): on
+/// each edge it keeps clear, the greater of what the screen takes and the minimum; on the
+/// others, the minimum. And the surface its pieces are told, those edges taken care of.
+fn safe_insets(edges: crate::Edges, minimum: Insets) -> (Insets, crate::MediaQuery) {
+    let surface = crate::MediaQuery::of();
+    let taken = surface.padding;
+    let side = |on: bool, taken: f32, least: f32| if on { taken.max(least) } else { least };
+    (
+        Insets::new(
+            side(edges.top, taken.top, minimum.top),
+            side(edges.right, taken.right, minimum.right),
+            side(edges.bottom, taken.bottom, minimum.bottom),
+            side(edges.left, taken.left, minimum.left),
+        ),
+        surface.remove_padding(edges),
+    )
+}
+
+/// The room in front of a [`SliverFillViewport`](crate::SliverFillViewport)'s first item,
+/// and after its last, that centres them (`sliver_fill.dart:74`): half of what an item
+/// leaves of the viewport, when it leaves any and the ends are padded.
+fn viewport_end_padding(fraction: f32, pad_ends: bool, main_extent: f32) -> f32 {
+    if pad_ends {
+        ((1.0 - fraction) / 2.0).clamp(0.0, 0.5) * main_extent
+    } else {
+        0.0
     }
 }
 

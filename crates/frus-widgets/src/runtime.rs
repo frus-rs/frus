@@ -1247,6 +1247,17 @@ impl Runtime {
                     out,
                 );
             }
+            // The pieces of a scroll view are not children, and a piece that fades does so
+            // under its own id (milestone 998).
+            if let Some(view) = widget.sliver_view() {
+                let mut fades = Vec::new();
+                for (index, sliver) in view.slivers.iter().enumerate() {
+                    sliver.animated_fades(id.child(index), &mut fades);
+                }
+                for (sid, target, duration, curve) in fades {
+                    out.push((sid, target, if still { 0.0 } else { duration }, curve, None));
+                }
+            }
         }
         let mut targets: Vec<(WidgetId, f32, f32, Curve, Option<f32>)> = Vec::new();
         collect(root, WidgetId::ROOT, self.still, &mut targets);

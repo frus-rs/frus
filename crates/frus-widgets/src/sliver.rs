@@ -434,6 +434,21 @@ pub(crate) enum SliverKind<Msg> {
         crate::transitions::DecorationPosition,
         Box<Sliver<Msg>>,
     ),
+    /// A piece faded as one group; whether a transparent one is still read out
+    /// (milestone 998).
+    Fade(crate::sliverfx::Fade, bool, Box<Sliver<Msg>>),
+    /// A piece that input passes through, when the flag is set.
+    IgnorePointer(bool, Box<Sliver<Msg>>),
+    /// A piece taken out of the view, when the flag is set.
+    Offstage(bool, Box<Sliver<Msg>>),
+    /// A piece shown, hidden, or replaced.
+    Visibility(Box<crate::sliverfx::Shown<Msg>>, Box<Sliver<Msg>>),
+    /// A piece inset by the parts of the screen the system has taken.
+    SafeArea(crate::media::Edges, Insets, Box<Sliver<Msg>>),
+    /// Items each a share of the viewport; whether the first and last are centred.
+    FillViewport(f32, bool, SliverList<Msg>),
+    /// Items each as long as a prototype that is laid out and never painted.
+    Prototype(Box<dyn Widget<Msg>>, SliverList<Msg>),
 }
 
 /// **A single widget as a piece** of a [`CustomScrollView`]: a banner above a list, a
@@ -452,6 +467,52 @@ impl<Msg> SliverToBoxAdapter<Msg> {
     pub fn new(child: impl Widget<Msg> + 'static) -> Self {
         Self {
             child: Box::new(child),
+        }
+    }
+}
+
+impl<Msg> Sliver<Msg> {
+    /// The fades among this piece and the pieces inside it that animate, each under the id
+    /// it is laid out with, `sid` being this piece's: what the runtime moves toward its
+    /// target (milestone 998).
+    pub(crate) fn animated_fades(
+        &self,
+        sid: crate::interaction::WidgetId,
+        out: &mut Vec<(crate::interaction::WidgetId, f32, f32, frus_core::Curve)>,
+    ) {
+        match &self.kind {
+            SliverKind::Fade(
+                crate::sliverfx::Fade::Animated {
+                    to,
+                    duration,
+                    curve,
+                },
+                _,
+                inner,
+            ) => {
+                out.push((sid, *to, *duration, curve.clone()));
+                inner.animated_fades(sid.child(0), out);
+            }
+            SliverKind::Padding(_, inner)
+            | SliverKind::Decorated(_, _, inner)
+            | SliverKind::CrossExpanded(_, inner)
+            | SliverKind::ConstrainedCross(_, inner)
+            | SliverKind::Fade(_, _, inner)
+            | SliverKind::IgnorePointer(_, inner)
+            | SliverKind::Offstage(_, inner)
+            | SliverKind::SafeArea(_, _, inner) => inner.animated_fades(sid.child(0), out),
+            SliverKind::Visibility(shown, inner) => {
+                inner.animated_fades(sid.child(0), out);
+                if let Some(replacement) = &shown.replacement {
+                    replacement.animated_fades(sid.child(1), out);
+                }
+            }
+            SliverKind::MainGroup(children) | SliverKind::CrossGroup(children) => {
+                for (i, child) in children.iter().enumerate() {
+                    child.animated_fades(sid.child(i), out);
+                }
+            }
+            _ => {}
         }
     }
 }

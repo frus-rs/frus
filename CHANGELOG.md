@@ -13,6 +13,14 @@ any release may break.
 
 ## [Unreleased]
 
+- **Sliver modifiers** (J998, #600). A piece of a `CustomScrollView` can now be faded
+  (`SliverOpacity`, `SliverAnimatedOpacity`, `SliverFadeTransition`), hidden
+  (`SliverVisibility`, `SliverOffstage`), taken out of the input path
+  (`SliverIgnorePointer`) or inset by the safe area (`SliverSafeArea`). A faded piece is
+  composited as one layer. Also new: `SliverFillViewport`, whose items are each a share of
+  the viewport, and `SliverPrototypeExtentList`, whose items are each as long as a
+  prototype.
+
 - **Grouped and decorated slivers** (J997, #599). `SliverMainAxisGroup` runs several
   slivers as one section, so a pinned header stays only while its own rows pass and leaves
   with them. `SliverCrossAxisGroup` lays slivers side by side, sharing the width by
