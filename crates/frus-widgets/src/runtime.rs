@@ -871,6 +871,10 @@ pub struct Runtime {
     /// What each list of items of any extent has measured of them (milestone 716).
     /// Interior mutability: an item is measured while the tree is walked.
     pub(crate) item_extents: RefCell<HashMap<WidgetId, crate::list::ItemExtents>>,
+    /// The row a reorder carries, and the index it was lifted from (milestone 999): a list
+    /// that builds its rows on demand builds this one too, out of view, so that the drop
+    /// still finds the widget that says what the move means. Set by the shell.
+    pub(crate) carried_row: std::cell::Cell<Option<(WidgetId, usize)>>,
     /// What each floating header of a sliver view keeps from one frame to the next
     /// (milestone 780). Interior mutability: a header is laid out while the tree is walked.
     pub(crate) floating_headers: RefCell<HashMap<WidgetId, crate::sliver::FloatState>>,
@@ -956,6 +960,14 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Tells the lists that build their rows on demand which row a reorder carries:
+    /// its identity and the index it was lifted from, or `None` once nothing is carried.
+    /// The row is built even while it is out of view, so the drop can still ask it what
+    /// the move means (milestone 999). The shell sets it on every frame of a drag.
+    pub fn set_carried_row(&self, row: Option<(WidgetId, usize)>) {
+        self.carried_row.set(row);
+    }
+
     /// How long the marquee `id` has been scrolling, in seconds, as of this frame.
     ///
     /// A marquee not drawn for more than a second — gone from the screen, or still because

@@ -413,6 +413,133 @@ crate::transparent::forward_transparent!(ReorderContent {
     }
 });
 
+/// The spec of a list that was told only what a move means.
+fn new_spec<Msg: 'static, R: crate::callback::IntoMsg<Msg>>(
+    on_reorder: impl Fn(usize, usize) -> R + 'static,
+    count: usize,
+) -> Shared<Msg> {
+    Rc::new(RefCell::new(Spec {
+        grab: None,
+        platform: frus_core::default_target_platform(),
+        axis: ReorderAxis::Vertical,
+        enabled: true,
+        on_reorder: Some(Rc::new(crate::callback::handler2(on_reorder))),
+        handle: None,
+        handle_icon: None,
+        handle_color: None,
+        handle_icon_size: None,
+        handle_width: HANDLE_WIDTH,
+        count,
+    }))
+}
+
+/// Row `index` of a list: the caller's widget and its grip, both reading the list's spec.
+/// The one place a row is made, for the box list and the sliver alike (milestone 999).
+fn reorder_row<Msg: Clone + 'static>(
+    spec: &Shared<Msg>,
+    index: usize,
+    key: Option<u64>,
+    row: Box<dyn Widget<Msg>>,
+) -> Box<dyn Widget<Msg>> {
+    let glyph = Rc::clone(spec);
+    // The grip's own appearance is deferred until the theme is known, so that every one of
+    // its parts — the glyph, its colour, its size, or a widget of the application's entirely
+    // — can be set after this row was added and still be the one that is drawn.
+    let handle = ReorderHandle {
+        index,
+        spec: Rc::clone(spec),
+        children: vec![Box::new(ThemeBuilder::new(move |theme: &Theme| {
+            grip(&glyph.borrow(), theme)
+        }))],
+    };
+    Box::new(ReorderRow {
+        index,
+        key,
+        spec: Rc::clone(spec),
+        children: vec![
+            Box::new(ReorderContent {
+                inner: row,
+                spec: Rc::clone(spec),
+            }),
+            Box::new(handle),
+        ],
+    })
+}
+
+/// The setters a box list and a sliver list share: everything about the gesture and the
+/// grip, which lives in the spec both hold.
+macro_rules! spec_setters {
+    () => {
+        /// How a row is picked up. Untold, the theme's platform decides, as the reference's
+        /// does: a grip on Linux, macOS and Windows, a hold on Android, Fuchsia and iOS.
+        #[must_use]
+        pub fn grab(self, grab: ReorderGrab) -> Self {
+            self.spec.borrow_mut().grab = Some(grab);
+            self
+        }
+
+        /// The way the rows run, [`ReorderAxis::Vertical`] by default. A horizontal list lays its
+        /// rows out along x, puts each grip under its row, and is reordered across: see the
+        /// module's notes for what that means under a right-to-left layout.
+        #[must_use]
+        pub fn axis(self, axis: ReorderAxis) -> Self {
+            self.spec.borrow_mut().axis = axis;
+            self
+        }
+
+        /// Turns reordering off without changing the list: no grip, no hold, no drop target.
+        /// A list that is briefly read-only stays the same widget, so its rows keep their
+        /// state.
+        #[must_use]
+        pub fn enabled(self, enabled: bool) -> Self {
+            self.spec.borrow_mut().enabled = enabled;
+            self
+        }
+
+        /// The whole grip, replaced by a widget of the application's. It is built with the
+        /// ambient theme, and what it is made of is nobody's business but the caller's — this
+        /// widget only says where it goes and what grabbing it means.
+        #[must_use]
+        pub fn handle<W: Widget<Msg> + 'static>(
+            self,
+            handle: impl Fn(&Theme) -> W + 'static,
+        ) -> Self {
+            self.spec.borrow_mut().handle = Some(Rc::new(move |theme| Box::new(handle(theme))));
+            self
+        }
+
+        /// The grip's glyph, over the theme's and the framework's.
+        #[must_use]
+        pub fn handle_icon(self, icon: IconData) -> Self {
+            self.spec.borrow_mut().handle_icon = Some(icon);
+            self
+        }
+
+        /// The grip's colour, over the theme's.
+        #[must_use]
+        pub fn handle_color(self, color: Color) -> Self {
+            self.spec.borrow_mut().handle_color = Some(color);
+            self
+        }
+
+        /// The grip's glyph size.
+        #[must_use]
+        pub fn handle_icon_size(self, size: f32) -> Self {
+            self.spec.borrow_mut().handle_icon_size = Some(size);
+            self
+        }
+
+        /// The depth of the grip's box — its tap target, which is not the size of the glyph
+        /// inside it. A width beside the rows of a vertical list, a height under the rows of a
+        /// horizontal one.
+        #[must_use]
+        pub fn handle_width(self, width: f32) -> Self {
+            self.spec.borrow_mut().handle_width = width;
+            self
+        }
+    };
+}
+
 /// A list whose rows can be **dragged into a new order**.
 ///
 /// The order stays the application's, as everywhere else here: the list emits *this row
@@ -445,19 +572,7 @@ impl<Msg: Clone + 'static> ReorderableList<Msg> {
         on_reorder: impl Fn(usize, usize) -> R + 'static,
     ) -> Self {
         Self {
-            spec: Rc::new(RefCell::new(Spec {
-                grab: None,
-                platform: frus_core::default_target_platform(),
-                axis: ReorderAxis::Vertical,
-                enabled: true,
-                on_reorder: Some(Rc::new(crate::callback::handler2(on_reorder))),
-                handle: None,
-                handle_icon: None,
-                handle_color: None,
-                handle_icon_size: None,
-                handle_width: HANDLE_WIDTH,
-                count: 0,
-            })),
+            spec: new_spec(on_reorder, 0),
             rows: Vec::new(),
             gap: 0.0,
             width: Dimension::Auto,
@@ -481,98 +596,11 @@ impl<Msg: Clone + 'static> ReorderableList<Msg> {
     fn push(mut self, key: Option<u64>, row: Box<dyn Widget<Msg>>) -> Self {
         let index = self.rows.len();
         self.spec.borrow_mut().count = index + 1;
-        let spec = Rc::clone(&self.spec);
-        let glyph = Rc::clone(&self.spec);
-        // The grip's own appearance is deferred until the theme is known, so that every
-        // one of its parts — the glyph, its colour, its size, or a widget of the
-        // application's entirely — can be set after this row was added and still be the
-        // one that is drawn.
-        let handle = ReorderHandle {
-            index,
-            spec: Rc::clone(&self.spec),
-            children: vec![Box::new(ThemeBuilder::new(move |theme: &Theme| {
-                grip(&glyph.borrow(), theme)
-            }))],
-        };
-        self.rows.push(Box::new(ReorderRow {
-            index,
-            key,
-            spec,
-            children: vec![
-                Box::new(ReorderContent {
-                    inner: row,
-                    spec: Rc::clone(&self.spec),
-                }),
-                Box::new(handle),
-            ],
-        }));
+        self.rows.push(reorder_row(&self.spec, index, key, row));
         self
     }
 
-    /// How a row is picked up. Untold, the theme's platform decides, as the reference's
-    /// does: a grip on Linux, macOS and Windows, a hold on Android, Fuchsia and iOS.
-    #[must_use]
-    pub fn grab(self, grab: ReorderGrab) -> Self {
-        self.spec.borrow_mut().grab = Some(grab);
-        self
-    }
-
-    /// The way the rows run, [`ReorderAxis::Vertical`] by default. A horizontal list lays its
-    /// rows out along x, puts each grip under its row, and is reordered across: see the
-    /// module's notes for what that means under a right-to-left layout.
-    #[must_use]
-    pub fn axis(self, axis: ReorderAxis) -> Self {
-        self.spec.borrow_mut().axis = axis;
-        self
-    }
-
-    /// Turns reordering off without changing the list: no grip, no hold, no drop target.
-    /// A list that is briefly read-only stays the same widget, so its rows keep their
-    /// state.
-    #[must_use]
-    pub fn enabled(self, enabled: bool) -> Self {
-        self.spec.borrow_mut().enabled = enabled;
-        self
-    }
-
-    /// The whole grip, replaced by a widget of the application's. It is built with the
-    /// ambient theme, and what it is made of is nobody's business but the caller's — this
-    /// widget only says where it goes and what grabbing it means.
-    #[must_use]
-    pub fn handle<W: Widget<Msg> + 'static>(self, handle: impl Fn(&Theme) -> W + 'static) -> Self {
-        self.spec.borrow_mut().handle = Some(Rc::new(move |theme| Box::new(handle(theme))));
-        self
-    }
-
-    /// The grip's glyph, over the theme's and the framework's.
-    #[must_use]
-    pub fn handle_icon(self, icon: IconData) -> Self {
-        self.spec.borrow_mut().handle_icon = Some(icon);
-        self
-    }
-
-    /// The grip's colour, over the theme's.
-    #[must_use]
-    pub fn handle_color(self, color: Color) -> Self {
-        self.spec.borrow_mut().handle_color = Some(color);
-        self
-    }
-
-    /// The grip's glyph size.
-    #[must_use]
-    pub fn handle_icon_size(self, size: f32) -> Self {
-        self.spec.borrow_mut().handle_icon_size = Some(size);
-        self
-    }
-
-    /// The depth of the grip's box — its tap target, which is not the size of the glyph
-    /// inside it. A width beside the rows of a vertical list, a height under the rows of a
-    /// horizontal one.
-    #[must_use]
-    pub fn handle_width(self, width: f32) -> Self {
-        self.spec.borrow_mut().handle_width = width;
-        self
-    }
+    spec_setters!();
 
     /// Space between rows.
     #[must_use]
@@ -664,6 +692,81 @@ impl<Msg: Clone + 'static> Widget<Msg> for ReorderableList<Msg> {
 
     fn on_click(&self) -> Option<Msg> {
         None
+    }
+}
+
+/// A [`ReorderableList`] as a piece of a [`crate::CustomScrollView`] (milestone 999): `count`
+/// rows built by `build(index)` as they come into view, dragged into a new order the same
+/// way — the same grip or hold, the same gap opening where the row would land, the same
+/// `on_reorder(from, to)` carrying the index the row ends up at.
+///
+/// The rows are built on demand, so a list of thousands costs what is on screen. **Each
+/// row should carry a key** — wrap it in [`crate::keyed`] — for the reason the box list
+/// gives: rows told apart by position lose their state to the neighbour that took their
+/// place.
+///
+/// ```
+/// # use frus_widgets::{keyed, CustomScrollView, SliverReorderableList, Text};
+/// let tracks = vec![(7_u64, "Intro"), (3, "Theme"), (9, "Coda")];
+/// let shown = tracks.clone();
+/// let _v: CustomScrollView = CustomScrollView::new().sliver(
+///     SliverReorderableList::new(tracks.len(), move |i| {
+///         keyed(shown[i].0, Text::new(shown[i].1))
+///     }, |from, to| println!("{from} -> {to}"))
+///     .item_extent(48.0),
+/// );
+/// ```
+pub struct SliverReorderableList<Msg = crate::callback::Callback> {
+    spec: Shared<Msg>,
+    count: usize,
+    item_extent: Option<f32>,
+    build: Rc<dyn Fn(usize) -> Box<dyn Widget<Msg>>>,
+}
+
+impl<Msg: Clone + 'static> SliverReorderableList<Msg> {
+    /// `count` rows built by `build(index)`; `on_reorder(from, to)` carries **the index the
+    /// row ends up at**.
+    pub fn new<W: Widget<Msg> + 'static, R: crate::callback::IntoMsg<Msg>>(
+        count: usize,
+        build: impl Fn(usize) -> W + 'static,
+        on_reorder: impl Fn(usize, usize) -> R + 'static,
+    ) -> Self {
+        Self {
+            spec: new_spec(on_reorder, count),
+            count,
+            item_extent: None,
+            build: Rc::new(move |index| Box::new(build(index))),
+        }
+    }
+
+    /// Every row this long along the scroll, so that none has to be measured; rows of any
+    /// length otherwise.
+    #[must_use]
+    pub fn item_extent(mut self, extent: f32) -> Self {
+        self.item_extent = Some(extent);
+        self
+    }
+
+    spec_setters!();
+}
+
+impl<Msg: Clone + 'static> From<SliverReorderableList<Msg>> for crate::Sliver<Msg> {
+    fn from(list: SliverReorderableList<Msg>) -> Self {
+        let SliverReorderableList {
+            spec,
+            count,
+            item_extent,
+            build,
+        } = list;
+        let row = move |index| {
+            let row = build(index);
+            let key = row.key();
+            reorder_row(&spec, index, key, row)
+        };
+        match item_extent {
+            Some(extent) => crate::SliverList::new(count, extent, row).into(),
+            None => crate::SliverList::builder(count, row).into(),
+        }
     }
 }
 
@@ -1244,5 +1347,63 @@ mod tests {
         for row in rows {
             assert!((row.rect.width - 300.0).abs() < 0.5, "{:?}", row.rect);
         }
+    }
+
+    /// **A sliver list's rows are the box list's rows** (milestone 999): built as they come
+    /// into view, found again by identity, each answering for its index — and a drop that
+    /// lands past it settles one earlier.
+    #[test]
+    fn sliver_rows_reorder_like_the_box_list() {
+        use crate::interaction::WidgetId;
+        use frus_core::Point;
+        let built = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = built.clone();
+        let view = crate::CustomScrollView::<Msg>::new()
+            .width(300.0)
+            .height(400.0)
+            .sliver(
+                SliverReorderableList::new(
+                    1_000,
+                    move |i| {
+                        seen.set(seen.get() + 1);
+                        crate::keyed(i as u64, Container::new().child(text("row")))
+                    },
+                    Msg::Moved,
+                )
+                .item_extent(50.0)
+                .grab(ReorderGrab::Handle),
+            );
+        let ui = crate::build_ui(
+            &view,
+            Size::new(300.0, 400.0),
+            &Runtime::default(),
+            &Theme::dark(),
+        );
+        assert!(
+            built.get() < 40,
+            "only what is near the viewport is built: {}",
+            built.get()
+        );
+
+        let at = |p: Point| -> Vec<(usize, bool, bool)> {
+            ui.reorderables_at(p)
+                .filter_map(|id: WidgetId| ui.built_widget(id))
+                .filter_map(|w| {
+                    w.reorder_index()
+                        .map(|i| (i, w.reorder_droppable(), w.reorder_draggable()))
+                })
+                .collect()
+        };
+        // The second row's body is a target; its grip, at the trailing edge, the source.
+        assert!(at(Point::new(20.0, 75.0)).contains(&(1, true, false)));
+        assert!(at(Point::new(280.0, 75.0)).contains(&(1, false, true)));
+
+        let row = ui
+            .reorderables_at(Point::new(20.0, 25.0))
+            .filter_map(|id| ui.built_widget(id))
+            .find(|w| w.reorder_droppable())
+            .expect("the first row");
+        assert_eq!(row.on_reorder(3), Some(Msg::Moved(0, 2)));
+        assert_eq!(row.on_reorder(1), None, "dropped where it is");
     }
 }

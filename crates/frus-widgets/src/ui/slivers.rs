@@ -1143,6 +1143,22 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 box_geometry(c, total)
             }
         };
+        // The row a reorder carries is built even out of view (milestone 999): a row
+        // carried past the edge scrolls its own place out of the window, and the drop asks
+        // that row what the move means. Kept, not placed: nothing of it is drawn or hit.
+        if let (ListItems::Built(build), Some((carried, from))) =
+            (&list.items, runtime.carried_row.get())
+        {
+            if from < list.count && !rows.iter().any(|row| row.row == carried) {
+                let item = build(from);
+                let row = child_id(sid, from, item.as_ref());
+                if row == carried {
+                    let _row = runtime.states.enter_row(row, true);
+                    build_deferred_at(item.as_ref(), row, &self.theme, runtime);
+                    self.keep(item, row);
+                }
+            }
+        }
         if matches!(list.items, ListItems::Built(_)) {
             walked.push((sid, list, rows));
         }
