@@ -140,7 +140,9 @@ mod presence;
 // Documented inside (`host.rs`): an outer doc comment here would make its links resolve from
 // this scope rather than from the module's.
 mod animationhandle;
+mod cornerbanner;
 mod emptystate;
+mod expandicon;
 mod expandrail;
 mod field;
 mod glass;
@@ -281,6 +283,7 @@ mod textservices;
 mod wheelpicker;
 // External textures: video, camera, maps, native views (milestone 793).
 mod nested;
+mod subtreemodes;
 mod texture;
 mod theme;
 mod themebuilder;
@@ -579,6 +582,8 @@ macro_rules! plain {
 /// `gif` and `webp`).
 #[cfg(feature = "images")]
 pub use animated_image::AnimatedImage;
+pub use cornerbanner::{Banner, BannerLocation};
+pub use expandicon::ExpandIcon;
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};
@@ -802,6 +807,7 @@ pub use stepper::Stepper;
 pub use steps::Steps;
 pub use sticky::StickyHeader;
 pub use stretch::{OverscrollStretch, ScrollStretch};
+pub use subtreemodes::{HeroMode, SubtreeModes, TooltipVisibility};
 #[cfg(feature = "svg")]
 pub use svg::SvgPicture;
 pub use swipeactions::{

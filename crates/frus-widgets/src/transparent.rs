@@ -62,6 +62,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -76,6 +77,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_hover_hooks!();
@@ -88,6 +90,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -100,6 +103,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -113,6 +117,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
@@ -125,6 +130,7 @@ macro_rules! forward_transparent {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
             $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
@@ -136,6 +142,20 @@ macro_rules! forward_transparent {
     (pop $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_modes_hook!();
+            $crate::transparent::forward_flex_hook!();
+            $crate::transparent::forward_expand_hook!();
+            $crate::transparent::forward_gesture_hooks!();
+            $crate::transparent::forward_hover_hooks!();
+            $crate::transparent::forward_listener_hooks!();
+        });
+    };
+    // A wrapper that **switches something for its subtree** — `TooltipVisibility` and
+    // `HeroMode` (milestone 1000) — states `subtree_modes` itself.
+    (modes $ty:ident { $($extra:item)* }) => {
+        $crate::transparent::forward_transparent!(@body $ty {
+            $($extra)*
+            $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
@@ -1183,6 +1203,14 @@ macro_rules! forward_listener_hooks {
 
 /// Forwards [`Widget::pop_scope`](crate::Widget::pop_scope): every wrapper but a
 /// [`crate::PopScope`] passes the system's Back to the widget it holds.
+macro_rules! forward_modes_hook {
+    () => {
+        fn subtree_modes(&self, inherited: $crate::SubtreeModes) -> $crate::SubtreeModes {
+            self.inner.subtree_modes(inherited)
+        }
+    };
+}
+
 macro_rules! forward_pop_hook {
     () => {
         fn pop_scope(&self) -> Option<Msg> {
@@ -1196,6 +1224,7 @@ pub(crate) use forward_flex_hook;
 pub(crate) use forward_gesture_hooks;
 pub(crate) use forward_hover_hooks;
 pub(crate) use forward_listener_hooks;
+pub(crate) use forward_modes_hook;
 pub(crate) use forward_pop_hook;
 pub(crate) use forward_transparent;
 

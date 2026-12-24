@@ -1359,6 +1359,14 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// What this widget switches on or off for **its subtree** (milestone 1000), given what
+    /// came down from above: the tooltips ([`TooltipVisibility`](crate::TooltipVisibility))
+    /// and the shared elements ([`HeroMode`](crate::HeroMode)). Default: `inherited`,
+    /// unchanged.
+    fn subtree_modes(&self, inherited: crate::SubtreeModes) -> crate::SubtreeModes {
+        inherited
+    }
+
     /// If `true`, this widget's **anchored** overlay (a menu…) **traps focus**: Tab and the
     /// arrow keys cycle within its focusables while it is open (the keyboard pattern of menus).
     /// Modal (scrimmed) overlays already trap by default; a tooltip or an autocomplete list
@@ -2838,6 +2846,9 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn pop_scope(&self) -> Option<Msg> {
         (**self).pop_scope()
+    }
+    fn subtree_modes(&self, inherited: crate::SubtreeModes) -> crate::SubtreeModes {
+        (**self).subtree_modes(inherited)
     }
     fn overlay_follows_anchor_width(&self) -> bool {
         (**self).overlay_follows_anchor_width()
