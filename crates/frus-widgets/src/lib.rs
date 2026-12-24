@@ -711,7 +711,7 @@ pub use relayout::LayoutCache;
 pub use reorder::{
     nearest_reorder_slot, reflow_reorder_cards, reflow_reorder_columns, reorder_drop_after,
 };
-pub use reorderable::{settled_index, ReorderGrab, ReorderableList};
+pub use reorderable::{settled_index, ReorderGrab, ReorderableList, SliverReorderableList};
 pub use resizable::{ResizablePanel, ResizablePanels, ResizablePanelsState, ResizablePanelsTheme};
 pub use responsive::{responsive, Responsive};
 pub use restoration::{restoration_scope, RestorableValue, Restoration, RestorationBucket};
@@ -862,7 +862,7 @@ pub use transitions::{
     eased, DecoratedBoxTransition, DecorationPosition, DefaultTextStyleTransition, FadeTransition,
     ScaleTransition, SizeTransition, SlideFrom, SlideTransition,
 };
-pub use tree::Tree;
+pub use tree::{SliverTree, Tree};
 pub use twodimensional::{TwoDimensionalScrollView, VirtualGrid};
 pub use twopane::TwoPane;
 pub use ui::{

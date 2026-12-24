@@ -13,6 +13,14 @@ any release may break.
 
 ## [Unreleased]
 
+- **Reorderable list and tree as slivers** (J999, #600). `SliverReorderableList` is
+  `ReorderableList` as a piece of a `CustomScrollView`, with the same grip or hold and the
+  same `on_reorder(from, to)`. `SliverTree` is the controlled `Tree` as a piece. Both build
+  their rows only as they come into view, and share their row code with the box widgets.
+  Fixed: a reorderable row or a hold-to-drag `Draggable` built lazily by a list could be
+  lifted but not dropped, because the shell looked for it only in the application's tree.
+  A row carried far enough to scroll out of view is kept built until the drop.
+
 - **Sliver modifiers** (J998, #600). A piece of a `CustomScrollView` can now be faded
   (`SliverOpacity`, `SliverAnimatedOpacity`, `SliverFadeTransition`), hidden
   (`SliverVisibility`, `SliverOffstage`), taken out of the input path

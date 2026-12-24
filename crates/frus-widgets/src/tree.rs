@@ -168,7 +168,7 @@ pub struct Tree<Msg = crate::callback::Callback> {
     on_toggle: Box<dyn Fn(u64) -> Msg>,
     on_select: Option<Rc<dyn Fn(u64) -> Msg>>,
     selected: Option<u64>,
-    nodes: Vec<(u64, usize, String, bool, bool)>,
+    nodes: Vec<Node>,
     text_style: Option<TextStyle>,
     children: Vec<Box<dyn Widget<Msg>>>,
 }
@@ -232,19 +232,40 @@ impl<Msg: Clone + 'static> Tree<Msg> {
         self.children = self
             .nodes
             .iter()
-            .map(|(id, depth, label, expandable, expanded)| {
-                Box::new(Row {
-                    depth: *depth,
-                    label: label.clone(),
-                    expandable: *expandable,
-                    expanded: *expanded,
-                    selected: self.selected == Some(*id),
-                    toggle: expandable.then(|| (self.on_toggle)(*id)),
-                    select: self.on_select.as_ref().map(|f| f(*id)),
-                    text_style: self.text_style,
-                }) as Box<dyn Widget<Msg>>
+            .map(|node| {
+                Box::new(row(
+                    node,
+                    self.selected,
+                    &*self.on_toggle,
+                    self.on_select.as_deref(),
+                    self.text_style,
+                )) as Box<dyn Widget<Msg>>
             })
             .collect();
+    }
+}
+
+/// A visible node: id, depth, label, whether it has children, whether it is expanded.
+type Node = (u64, usize, String, bool, bool);
+
+/// The row for `node`: the one place a row is made, for the box tree and the sliver alike
+/// (milestone 999).
+fn row<Msg: Clone>(
+    (id, depth, label, expandable, expanded): &Node,
+    selected: Option<u64>,
+    on_toggle: &dyn Fn(u64) -> Msg,
+    on_select: Option<&dyn Fn(u64) -> Msg>,
+    text_style: Option<TextStyle>,
+) -> Row<Msg> {
+    Row {
+        depth: *depth,
+        label: label.clone(),
+        expandable: *expandable,
+        expanded: *expanded,
+        selected: selected == Some(*id),
+        toggle: expandable.then(|| on_toggle(*id)),
+        select: on_select.map(|f| f(*id)),
+        text_style,
     }
 }
 
@@ -265,6 +286,104 @@ impl<Msg: Clone> Widget<Msg> for Tree<Msg> {
 
     fn on_click(&self) -> Option<Msg> {
         None
+    }
+}
+
+/// A [`Tree`] as a piece of a [`crate::CustomScrollView`] (milestone 999): the same
+/// controlled tree — the application passes the visible rows, flat, with their depth — with
+/// its rows built as they come into view, so a tree of thousands of open nodes costs what is
+/// on screen, and it scrolls with the pieces around it.
+///
+/// ```
+/// # use frus_widgets::{CustomScrollView, SliverTree};
+/// let _v: CustomScrollView = CustomScrollView::new().sliver(
+///     SliverTree::new(|id| println!("toggle {id}"))
+///         .node(1, 0, "src", true, true)
+///         .node(2, 1, "main.rs", false, false),
+/// );
+/// ```
+pub struct SliverTree<Msg = crate::callback::Callback> {
+    on_toggle: Rc<dyn Fn(u64) -> Msg>,
+    on_select: Option<Rc<dyn Fn(u64) -> Msg>>,
+    selected: Option<u64>,
+    nodes: Vec<Node>,
+    text_style: Option<TextStyle>,
+}
+
+impl<Msg: Clone + 'static> SliverTree<Msg> {
+    /// A tree; `on_toggle(id)` when a collapsible node's **chevron** is clicked.
+    pub fn new<R: crate::callback::IntoMsg<Msg>>(on_toggle: impl Fn(u64) -> R + 'static) -> Self {
+        Self {
+            on_toggle: Rc::new(crate::callback::handler1(on_toggle)),
+            on_select: None,
+            selected: None,
+            nodes: Vec::new(),
+            text_style: None,
+        }
+    }
+
+    /// The rows' type, over the theme's and the reference's.
+    #[must_use]
+    pub fn text_style(mut self, style: TextStyle) -> Self {
+        self.text_style = Some(style);
+        self
+    }
+
+    /// Makes the nodes **selectable**, as [`Tree::on_select`] does.
+    #[must_use]
+    pub fn on_select<R: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        on_select: impl Fn(u64) -> R + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(crate::callback::handler1(on_select)));
+        self
+    }
+
+    /// Marks the **selected** node. `None` = none.
+    #[must_use]
+    pub fn selected(mut self, id: Option<u64>) -> Self {
+        self.selected = id;
+        self
+    }
+
+    /// Adds a visible row, as [`Tree::node`] does.
+    #[must_use]
+    pub fn node(
+        mut self,
+        id: u64,
+        depth: usize,
+        label: impl Into<String>,
+        expandable: bool,
+        expanded: bool,
+    ) -> Self {
+        self.nodes
+            .push((id, depth, label.into(), expandable, expanded));
+        self
+    }
+}
+
+impl<Msg: Clone + 'static> From<SliverTree<Msg>> for crate::Sliver<Msg> {
+    fn from(tree: SliverTree<Msg>) -> Self {
+        let SliverTree {
+            on_toggle,
+            on_select,
+            selected,
+            nodes,
+            text_style,
+        } = tree;
+        // Built on demand rather than handed over: a row the list built is one the shell can
+        // find again by its identity, which the chevron's positional tap needs.
+        crate::SliverList::builder(nodes.len(), move |i| {
+            row(
+                &nodes[i],
+                selected,
+                &*on_toggle,
+                on_select.as_deref(),
+                text_style,
+            )
+        })
+        .estimated_extent(ROW_H)
+        .into()
     }
 }
 
@@ -315,5 +434,44 @@ mod tests {
         );
         // Keyboard (on_click): the main action is selection.
         assert_eq!(rows[0].on_click(), Some(Msg::Select(1)));
+    }
+
+    /// **The sliver's rows are the tree's rows**, found again by identity once built, so the
+    /// chevron still toggles and the body still selects (milestone 999).
+    #[test]
+    fn sliver_rows_toggle_and_select() {
+        use crate::{build_ui, CustomScrollView, Runtime};
+        use frus_core::Size;
+        let view = CustomScrollView::<Msg>::new()
+            .width(300.0)
+            .height(400.0)
+            .sliver(
+                SliverTree::new(Msg::Toggle)
+                    .on_select(Msg::Select)
+                    .selected(Some(2))
+                    .node(1, 0, "Folder", true, true)
+                    .node(2, 1, "file.txt", false, false),
+            );
+        let ui = build_ui(
+            &view,
+            Size::new(300.0, 400.0),
+            &Runtime::default(),
+            &Theme::dark(),
+        );
+        let rows: Vec<_> = ui
+            .focusable_ids()
+            .filter_map(|id| Some((ui.widget_rect(id)?, ui.built_widget(id)?)))
+            .collect();
+        assert_eq!(rows.len(), 2, "both rows were built and can be found");
+        let (first, folder) = rows.iter().min_by(|a, b| a.0.y.total_cmp(&b.0.y)).unwrap();
+        assert_eq!(first.y, 0.0);
+        assert_eq!(
+            folder.positional_click(INDENT * 0.5, 0.0, first.width, first.height),
+            Some(Msg::Toggle(1))
+        );
+        assert_eq!(
+            folder.positional_click(INDENT * 3.0, 0.0, first.width, first.height),
+            Some(Msg::Select(1))
+        );
     }
 }

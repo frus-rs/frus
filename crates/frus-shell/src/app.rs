@@ -667,6 +667,19 @@ fn frame_widget<'f, Msg: Clone>(
     widget_in(tree.as_deref()?, ui.as_ref(), id)
 }
 
+/// The row a reorder under way carries and the index it was lifted from, once the drag has
+/// taken it from the frame (milestone 999).
+fn carried_row(drag: &Option<Drag>) -> Option<(WidgetId, usize)> {
+    match drag {
+        Some(Drag::Reorder {
+            from,
+            carried: Some((row, _)),
+            ..
+        }) => Some((*row, *from)),
+        _ => None,
+    }
+}
+
 /// [`frame_widget`] for a tree already borrowed: the widget with identity `id` in `tree`, or
 /// among what `ui` built as it walked. A wheel or a list a `LayoutBuilder` made, or a row of
 /// a virtualised list, is only there (milestone 917): looked up in the tree alone, its page
@@ -753,6 +766,7 @@ fn hold_candidates<Msg: Clone>(
     };
     let lift = ui.drag_source_at(at).filter(|source| {
         tree.and_then(|tree| find_widget(tree, source.id))
+            .or_else(|| ui.built_widget(source.id))
             .is_some_and(|widget| widget.drag_needs_long_press())
     });
     (long_press, lift)
@@ -4648,6 +4662,11 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     Some(Drag::Scrollbar { id, .. }) => Some(id),
                     _ => None,
                 };
+                // The row a reorder carries, kept built by the list that builds it on demand while
+                // the carry scrolls it out of view (milestone 999).
+                self.win
+                    .runtime
+                    .set_carried_row(carried_row(&self.win.drag));
                 // A switcher in flight carries each child's progress as a number built into
                 // the tree, so it is rebuilt — not only repainted — until the switch settles.
                 // Something a component keeps changed — a `set_state`, a hook, a controller —
@@ -8452,9 +8471,8 @@ impl<A: Application> App<A> {
         }) = &ended
         {
             let target = self.reorder_drop_target(*id, *from, *carried);
-            let tree = self.win.tree.as_ref();
             let base = target
-                .and_then(|tid| tree.and_then(|t| find_widget(t.as_ref(), tid)))
+                .and_then(|tid| frame_widget(&self.win.tree, &self.win.ui, tid))
                 .and_then(|widget| widget.reorder_index());
             // The **trailing** half of a hovered target that is inserted at — the lower
             // half down a list, the right half across one (the left, right to left) —
@@ -8478,14 +8496,15 @@ impl<A: Application> App<A> {
             // emit a null move and announce it.
             let self_drop = target == Some(*id);
             let message = match to {
-                Some(to) if to != *from && !self_drop => tree
-                    .and_then(|t| find_widget(t.as_ref(), *id))
-                    .and_then(|widget| widget.on_reorder(to)),
+                Some(to) if to != *from && !self_drop => {
+                    frame_widget(&self.win.tree, &self.win.ui, *id)
+                        .and_then(|widget| widget.on_reorder(to))
+                }
                 _ => None,
             };
             if let Some(message) = message {
                 let to = to.unwrap_or(*from);
-                let widget = tree.and_then(|t| find_widget(t.as_ref(), *id));
+                let widget = frame_widget(&self.win.tree, &self.win.ui, *id);
                 let axis = widget
                     .map(|w| w.reorder_axis())
                     .unwrap_or(ReorderAxis::Horizontal);
@@ -10215,15 +10234,14 @@ impl<A: Application> App<A> {
     /// grip's own middle — which is inside its row by construction.
     fn reorder_source(&self, id: WidgetId, from: usize) -> Option<(WidgetId, Rect)> {
         let ui = self.win.ui.as_ref()?;
-        let tree = self.win.tree.as_ref()?;
         let own = ui.widget_rect(id)?;
-        let grabbed = find_widget(tree.as_ref(), id)?;
+        let grabbed = frame_widget(&self.win.tree, &self.win.ui, id)?;
         if grabbed.reorder_droppable() {
             return Some((id, own));
         }
         let middle = Point::new(own.x + own.width * 0.5, own.y + own.height * 0.5);
         let slot = ui.reorderables_at(middle).find(|other| {
-            find_widget(tree.as_ref(), *other)
+            frame_widget(&self.win.tree, &self.win.ui, *other)
                 .is_some_and(|w| w.reorder_droppable() && w.reorder_index() == Some(from))
         })?;
         // A grip whose row is nowhere to be found still moves something: itself, which is
@@ -10271,9 +10289,9 @@ impl<A: Application> App<A> {
     /// not a target, and what is under it is the row the drop is really aimed at.
     fn reorder_target_at(&self, point: Point) -> Option<WidgetId> {
         let ui = self.win.ui.as_ref()?;
-        let tree = self.win.tree.as_ref()?;
-        ui.reorderables_at(point)
-            .find(|id| find_widget(tree.as_ref(), *id).is_some_and(|w| w.reorder_droppable()))
+        ui.reorderables_at(point).find(|id| {
+            frame_widget(&self.win.tree, &self.win.ui, *id).is_some_and(|w| w.reorder_droppable())
+        })
     }
 
     /// Where the reorderable `id`, grabbed at index `from`, is **dropped** if released now:
@@ -10294,7 +10312,8 @@ impl<A: Application> App<A> {
             return Some(target);
         }
         let tree = self.win.tree.as_ref()?;
-        let Some(ReorderMotion::Slots(axis)) = find_widget(tree.as_ref(), id).map(reorder_motion)
+        let Some(ReorderMotion::Slots(axis)) =
+            frame_widget(&self.win.tree, &self.win.ui, id).map(reorder_motion)
         else {
             return None;
         };
@@ -10437,11 +10456,7 @@ impl<A: Application> App<A> {
         let Some(Drag::Reorder { id, .. }) = self.win.drag else {
             return None;
         };
-        self.win
-            .tree
-            .as_ref()
-            .and_then(|t| find_widget(t.as_ref(), id))
-            .map(reorder_motion)
+        frame_widget(&self.win.tree, &self.win.ui, id).map(reorder_motion)
     }
 
     /// Steps the reorder springs one frame, per gesture — see the frame loop — and says
@@ -10611,11 +10626,7 @@ impl<A: Application> App<A> {
         let Some((id, src)) = self.reorder_carried() else {
             return;
         };
-        let motion = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|t| find_widget(t.as_ref(), id))
+        let motion = frame_widget(&self.win.tree, &self.win.ui, id)
             .map(reorder_motion)
             .unwrap_or(ReorderMotion::Columns);
         let dx = self.win.cursor.x - start.x;
@@ -10627,11 +10638,7 @@ impl<A: Application> App<A> {
         // The owners of the grabbed item's **subtree**: used by the ghost, to capture a
         // rich card's content, which its children paint (milestone 251), **and** by the
         // vertical reflow, to lift the card out of the preview. Fallback: the card alone.
-        let owners: std::collections::HashSet<u64> = self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|t| find_widget(t.as_ref(), id))
+        let owners: std::collections::HashSet<u64> = frame_widget(&self.win.tree, &self.win.ui, id)
             .map(|w| subtree_ids(w, id).iter().map(|i| i.as_u64()).collect())
             .unwrap_or_else(|| std::iter::once(id.as_u64()).collect());
 
@@ -10876,13 +10883,7 @@ impl<A: Application> App<A> {
         // one under the pointer, or the nearest of the list's own.
         let target = self.reorder_drop_target(id, from, carried)?;
         let rect = self.win.ui.as_ref()?.widget_rect(target)?;
-        let axis = match self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|t| find_widget(t.as_ref(), target))
-            .map(reorder_motion)
-        {
+        let axis = match frame_widget(&self.win.tree, &self.win.ui, target).map(reorder_motion) {
             Some(ReorderMotion::Slots(axis)) => axis,
             _ => ReorderAxis::Vertical,
         };
@@ -10901,13 +10902,7 @@ impl<A: Application> App<A> {
     /// Always `false` for `Table`'s columns, which keep their drop logic unchanged. This is
     /// the insertion line's counterpart on the **routing** side.
     fn reorder_insert_after(&self, target: WidgetId, rect: Rect) -> bool {
-        match self
-            .win
-            .tree
-            .as_ref()
-            .and_then(|t| find_widget(t.as_ref(), target))
-            .map(reorder_motion)
-        {
+        match frame_widget(&self.win.tree, &self.win.ui, target).map(reorder_motion) {
             Some(ReorderMotion::Slots(axis)) => {
                 reorder_drop_after(self.win.cursor, rect, axis, self.is_rtl())
             }
@@ -16393,6 +16388,9 @@ pub mod testing {
                 Some(Drag::Scrollbar { id, .. }) => Some(id),
                 _ => None,
             };
+            // The row a reorder carries, kept built by the list that builds it on demand while
+            // the carry scrolls it out of view (milestone 999).
+            s.win.runtime.set_carried_row(carried_row(&s.win.drag));
             let scrolling = s.win.runtime.advance_scroll(&regions, dt);
             let tree = s.win.tree.as_deref().expect("the view was built");
             // The widgets' own values, as the window's frame steps them: without it a value
@@ -16660,6 +16658,44 @@ mod carried_row_tests {
         }
     }
 
+    /// The same twenty rows as a piece of a scroll view (milestone 999), built as they come
+    /// into view.
+    #[derive(Default)]
+    struct SliverListApp {
+        log: Vec<Board>,
+    }
+
+    impl Application for SliverListApp {
+        type Message = Board;
+
+        fn update(&mut self, message: Board) -> Command<Board> {
+            self.log.push(message);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Board>> {
+            let rows = frus_widgets::SliverReorderableList::new(
+                20,
+                |row| {
+                    frus_widgets::keyed(
+                        row as u64,
+                        Container::new()
+                            .height(60.0)
+                            .child(text(format!("row {row}")).size(14.0)),
+                    )
+                },
+                Board::Row,
+            )
+            .grab(ReorderGrab::LongPress);
+            Box::new(
+                frus_widgets::CustomScrollView::new()
+                    .width(W)
+                    .height(H)
+                    .sliver(rows),
+            )
+        }
+    }
+
     fn driver<A: Application>(app: A) -> Driver<A> {
         let mut driver = Driver::new(app, W, H);
         driver.run(0.2);
@@ -16860,6 +16896,53 @@ mod carried_row_tests {
         assert!(
             list.1 > 200.0,
             "the list scrolled past the row's own place: {list:?}"
+        );
+        driver.release(finger);
+        driver.run(0.2);
+        assert!(
+            matches!(driver.app().log[..], [Board::Row(0, to)] if to > 15),
+            "row 0 lands near the end: {:?}",
+            driver.app().log
+        );
+    }
+
+    /// **A sliver list's row is lifted, carried and dropped** like the box list's
+    /// (milestone 999): the rows are built on demand, and the gesture still finds them.
+    #[test]
+    fn a_sliver_lists_row_is_carried_and_dropped() {
+        let mut driver = driver(SliverListApp::default());
+        hold(&mut driver, Point::new(100.0, 30.0));
+        let lifted = driver.carried().expect("the row is carried");
+        assert_eq!(
+            (lifted.y, lifted.height),
+            (0.0, 60.0),
+            "the whole first row"
+        );
+        carry(
+            &mut driver,
+            [80.0, 140.0, 225.0].map(|y| Point::new(100.0, y)),
+        );
+        driver.release(Point::new(100.0, 225.0));
+        driver.run(0.2);
+        // Over the lower half of the fourth row: after it, raw slot 4, landing at 3.
+        assert_eq!(driver.app().log, [Board::Row(0, 3)]);
+    }
+
+    /// And carried past the bottom of the window, the scroll view scrolls under it.
+    #[test]
+    fn a_sliver_lists_row_carried_past_the_bottom_scrolls_the_view() {
+        let mut driver = driver(SliverListApp::default());
+        hold(&mut driver, Point::new(100.0, 30.0));
+        let finger = Point::new(100.0, 840.0);
+        carry(
+            &mut driver,
+            [200.0, 400.0, 600.0, 800.0, finger.y].map(|y| Point::new(100.0, y)),
+        );
+        driver.run(1.5);
+        assert!(
+            driver.offsets()[0].1 .1 > 200.0,
+            "the view scrolled past the row's own place: {:?}",
+            driver.offsets()
         );
         driver.release(finger);
         driver.run(0.2);
