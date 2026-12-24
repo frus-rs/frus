@@ -119,6 +119,7 @@ pub mod form;
 mod popscope;
 mod shaderview;
 mod sliver;
+mod sliverfx;
 mod slivergroup;
 // Milestone 912: headers that collapse over a body that scrolls on its own.
 mod nestedscroll;
@@ -781,6 +782,10 @@ pub use sliver::{
     CustomScrollView, FlexibleSpaceBar, FlexibleSpaceState, Sliver, SliverAppBar,
     SliverFillRemaining, SliverGrid, SliverHeaderState, SliverList, SliverPadding,
     SliverPersistentHeader, SliverToBoxAdapter, DEFAULT_CACHE_EXTENT,
+};
+pub use sliverfx::{
+    SliverAnimatedOpacity, SliverFadeTransition, SliverFillViewport, SliverIgnorePointer,
+    SliverOffstage, SliverOpacity, SliverPrototypeExtentList, SliverSafeArea, SliverVisibility,
 };
 pub use slivergroup::{
     DecoratedSliver, SliverConstrainedCrossAxis, SliverCrossAxisExpanded, SliverCrossAxisGroup,
