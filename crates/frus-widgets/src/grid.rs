@@ -535,7 +535,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for GridView<Msg> {
         let tile_w = ((viewport.width - across * columns.saturating_sub(1) as f32)
             / columns as f32)
             .max(0.0);
-        let tile_h = self.tile_height.unwrap_or_else(|| match self.aspect {
+        let tile_h = self.tile_height.unwrap_or(match self.aspect {
             Some(ratio) if ratio > 0.0 => tile_w / ratio,
             _ => tile_w,
         });

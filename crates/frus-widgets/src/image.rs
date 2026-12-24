@@ -658,7 +658,7 @@ impl Image {
         self
     }
 
-    /// The crossing's curve; [`Curve::ease_out`](Curve::ease_out) by
+    /// The crossing's curve; [`Curve::ease_out`] by
     /// default, so the picture arrives quickly and settles.
     #[must_use]
     pub fn fade_curve(mut self, curve: Curve) -> Self {

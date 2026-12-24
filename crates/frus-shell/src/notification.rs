@@ -317,7 +317,8 @@ fn sound(silent: bool) -> Option<&'static str> {
 #[cfg(desktop)]
 #[derive(Clone, Debug)]
 struct Sender {
-    /// The window's title.
+    /// The window's title. macOS names the sender from the bundle instead.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     name: String,
     /// The application's icon, as a PNG.
     icon: Option<Vec<u8>>,

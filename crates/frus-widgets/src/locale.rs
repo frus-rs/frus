@@ -15,13 +15,13 @@
 //!
 //! This module is the missing wire: a [`Locale`], the reference's resolution between what
 //! the reader prefers and what the application supports
-//! ([`resolve`](crate::locale::resolve)), and an ambient scope so any widget can ask
-//! [`of`](crate::locale::of) which one won.
+//! ([`crate::locale::resolve`]), and an ambient scope so any widget can ask
+//! [`crate::locale::of`] which one won.
 //!
 //! # It always answers
 //!
-//! [`of`](crate::locale::of) hands back `en` with nothing installed, the way
-//! [`localizations::of`] hands back English — and it carries the
+//! [`crate::locale::of`] hands back `en` with nothing installed, the way
+//! [`crate::localizations::of`] hands back English — and it carries the
 //! same warning. A default that always works is what makes the feature safe to add and
 //! what would hide the shell forgetting to install one. The guard is not the default; it
 //! is a test that drives the shell.
