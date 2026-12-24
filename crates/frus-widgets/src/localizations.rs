@@ -12,11 +12,11 @@
 //!
 //! The reference's answer is `MaterialLocalizations`, reached from the tree. This is the
 //! same idea with this framework's ambient-scope idiom (the one [`MediaQuery`] uses): a
-//! table is installed for the thread, and [`of`](crate::localizations::of) hands out whatever is in force.
+//! table is installed for the thread, and [`crate::localizations::of`] hands out whatever is in force.
 //!
 //! # It always answers
 //!
-//! [`of`](crate::localizations::of) never fails. With nothing installed it answers [`English`], which is what every
+//! [`crate::localizations::of`] never fails. With nothing installed it answers [`English`], which is what every
 //! one of those constants said anyway — so nothing breaks, and an application that says
 //! nothing is exactly where it was.
 //!
@@ -34,7 +34,7 @@
 //! # The languages it has
 //!
 //! [`English`], [`French`], [`German`], [`Spanish`], [`Japanese`], [`Thai`] and
-//! [`Vietnamese`] (milestone 813) — [`LANGUAGES`](crate::localizations::LANGUAGES). [`for_locale`](crate::localizations::for_locale) picks one by language, so
+//! [`Vietnamese`] (milestone 813) — [`crate::localizations::LANGUAGES`]. [`crate::localizations::for_locale`] picks one by language, so
 //! `es-MX` gets Spanish and a language not on the list gets English, and the shell installs
 //! it for an application that gives no table of its own: listing a language in the
 //! application's supported locales is all it takes.
