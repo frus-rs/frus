@@ -1,0 +1,97 @@
+name: Hot-reload engine
+
+# Builds the hot-reload engine (`dx`, at the revision `crates/frus-cli/src/hot.rs` pins) for each
+# system, so that a developer downloads it instead of compiling it for twenty minutes.
+#
+# A pull request that changes the revision, or this file, builds it. The archives are then
+# published by hand, once, and `ENGINE_BUILDS` in `hot.rs` takes their SHA-256, in the same pull
+# request (`<rev>` is the revision's first seven characters):
+#
+#     gh run download <run id> --dir engine --pattern 'dx-*' --merge-multiple
+#     (cd engine && sha256sum *)
+#     gh release create dx-<rev> engine/* --latest=false --title "Hot-reload engine <rev>"
+#
+# A system with no archive, or whose archive does not run, compiles the engine as before.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/engine.yml
+      - crates/frus-cli/src/hot.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  revision:
+    name: Is there anything to build?
+    runs-on: ubuntu-latest
+    outputs:
+      rev: ${{ steps.read.outputs.rev }}
+      build: ${{ steps.read.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rev=$(sed -n 's/^const ENGINE_REV: &str = "\([0-9a-f]\{40\}\)";$/\1/p' crates/frus-cli/src/hot.rs)
+          test -n "$rev"
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          # Published already: `hot.rs` changed elsewhere, and nothing is built.
+          if gh release view "dx-${rev:0:7}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    needs: revision
+    if: needs.revision.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The names are Rust's own (`std::env::consts`), which `hot.rs` asks for. Linux on the
+        # oldest image there is: a program linked with a newer glibc does not start on an older.
+        include:
+          - { name: windows-x86_64, runner: windows-latest }
+          - { name: linux-x86_64, runner: ubuntu-22.04 }
+          - { name: linux-aarch64, runner: ubuntu-22.04-arm }
+          - { name: macos-aarch64, runner: macos-latest }
+          - { name: macos-x86_64, runner: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    env:
+      REV: ${{ needs.revision.outputs.rev }}
+    steps:
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          cargo install --locked --git https://github.com/KalybosPro/dioxus --rev "$REV" \
+            --root engine dioxus-cli
+      - name: Pack
+        run: |
+          short=${REV:0:7}
+          mkdir pack
+          cp engine/bin/dx* pack/
+          for licence in LICENSE-MIT LICENSE-APACHE; do
+            curl --fail --silent --show-error --location --output "pack/$licence" \
+              "https://raw.githubusercontent.com/KalybosPro/dioxus/$REV/$licence"
+          done
+          pack/dx --version
+          tar -czf "dx-$short-${{ matrix.name }}.tar.gz" -C pack .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dx-${{ matrix.name }}
+          path: dx-*.tar.gz
+          if-no-files-found: error
