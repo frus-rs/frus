@@ -1,4 +1,4 @@
-# Milestone 1014: a first run that only compiles
+# Milestone 1015: a first run that only compiles
 
 The first `frus run` of a new application waited for everything at once: the crates, the
 hot-reload engine, then the build. Measured on Windows with an empty cargo cache and

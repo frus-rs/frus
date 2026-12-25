@@ -36,7 +36,7 @@ use crate::project::Project;
 const ENGINE_REPO: &str = "https://github.com/KalybosPro/dioxus";
 const ENGINE_REV: &str = "b1cd923bb0c93b2e12f046b34f5c1eb105c77e79";
 
-/// The engine built ahead for each system (milestone 1014), as the `engine.yml` workflow made it:
+/// The engine built ahead for each system (milestone 1015), as the `engine.yml` workflow made it:
 /// the system and the processor, as `std::env::consts` spells them, and the archive's SHA-256.
 /// They are the files of the release `dx-<commit>` of [`ENGINE_REPO`], and change with [`ENGINE_REV`].
 const ENGINE_BUILDS: &[(&str, &str, &str)] = &[
@@ -156,7 +156,7 @@ fn engine_build(
     ))
 }
 
-/// The engine downloaded ready-made (milestone 1014): `Ok(false)` when it is not built for this
+/// The engine downloaded ready-made (milestone 1015): `Ok(false)` when it is not built for this
 /// system. The archive is checked before it is unpacked, and the program must run here before
 /// it is put in its place: an older Linux may lack the C library it was linked with.
 ///
@@ -216,7 +216,7 @@ pub(crate) fn prefetch_engine() -> Result<bool, String> {
     download_engine()
 }
 
-/// The patch engine, installed first if it is missing: downloaded ready-made (milestone 1014),
+/// The patch engine, installed first if it is missing: downloaded ready-made (milestone 1015),
 /// compiled here when it cannot be.
 pub(crate) fn engine() -> Result<PathBuf, String> {
     let root = engine_root();

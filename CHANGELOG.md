@@ -13,7 +13,7 @@ any release may break.
 
 ## [Unreleased]
 
-- **A first run that only compiles** (J1014). `frus create` ends by downloading the new
+- **A first run that only compiles** (J1015). `frus create` ends by downloading the new
   application's dependencies and the hot-reload engine; `--no-fetch` leaves them to the first
   run. The engine is downloaded ready-made, its SHA-256 checked, on Windows, Linux and macOS,
   instead of being compiled for about twenty minutes; a system it is not built for compiles

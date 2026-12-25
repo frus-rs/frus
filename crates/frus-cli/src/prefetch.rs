@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! What the first `frus run` needs, downloaded before it (milestone 1014).
+//! What the first `frus run` needs, downloaded before it (milestone 1015).
 //!
 //! `frus create` ends by downloading the new application's dependencies and the hot-reload
 //! engine, side by side: the first run then compiles, and waits for no download. Only for this
