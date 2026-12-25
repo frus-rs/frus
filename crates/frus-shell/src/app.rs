@@ -7994,6 +7994,9 @@ impl<A: Application> App<A> {
             .ui
             .as_ref()
             .and_then(|ui| ui.focus_hit(self.win.cursor));
+        // Every tap region hears the press, inside it or outside it, focus or none
+        // (milestone 1003).
+        self.tell_tap_regions();
         // A press outside the focused widget tells it so, before the focus moves
         // (milestone 660). One in the tap region around it — a field's own clear button —
         // is not outside it (milestone 959).
@@ -8204,6 +8207,33 @@ impl<A: Application> App<A> {
             }
         }
         self.request_redraw();
+    }
+
+    /// Sends every [`frus_widgets::TapRegion`] its answer to a press at the pointer: its
+    /// `on_tap_inside` when the press is in it or in a region of its group, its
+    /// `on_tap_outside` otherwise (milestone 1003).
+    fn tell_tap_regions(&mut self) {
+        let Some((inside, outside)) = self
+            .win
+            .ui
+            .as_ref()
+            .filter(|ui| !ui.tap_regions().is_empty())
+            .map(|ui| ui.tap_region_split(self.win.cursor))
+        else {
+            return;
+        };
+        let messages: Vec<A::Message> = inside
+            .iter()
+            .filter_map(|&id| {
+                frame_widget(&self.win.tree, &self.win.ui, id).and_then(|w| w.on_tap_inside())
+            })
+            .chain(outside.iter().filter_map(|&id| {
+                frame_widget(&self.win.tree, &self.win.ui, id).and_then(|w| w.on_tap_outside())
+            }))
+            .collect();
+        for message in messages {
+            self.dispatch(message);
+        }
     }
 
     /// Whether the pointer is in the tap region around the focus stop `held` (milestone 959).
@@ -9731,11 +9761,18 @@ impl<A: Application> App<A> {
                 // a target that refuses is not highlighted, so the answer is visible
                 // before the finger lifts rather than after.
                 let payload = source.payload;
+                // Where the finger would be on the copy as it is held: past a drag
+                // boundary, the copy stops and so does the place a drop is looked for.
+                let held = held_rect(source, *start, self.win.cursor);
+                let at = Point::new(
+                    self.win.cursor.x + held.x - (source.rect.x + dx),
+                    self.win.cursor.y + held.y - (source.rect.y + dy),
+                );
                 let candidate = self
                     .win
                     .ui
                     .as_ref()
-                    .and_then(|ui| ui.drop_zone_at(self.win.cursor))
+                    .and_then(|ui| ui.drop_zone_at(at))
                     .filter(|zone| {
                         frame_widget(&self.win.tree, &self.win.ui, zone.id)
                             .is_some_and(|widget| widget.accepts_drag(payload))
@@ -10386,11 +10423,7 @@ impl<A: Application> App<A> {
                 start,
                 moved: true,
                 ..
-            }) => Some(
-                source
-                    .rect
-                    .translate(self.win.cursor.x - start.x, self.win.cursor.y - start.y),
-            ),
+            }) => Some(held_rect(source, *start, self.win.cursor)),
             _ => None,
         }
     }
@@ -10875,8 +10908,10 @@ impl<A: Application> App<A> {
             })
             .unwrap_or_else(|| std::iter::once(source.id.as_u64()).collect());
         let opacity = widget.map(|w| w.drag_ghost_opacity()).unwrap_or(1.0);
-        let dx = self.win.cursor.x - start.x;
-        let dy = self.win.cursor.y - start.y;
+        // Where the copy is held: under the finger, unless a drag boundary stops it.
+        let held = held_rect(source, *start, self.win.cursor);
+        let dx = held.x - source.rect.x;
+        let dy = held.y - source.rect.y;
 
         // What is left behind, faded in place: the item is being carried, not deleted.
         let original: Vec<Primitive> = scene.primitives().to_vec();
@@ -13125,6 +13160,18 @@ fn apply_sheet_requests<Msg>(
     (unplaced, moved)
 }
 
+/// The box a lifted item's copy is held at when the finger that pressed at `start` is at
+/// `cursor`: the item's box moved by the finger's travel, kept inside its drag boundary
+/// when it has one (milestone 1003).
+fn held_rect(source: &frus_widgets::DragSource, start: Point, cursor: Point) -> Rect {
+    let moved = source
+        .rect
+        .translate(cursor.x - start.x, cursor.y - start.y);
+    source.boundary.map_or(moved, |boundary| {
+        frus_widgets::nearest_within_boundary(moved, boundary)
+    })
+}
+
 /// Moves a carried item's press by `shift` — how far its content moved on screen — so that
 /// the ghost, drawn at the content's box plus the finger's travel since the press, stays
 /// under the finger. A lifted item's box, recorded at the press, goes with it.
@@ -15082,6 +15129,7 @@ mod autoscroll_tests {
                 id: WidgetId::from_u64(1),
                 rect: row_then,
                 payload: 7,
+                boundary: None,
             },
             start: pressed,
             moved: true,
@@ -15207,6 +15255,7 @@ mod back_gesture_tests {
             id: WidgetId::from_u64(3),
             rect: Rect::new(-117.0, ROW_TOP, W, ROW_HEIGHT),
             payload: 7,
+            boundary: None,
         }
     }
 
@@ -20158,6 +20207,184 @@ mod focus_change_tests {
             "the other field holds no `on_tap_outside`: {:?}",
             d.app().heard
         );
+    }
+}
+
+#[cfg(test)]
+mod tap_region_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, DragBoundary, DragTarget, Draggable, Flex, Point, TapGroup, TapRegion,
+        TextField, Theme, Widget,
+    };
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        In(u8),
+        Out(u8),
+        FieldOutside,
+        Typed,
+        Dropped,
+    }
+
+    #[derive(Default)]
+    struct Page {
+        heard: Vec<Msg>,
+        field: bool,
+    }
+
+    fn band() -> Container<Msg> {
+        Container::new().width(300.0).height(80.0)
+    }
+
+    impl Application for Page {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) -> Command<Msg> {
+            if message != Msg::Typed {
+                self.heard.push(message);
+            }
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            let group = TapGroup::named("menu");
+            let region = |n: u8| {
+                TapRegion::new(band())
+                    .on_tap_inside(Msg::In(n))
+                    .on_tap_outside(Msg::Out(n))
+            };
+            let mut page = Flex::column().width(300.0).height(400.0);
+            if self.field {
+                page = page
+                    .child(
+                        TextField::new("a")
+                            .on_input(|_| Msg::Typed)
+                            .on_tap_outside(Msg::FieldOutside),
+                    )
+                    .child(TapRegion::new(band()).group(TapGroup::TEXT_FIELD));
+            } else {
+                page = page
+                    .child(region(0).group(group))
+                    .child(region(1).group(group))
+                    .child(region(2))
+                    .child(region(3).enabled(false));
+            }
+            Box::new(page)
+        }
+    }
+
+    fn tap(d: &mut Driver<Page>, at: Point) {
+        d.press(at);
+        d.release(at);
+        d.run(0.05);
+    }
+
+    /// **Regions of one group are one region**: a press in either is inside both, and
+    /// outside the region that stands alone; a press elsewhere is outside them all. A
+    /// disabled region hears nothing. Nothing here holds the focus.
+    #[test]
+    fn a_press_is_inside_its_group_and_outside_the_rest() {
+        let mut d = Driver::new(Page::default(), 300.0, 400.0);
+        d.run(0.2);
+        tap(&mut d, Point::new(150.0, 40.0));
+        assert_eq!(d.app().heard, [Msg::In(0), Msg::In(1), Msg::Out(2)]);
+        tap(&mut d, Point::new(150.0, 200.0));
+        assert_eq!(d.app().heard[3..], [Msg::In(2), Msg::Out(0), Msg::Out(1)]);
+        tap(&mut d, Point::new(150.0, 380.0));
+        assert_eq!(d.app().heard[6..], [Msg::Out(0), Msg::Out(1), Msg::Out(2)]);
+    }
+
+    /// **A region of the text field's group belongs to the focused field**: a press there
+    /// is not outside it, so the field keeps the focus.
+    #[test]
+    fn a_text_field_region_keeps_the_field_focused() {
+        let mut d = Driver::new(
+            Page {
+                field: true,
+                ..Page::default()
+            },
+            300.0,
+            400.0,
+        );
+        d.run(0.2);
+        let field = {
+            let (ui, _) = d.frame_parts().expect("a frame");
+            let id = ui.focusable_ids().next().expect("the field");
+            (id, ui.widget_rect(id).expect("its box"))
+        };
+        let (id, rect) = field;
+        tap(
+            &mut d,
+            Point::new(rect.x + 10.0, rect.y + rect.height / 2.0),
+        );
+        assert_eq!(d.focused(), Some(id), "the field took the focus");
+        tap(&mut d, Point::new(150.0, rect.y + rect.height + 40.0));
+        assert_eq!(
+            d.focused(),
+            Some(id),
+            "a press in the field's region keeps it"
+        );
+        assert!(d.app().heard.is_empty(), "{:?}", d.app().heard);
+        tap(&mut d, Point::new(150.0, 380.0));
+        assert_eq!(d.app().heard, vec![Msg::FieldOutside]);
+    }
+
+    struct Board;
+
+    impl Application for Board {
+        type Message = Msg;
+
+        fn update(&mut self, _message: Msg) -> Command<Msg> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            Box::new(
+                Flex::column()
+                    .width(300.0)
+                    .height(400.0)
+                    .child(DragBoundary::new(
+                        Flex::column().width(300.0).height(200.0).child(
+                            Draggable::new(Container::new().width(50.0).height(50.0)).payload(1),
+                        ),
+                    ))
+                    .child(
+                        DragTarget::new(Container::new().width(300.0).height(200.0))
+                            .on_drop(|_| Msg::Dropped),
+                    ),
+            )
+        }
+    }
+
+    /// **A draggable cannot be carried out of its boundary**: the copy stops at the edge,
+    /// and a target past the edge is not offered the drop.
+    #[test]
+    fn a_drag_boundary_holds_the_carried_copy() {
+        let mut d = Driver::new(Board, 300.0, 400.0);
+        d.run(0.2);
+        let item = {
+            let (ui, _) = d.frame_parts().expect("a frame");
+            let source = ui
+                .drag_source_at(Point::new(25.0, 25.0))
+                .expect("the draggable");
+            assert_eq!(source.boundary.map(|b| b.height), Some(200.0));
+            source.rect
+        };
+        let start = Point::new(item.x + 25.0, item.y + 25.0);
+        d.press(start);
+        d.run(0.05);
+        for step in 1..=10 {
+            let k = step as f32 / 10.0;
+            d.move_to(Point::new(start.x + 600.0 * k, start.y + 300.0 * k));
+            d.run(0.05);
+        }
+        let held = d.carried().expect("carried");
+        assert_eq!((held.x, held.y), (250.0, 150.0), "{held:?}");
+        assert_eq!(d.drag_over(), None, "the target below is out of reach");
+        d.release(Point::new(start.x + 600.0, start.y + 300.0));
+        d.run(0.05);
     }
 }
 

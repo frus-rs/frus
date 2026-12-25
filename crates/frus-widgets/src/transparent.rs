@@ -1026,6 +1026,18 @@ macro_rules! forward_transparent {
                 self.inner.tap_region()
             }
 
+            fn tap_region_spec(&self) -> Option<$crate::TapRegionSpec> {
+                self.inner.tap_region_spec()
+            }
+
+            fn on_tap_inside(&self) -> Option<Msg> {
+                self.inner.on_tap_inside()
+            }
+
+            fn drag_boundary(&self) -> bool {
+                self.inner.drag_boundary()
+            }
+
             fn on_refresh(&self) -> Option<Msg> {
                 self.inner.on_refresh()
             }

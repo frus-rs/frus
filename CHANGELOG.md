@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Tap region groups and `DragBoundary`** (J1003, #603). `TapRegion` hears every press,
+  inside it or outside it, with no focus needed. Regions in the same `TapGroup` act as one,
+  so a menu and its button close together on a press elsewhere. A region in
+  `TapGroup::TEXT_FIELD` keeps the focused field focused. `DragBoundary` keeps every
+  `Draggable` inside it from being carried out: the copy stops at the edge, and so does
+  the search for a drop target.
+
 - **`YearPicker`, `CupertinoSegmentedControl` and `CupertinoLinearActivityIndicator`**
   (J1002, #603). `YearPicker` is the date picker's grid of years on its own, opening on
   the selected year. `CupertinoSegmentedControl` is the outlined Apple-style segmented

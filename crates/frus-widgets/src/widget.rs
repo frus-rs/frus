@@ -740,7 +740,8 @@ pub trait Widget<Msg = crate::callback::Callback> {
     }
 
     /// Message for a **press outside this widget while it holds the focus** (milestone
-    /// 660) — the reference's `onTapOutside`: sent before the press moves the focus.
+    /// 660) — the reference's `onTapOutside`: sent before the press moves the focus. A
+    /// [tap region](Widget::tap_region_spec) hears it without the focus (milestone 1003).
     fn on_tap_outside(&self) -> Option<Msg> {
         None
     }
@@ -2129,6 +2130,26 @@ pub trait Widget<Msg = crate::callback::Callback> {
         false
     }
 
+    /// If the widget is a [`crate::TapRegion`], what it asks of the frame (milestone
+    /// 1003): every press is then inside it or outside it, and the shell sends its
+    /// [`Widget::on_tap_outside`] or [`Widget::on_tap_inside`]. `None` = not a region, or
+    /// a disabled one.
+    fn tap_region_spec(&self) -> Option<crate::TapRegionSpec> {
+        None
+    }
+
+    /// Message for a press inside this [tap region](Widget::tap_region_spec), or inside
+    /// any region of its group (milestone 1003).
+    fn on_tap_inside(&self) -> Option<Msg> {
+        None
+    }
+
+    /// Whether this widget is a [`crate::DragBoundary`]: a draggable inside it cannot be
+    /// carried out of its visible box (milestone 1003).
+    fn drag_boundary(&self) -> bool {
+        false
+    }
+
     /// The message a refresh area dispatches when an armed pull is released. `None` =
     /// the pull is shown but asks for nothing, which is what an area still waiting for
     /// its `on_refresh` looks like.
@@ -3024,6 +3045,15 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn tap_region(&self) -> bool {
         (**self).tap_region()
+    }
+    fn tap_region_spec(&self) -> Option<crate::TapRegionSpec> {
+        (**self).tap_region_spec()
+    }
+    fn on_tap_inside(&self) -> Option<Msg> {
+        (**self).on_tap_inside()
+    }
+    fn drag_boundary(&self) -> bool {
+        (**self).drag_boundary()
     }
     fn on_refresh(&self) -> Option<Msg> {
         (**self).on_refresh()
