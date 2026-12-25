@@ -39,6 +39,11 @@ any release may break.
   `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
   passed a `usize` or `isize` value that does not fit the 32-bit targets.
 
+- **`TextHeightBehavior`** (J1005, #603). A text can drop the line height's extra room
+  above its first line, below its last, or both. A heading with an open line height then
+  sits flush with the top of its box. Set it on one text with
+  `Text::text_height_behavior`, or on a subtree with `TextHeightBehavior::around`.
+
 - **Scroll phases** (J1004, #603). A `ScrollNotificationListener` hears every scroll region
   inside it, however deep. It hears when a scroll starts and ends, each update, and which
   way the user is pushing the content (`ScrollDirection::Forward`, `Reverse` or `Idle`). So

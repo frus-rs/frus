@@ -1162,6 +1162,64 @@ pub fn baseline(size_px: f32, weight: FontWeight, italic: bool) -> f32 {
     baseline
 }
 
+/// The **half-leading** of a line of `style`: the room its line height adds above the
+/// font's ascent, and again below its descent — `(line height - (ascent + descent)) / 2`.
+///
+/// The shaper centres the glyphs in the line box, so this is how far the first line's ascent
+/// sits below the top of its box, and the last line's descent above the bottom of it. It is
+/// what a text height behaviour that keeps the height off the first
+/// ascent or the last descent takes away. Negative when the line height is smaller than the
+/// font: the glyphs then reach past their box.
+///
+/// The ascent and descent are the **font's**, as the shaper reads them for the face the
+/// fallback chain chose for the style, not the bounds of particular glyphs: two texts in
+/// one style trim alike whatever is written in them.
+pub fn half_leading(style: &ResolvedTextStyle) -> f32 {
+    let _ = font_system();
+    let line_h = style.line_height();
+    let key = LeadingKey {
+        size: style.size.to_bits(),
+        line_h: line_h.to_bits(),
+        weight: available_weight(style.weight),
+        italic: available_style(style.italic) == Style::Italic,
+        family: style.family,
+        family_fallback: style.family_fallback,
+    };
+    if let Some(cached) = LEADINGS.lock().expect("leading cache").get(&key) {
+        return *cached;
+    }
+    let mut font_system = font_system().lock().expect("FontSystem lock");
+    let mut buffer = Buffer::new(&mut font_system, Metrics::new(style.size, line_h));
+    let probe = "Hg";
+    let attrs = with_families(Attrs::new(), probe, style.family, style.family_fallback)
+        .weight(Weight(available_weight(style.weight)))
+        .style(available_style(style.italic));
+    buffer.set_text(probe, &attrs, Shaping::Advanced, None);
+    let glyphs = buffer
+        .line_layout(&mut font_system, 0)
+        .and_then(|lines| lines.first())
+        .map(|line| line.max_ascent + line.max_descent)
+        .unwrap_or(style.size);
+    drop(font_system);
+    let half = (line_h - glyphs) / 2.0;
+    LEADINGS.lock().expect("leading cache").insert(key, half);
+    half
+}
+
+/// What a half-leading depends on: the font at its size, and the line height.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LeadingKey {
+    size: u32,
+    line_h: u32,
+    weight: u16,
+    italic: bool,
+    family: Option<frus_core::FontFamily>,
+    family_fallback: &'static [frus_core::FontFamily],
+}
+
+static LEADINGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<LeadingKey, f32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 /// The first baseline of a sequence of styled runs: the **largest** of their
 /// baselines, since they share a line and the tallest ascender sets where it sits.
 pub fn baseline_of_runs(runs: &[TextRun]) -> Option<f32> {
@@ -1885,6 +1943,16 @@ impl TextLayout {
         self
     }
 
+    /// This layout moved **down by `dy`** (up, when negative): every line, and so every
+    /// caret, hit and highlight. For a text drawn above or below the top of its box — one
+    /// whose first line's leading was taken away — so that it is hit where it is drawn.
+    pub fn shifted(mut self, dy: f32) -> Self {
+        for line in &mut self.lines {
+            line.top += dy;
+        }
+        self
+    }
+
     /// Whether the drawn text is a cut of its source.
     fn is_elided(&self) -> bool {
         self.visible < self.source || self.visible < self.chars
@@ -2480,6 +2548,39 @@ mod tests {
             ..plain
         };
         assert!(line_spans_resolved(text, &spaced, Some(width), true).len() >= 2);
+    }
+
+    /// **The half-leading is half of what the line height adds to the font** (milestone
+    /// 1005): it grows by half of each extra pixel of line height, and goes negative when
+    /// the line is shorter than the font.
+    #[test]
+    fn the_half_leading_is_half_the_room_the_line_height_adds() {
+        let at = |height: f32| {
+            half_leading(&ResolvedTextStyle {
+                height: Some(height),
+                ..ResolvedTextStyle::exact(20.0)
+            })
+        };
+        let (open, wide, packed) = (at(2.0), at(3.0), at(0.8));
+        assert!(open > 0.0, "{open}");
+        assert!(
+            ((wide - open) - 10.0).abs() < 0.01,
+            "20 px more line, 10 px more each side"
+        );
+        assert!(packed < 0.0, "{packed}");
+    }
+
+    /// **A layout moved up is hit where it was moved to**: its first caret and the line a
+    /// point falls in both follow it.
+    #[test]
+    fn a_shifted_layout_moves_its_carets_and_hits() {
+        let style = TextStyle::new(16.0).resolved();
+        let layout = TextLayout::in_block("ab", &style, TextBlock::default());
+        let moved = TextLayout::in_block("ab", &style, TextBlock::default()).shifted(-5.0);
+        assert_eq!(moved.caret_rect(1).y, layout.caret_rect(1).y - 5.0);
+        let below = Point::new(1000.0, layout.caret_rect(0).height - 2.0);
+        assert_eq!(layout.position_at(below).offset, 2);
+        assert_eq!(moved.position_at(below).offset, 2);
     }
 
     /// **A layout under a resolved style has that style's leading**: the second line of a

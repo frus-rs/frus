@@ -838,7 +838,7 @@ pub use tabs::{
     TAB_ICON_HEIGHT, TAB_ICON_SIZE, TAB_INDICATOR_PRIMARY, TAB_INDICATOR_SECONDARY,
     TAB_LABEL_PADDING, TAB_START_OFFSET,
 };
-pub use text::Text;
+pub use text::{Text, TextHeightBehavior};
 pub use textinput::word_bounds;
 pub use textinput::{
     FloatingLabelAlignment, FloatingLabelBehavior, TextField, TextFieldStyle, TextFieldVariant,
