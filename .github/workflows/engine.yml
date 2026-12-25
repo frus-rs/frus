@@ -9,7 +9,7 @@ name: Hot-reload engine
 #
 #     gh run download <run id> --dir engine --pattern 'dx-*' --merge-multiple
 #     (cd engine && sha256sum *)
-#     gh release create dx-<rev> engine/* --latest=false --title "Hot-reload engine <rev>"
+#     gh release create dx-<rev> engine/* --repo KalybosPro/dioxus --target <revision> --latest=false --title "Hot-reload engine <rev>"
 #
 # A system with no archive, or whose archive does not run, compiles the engine as before.
 
@@ -44,7 +44,7 @@ jobs:
           test -n "$rev"
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
           # Published already: `hot.rs` changed elsewhere, and nothing is built.
-          if gh release view "dx-${rev:0:7}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if gh release view "dx-${rev:0:7}" --repo KalybosPro/dioxus > /dev/null 2>&1; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"

@@ -36,6 +36,37 @@ use crate::project::Project;
 const ENGINE_REPO: &str = "https://github.com/KalybosPro/dioxus";
 const ENGINE_REV: &str = "b1cd923bb0c93b2e12f046b34f5c1eb105c77e79";
 
+/// The engine built ahead for each system (milestone 1014), as the `engine.yml` workflow made it:
+/// the system and the processor, as `std::env::consts` spells them, and the archive's SHA-256.
+/// They are the files of the release `dx-<commit>` of [`ENGINE_REPO`], and change with [`ENGINE_REV`].
+const ENGINE_BUILDS: &[(&str, &str, &str)] = &[
+    (
+        "linux",
+        "aarch64",
+        "9746f1cbbcbbe4b538553064745c886c30f84594f84d0482af111934a1b6bc4e",
+    ),
+    (
+        "linux",
+        "x86_64",
+        "a82606815deabb9d2b49fe8c7a22acef7a3935eff58bddbfb7dd6dd52ddbd640",
+    ),
+    (
+        "macos",
+        "aarch64",
+        "4edf2940ee943030c5efb9afe34d4425c833c6bfb4dacbc67212d7ba36e08c40",
+    ),
+    (
+        "macos",
+        "x86_64",
+        "8d8a07c377f3bc919ad7662fd630318946e99cb12d5ab6d8587d67dd7c0ce1b6",
+    ),
+    (
+        "windows",
+        "x86_64",
+        "9b4b63e76c1beb28c338d29e62050bb60bd43e008247eec829a4062832859c79",
+    ),
+];
+
 /// The Perl modules OpenSSL's build script loads: Debian's `perl` has them all, while Fedora
 /// splits them into packages of their own that a minimal installation leaves out.
 const OPENSSL_BUILD_PERL_MODULES: [&str; 5] = [
@@ -108,12 +139,95 @@ pub(crate) fn engine_command(engine: &Path) -> Command {
     command
 }
 
-/// The patch engine, installed first if it is missing (a few minutes, once).
+/// Where the engine built for `os` and `arch` is downloaded, and the SHA-256 of the archive.
+/// `None` for a system it is not built for.
+fn engine_build(
+    builds: &[(&str, &str, &'static str)],
+    os: &str,
+    arch: &str,
+) -> Option<(String, &'static str)> {
+    let (_, _, sha256) = builds.iter().find(|(o, a, _)| *o == os && *a == arch)?;
+    let rev = &ENGINE_REV[..7];
+    Some((
+        format!(
+            "https://github.com/KalybosPro/dioxus/releases/download/dx-{rev}/dx-{rev}-{os}-{arch}.tar.gz"
+        ),
+        sha256,
+    ))
+}
+
+/// The engine downloaded ready-made (milestone 1014): `Ok(false)` when it is not built for this
+/// system. The archive is checked before it is unpacked, and the program must run here before
+/// it is put in its place: an older Linux may lack the C library it was linked with.
+///
+/// Nothing locks: each process unpacks in a folder of its own, and the last step is a rename.
+fn download_engine() -> Result<bool, String> {
+    let Some((url, sha256)) =
+        engine_build(ENGINE_BUILDS, std::env::consts::OS, std::env::consts::ARCH)
+    else {
+        return Ok(false);
+    };
+    crate::report::say("Downloading the hot-reload engine (once)…");
+    let exe = engine_path();
+    let part = engine_root().join(format!("part-{}", std::process::id()));
+    let fetched = fetch_engine(&url, sha256, &part, &exe);
+    let _ = std::fs::remove_dir_all(&part);
+    // Another process may have put it there meanwhile, and may be running it.
+    if fetched.is_err() && exe.is_file() {
+        return Ok(true);
+    }
+    fetched.map(|()| true)
+}
+
+fn fetch_engine(url: &str, sha256: &str, part: &Path, exe: &Path) -> Result<(), String> {
+    use crate::setup;
+    let archive = part.join("dx.tar.gz");
+    setup::download_quietly(url, &archive)?;
+    let bytes = std::fs::read(&archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let digest = setup::hex(&setup::sha256(&bytes));
+    if digest != sha256 {
+        return Err(format!(
+            "{url} is not the file frus expects (its SHA-256 is {digest}, not {sha256})"
+        ));
+    }
+    setup::extract(&archive, part)?;
+    let program = part.join(exe.file_name().unwrap_or_default());
+    let runs = Command::new(&program)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !runs {
+        return Err("the engine built ahead does not run on this system".into());
+    }
+    if let Some(dir) = exe.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::rename(&program, exe).map_err(|e| format!("{}: {e}", exe.display()))
+}
+
+/// The engine, if it can be had without compiling it: what `frus create` fetches. `Ok(false)`
+/// when this system has none ready-made.
+pub(crate) fn prefetch_engine() -> Result<bool, String> {
+    if engine_path().is_file() {
+        return Ok(true);
+    }
+    download_engine()
+}
+
+/// The patch engine, installed first if it is missing: downloaded ready-made (milestone 1014),
+/// compiled here when it cannot be.
 pub(crate) fn engine() -> Result<PathBuf, String> {
     let root = engine_root();
     let exe = engine_path();
     if exe.is_file() {
         return Ok(exe);
+    }
+    match download_engine() {
+        Ok(true) => return Ok(exe),
+        Ok(false) => {}
+        Err(error) => crate::report::warn(&format!("{error}; compiling the engine instead")),
     }
     if let Some(missing) = missing_build_requirement() {
         return Err(missing);
@@ -871,6 +985,48 @@ pub(crate) fn platform_flag() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_is_downloaded_for_the_systems_it_is_built_for() {
+        let builds = [("linux", "x86_64", "abc")];
+        let (url, sha256) = engine_build(&builds, "linux", "x86_64").unwrap();
+        let rev = &ENGINE_REV[..7];
+        assert!(
+            url.ends_with(&format!("/dx-{rev}/dx-{rev}-linux-x86_64.tar.gz")),
+            "{url}"
+        );
+        assert_eq!(sha256, "abc");
+        assert_eq!(engine_build(&builds, "linux", "riscv64"), None);
+    }
+
+    #[test]
+    fn every_engine_build_has_a_whole_digest() {
+        for (os, arch, sha256) in ENGINE_BUILDS {
+            assert!(
+                sha256.len() == 64
+                    && sha256
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{os}-{arch}: {sha256}"
+            );
+        }
+    }
+
+    /// An archive that is not the one pinned is refused, and nothing is installed.
+    #[test]
+    fn an_engine_with_another_digest_is_refused() {
+        let dir = std::env::temp_dir().join(format!("frus-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("served.tar.gz");
+        std::fs::write(&archive, b"something else").unwrap();
+        let path = archive.display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        let exe = dir.join("bin").join("dx");
+        let error = fetch_engine(&url, &"0".repeat(64), &dir.join("part"), &exe).unwrap_err();
+        assert!(error.contains("not the file frus expects"), "{error}");
+        assert!(!exe.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Milestone 843: stopping `dx` stops what it started, as the application is `dx`'s child,
     /// in its process group.

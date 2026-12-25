@@ -36,6 +36,8 @@ pub struct Options {
     pub frus_path: Option<PathBuf>,
     /// Whether to make the directory a git repository.
     pub git: bool,
+    /// Whether to download what the first run needs once the files are written (`prefetch`).
+    pub fetch: bool,
     /// `--platforms`: what the application is made for. None: every platform for a new
     /// application; for one that exists, the ones it has. In one that exists, those named are
     /// added to its own.
@@ -1040,6 +1042,7 @@ mod tests {
             org: DEFAULT_ORG.to_string(),
             frus_path: None,
             git: false,
+            fetch: false,
             platforms: None,
             deeplink: None,
             description: None,

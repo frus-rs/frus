@@ -1,0 +1,42 @@
+# Milestone 1014: a first run that only compiles
+
+The first `frus run` of a new application waited for everything at once: the crates, the
+hot-reload engine, then the build. Measured on Windows with an empty cargo cache and
+`frus = "0.8"`:
+
+| step | time | how often |
+|---|---|---|
+| downloading the crates (563 MB) | 1 min 18 s | once per machine |
+| compiling frus and its dependencies | 4 min 37 s | once per application |
+| installing the engine (`cargo install`) | about 20 min (the tool's own estimate) | once per machine |
+
+## Objective
+
+- No download left for the first run on this computer.
+- The engine downloaded, not compiled.
+
+## Decisions
+
+- **The engine built ahead.** `.github/workflows/engine.yml` builds `dx` at the pinned revision
+  for five systems; the archives are the files of the release `dx-<commit>` of the fork, `KalybosPro/dioxus`. Their SHA-256 are
+  in `hot.rs`, not beside the archives, so a file replaced in the release is refused. The
+  program must also answer `--version` before it is put in place: a Linux older than the one it
+  was built on compiles it instead, as does a system with no archive.
+- **`frus create` downloads, never compiles.** It takes the engine only ready-made, and a
+  failure is a warning: the application is written, and the run fetches what is missing.
+- **`cargo tree`, not `cargo fetch`.** `cargo fetch` takes no features, and left out the crates
+  that only `frus/hot-reload` brings. `cargo tree --features frus/hot-reload` downloads them,
+  for this computer's target alone, and writes `Cargo.lock`.
+- **This computer only.** A new application is made for every platform by default; fetching the
+  Android SDK, the NDK and a JDK for each would cost gigabytes to someone writing a desktop
+  application. The first command that builds for a platform still fetches its part.
+- **`frus precache` and two install scripts.** `cargo install` runs nothing after itself, so the
+  engine cannot come with it: the scripts run one, then the other.
+
+## Alternatives
+
+- **Compiling at `frus create`, in the background.** It would take the 4 min 37 s off too, but
+  only with exactly the flags of the run, and a run started meanwhile would wait on it. Left
+  for later.
+- **The digest in a file beside the archive.** It says the download is whole, not that it is the
+  file that was built.

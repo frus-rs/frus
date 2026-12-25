@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **A first run that only compiles** (J1014). `frus create` ends by downloading the new
+  application's dependencies and the hot-reload engine; `--no-fetch` leaves them to the first
+  run. The engine is downloaded ready-made, its SHA-256 checked, on Windows, Linux and macOS,
+  instead of being compiled for about twenty minutes; a system it is not built for compiles
+  it as before. `frus precache` installs it right after the tool, and `scripts/install.sh`
+  and `scripts/install.ps1` install both.
+
 - **`.env` values in every build, and every flavor in one binary** (J1013). A build cargo
   starts on its own (an editor's test button, rust-analyzer, a plain `cargo test`) failed on
   every key of `packages/env`: `#[frus::env]` now reads the plain `.env` files itself when

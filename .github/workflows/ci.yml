@@ -489,7 +489,7 @@ jobs:
 
       - name: Create an application
         run: |
-          cargo run -p frus-cli -- create "$RUNNER_TEMP/my_app" --org com.acme --frus-path "$GITHUB_WORKSPACE"
+          cargo run -p frus-cli -- create "$RUNNER_TEMP/my_app" --org com.acme --frus-path "$GITHUB_WORKSPACE" --no-fetch
           # The workspace's versions, which the cache holds, rather than a fresh resolution.
           cp Cargo.lock "$RUNNER_TEMP/my_app/"
 

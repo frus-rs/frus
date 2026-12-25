@@ -3,7 +3,16 @@
 The `frus` command runs a frus application from start to finish: `frus create` writes one,
 `frus run` starts it on this computer, a phone or a browser, `frus build` makes what you ship,
 `frus test` runs its tests, and whatever a command needs and the machine lacks is installed on
-the way. Install it once with `cargo install frus-cli`.
+the way. Install it once with `cargo install frus-cli`, then `frus precache`, which
+downloads the hot-reload engine; one line does both:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/frus-rs/frus/master/scripts/install.sh | sh   # macOS, Linux
+irm https://raw.githubusercontent.com/frus-rs/frus/master/scripts/install.ps1 | iex        # Windows
+```
+
+`frus create` downloads the new application's dependencies too, so that the first `frus run`
+only compiles.
 
 Underneath, an application stays an ordinary crate: `frus` drives cargo, cargo-apk and
 wasm-bindgen and adds no build system of its own, so `cargo build` and `cargo test` still work.
