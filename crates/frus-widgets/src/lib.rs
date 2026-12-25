@@ -278,6 +278,7 @@ mod swipeactions;
 mod switch;
 mod table;
 mod tabs;
+mod tapregion;
 mod text;
 mod textinput;
 mod textservices;
@@ -569,6 +570,9 @@ pub use frus_macros::Routes;
 /// `plain!`, the opt-out, to keep a literal visible.
 pub use frus_macros::{obfuscate_strings, obfuscated};
 pub use popscope::PopScope;
+pub use tapregion::{
+    nearest_within_boundary, DragBoundary, TapGroup, TapRegion, TapRegionArea, TapRegionSpec,
+};
 
 /// Keeps a single string literal visible inside an `#[obfuscate_strings]` scope — the opt-out.
 ///

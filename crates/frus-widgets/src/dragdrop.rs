@@ -54,6 +54,9 @@ pub struct DragSource {
     pub rect: Rect,
     /// What it carries.
     pub payload: u64,
+    /// The visible box of the nearest enclosing [`crate::DragBoundary`], which the
+    /// carried copy cannot leave (milestone 1003).
+    pub boundary: Option<Rect>,
 }
 
 /// A widget that can be dropped onto, as the shell sees it.
