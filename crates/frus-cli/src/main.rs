@@ -32,6 +32,8 @@ mod devtools;
 mod doctor;
 mod emulators;
 mod env;
+mod env_crypto;
+mod env_package;
 mod fonts;
 mod guides;
 mod hot;
@@ -85,7 +87,7 @@ Usage:
   frus fonts [--locale <tag>]         what a release build keeps of the fonts, and what they weigh
   frus plugins [<platform>]           the plugins in the application's graph, and what they add
   frus plugins stubs [--check]        a plugin's Java, Swift and TypeScript base, from its declaration
-  frus env init|check                 the keys of #[frus::env]: write .env.example, check every flavor
+  frus env <init|build|check|…>       the .env files: example, typed crate, checks, encryption
   frus daemon                         JSON lines for an editor: devices, as they come and go
   frus mcp                            an MCP server: AI agents run, inspect and drive the application
   frus help [<command>]               print this, or a command's options
@@ -328,17 +330,27 @@ Options:
   -h, --help               print this
 ";
 
-const ENV_USAGE: &str = "frus env — the keys the application's #[frus::env] structs read
+const ENV_USAGE: &str = "frus env — the application's .env files and the keys its code reads
 
 Usage:
   frus env init
+  frus env build [--output-dir <name>]
   frus env check [--flavor <name>] [--define <KEY=VALUE>] [--define-from-file <file>]
+  frus env encrypt [<file>…] [--password <password>] [--output <file>]
+  frus env decrypt [<file>…] [--password <password>] [--output <file>] [--force]
 
-The structs are found in src/: each field's key (its name in capitals, or #[key(\"…\")]),
-its type, and whether the build needs it (no #[default(\"…\")], not an Option).
+A build reads .env, then .env.<flavor> (.env.dev or .env.development, .env.prod or
+.env.production, .env.staging, .env.stage or .env.stg), each as its encrypted copy
+.env.<flavor>.encrypted when the plain file is not there.
 
-`frus env init` writes .env.example, every key with no value, and adds to .gitignore what
-keeps .env and .env.<flavor> out of the repository. Run it again when the keys change.
+`frus env init` writes .env.example: the keys of the #[frus::env] structs in src/ and of the
+.env files, with no value, and examples of the syntax. It adds to .gitignore what keeps the
+.env files out of the repository and lets the encrypted copies in. Run it again when the keys
+change.
+
+`frus env build` writes packages/env (or packages/<name>), a crate that reads every key of the
+.env files: `env::get().api_url`, every value obfuscated in the binary. The application's
+Cargo.toml gets the dependency. Run it again when the keys change.
 
 `frus env check` gives every flavor the values its build would get (the flavor's defines,
 .env, .env.<flavor>, then what the line adds) and names each required key none gives and
@@ -347,6 +359,14 @@ every flavor declared in Cargo.toml, or the build without a flavor when there is
 CI, give what the repository leaves out:
 
   frus env check --flavor prod --define-from-file \"$RUNNER_TEMP/prod.env\"
+
+`frus env encrypt` writes <file>.encrypted for each file (all the plain .env files when none
+is named), with a password asked twice: PBKDF2-HMAC-SHA256 and AES-256-GCM. The plain files
+stay. `frus env decrypt` writes them back (the .encrypted files when none is named), and
+--force replaces a plain file that is there. The password comes from --password, from the
+FRUS_ENV_PASSWORD variable (CI, an editor's runs), or is asked without being shown; --password
+leaves it in the shell's history. A build that reads an encrypted file takes it from
+FRUS_ENV_PASSWORD, or asks it once.
 ";
 
 const DEVICES_USAGE: &str = "\
@@ -1104,7 +1124,89 @@ fn parse_env(args: std::vec::IntoIter<OsString>) -> Result<Command, String> {
             }
             Ok(Command::Env(env::Action::Check(variant)))
         }
-        Some(other) => Err(format!("frus env takes `init` or `check`, not `{other}`")),
+        Some(sub @ ("encrypt" | "decrypt")) => {
+            let sub = sub.to_string();
+            let mut parsed = env::CryptoArgs::default();
+            while let Some(arg) = args.next() {
+                let text = arg.to_string_lossy().into_owned();
+                let (flag, inline) = match text.split_once('=') {
+                    Some((flag, value)) if flag.starts_with("--") => {
+                        (flag.to_string(), Some(value.to_string()))
+                    }
+                    _ => (text.clone(), None),
+                };
+                let mut value = |flag: &str| match &inline {
+                    Some(value) => Ok(value.clone()),
+                    None => args
+                        .next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or_else(|| format!("{flag} needs a value")),
+                };
+                match flag.as_str() {
+                    "-h" | "--help" => return Ok(Command::EnvHelp),
+                    "-p" | "--password" => {
+                        let password = value("--password")?;
+                        set_once(&mut parsed.password, password, "--password")?;
+                    }
+                    "-o" | "--output" => {
+                        let output = PathBuf::from(value("--output")?);
+                        set_once(&mut parsed.output, output, "--output")?;
+                    }
+                    "--force" if sub == "decrypt" && inline.is_none() => parsed.force = true,
+                    other if other.starts_with('-') && other.len() > 1 => {
+                        return Err(format!(
+                            "frus env {sub} takes files, --password and --output{}, not `{other}`",
+                            if sub == "decrypt" { " and --force" } else { "" }
+                        ))
+                    }
+                    _ => parsed.files.push(PathBuf::from(arg)),
+                }
+            }
+            if parsed.output.is_some() && parsed.files.len() != 1 {
+                return Err(format!(
+                    "--output names the output of one file: give frus env {sub} that one file"
+                ));
+            }
+            Ok(Command::Env(if sub == "encrypt" {
+                env::Action::Encrypt(parsed)
+            } else {
+                env::Action::Decrypt(parsed)
+            }))
+        }
+        Some("build") => {
+            let mut output_dir = None;
+            while let Some(arg) = args.next() {
+                let text = arg.to_string_lossy().into_owned();
+                let (flag, inline) = match text.split_once('=') {
+                    Some((flag, value)) if flag.starts_with("--") => {
+                        (flag.to_string(), Some(value.to_string()))
+                    }
+                    _ => (text.clone(), None),
+                };
+                match flag.as_str() {
+                    "-h" | "--help" => return Ok(Command::EnvHelp),
+                    "--output-dir" => {
+                        let name = match inline {
+                            Some(value) => value,
+                            None => args
+                                .next()
+                                .and_then(|value| value.into_string().ok())
+                                .ok_or_else(|| "--output-dir needs a value".to_string())?,
+                        };
+                        set_once(&mut output_dir, name, "--output-dir")?;
+                    }
+                    other => {
+                        return Err(format!("frus env build takes --output-dir, not `{other}`"))
+                    }
+                }
+            }
+            let name = output_dir.unwrap_or_else(|| env::PACKAGE.to_string());
+            env::check_package_name(&name)?;
+            Ok(Command::Env(env::Action::Build(name)))
+        }
+        Some(other) => Err(format!(
+            "frus env takes `init`, `check`, `build`, `encrypt` or `decrypt`, not `{other}`"
+        )),
     }
 }
 
@@ -1580,7 +1682,64 @@ mod tests {
         assert!(parse(args("env init x")).unwrap_err().contains("no `x`"));
         assert!(parse(args("env print"))
             .unwrap_err()
-            .contains("`init` or `check`"));
+            .contains("`init`, `check`, `build`, `encrypt` or `decrypt`"));
+        // Milestones 1011 and 1012.
+        assert_eq!(
+            parse(args("env build")),
+            Ok(Command::Env(env::Action::Build("env".into())))
+        );
+        assert_eq!(
+            parse(args("env build --output-dir=app-env")),
+            Ok(Command::Env(env::Action::Build("app-env".into())))
+        );
+        assert!(parse(args("env build --output-dir type"))
+            .unwrap_err()
+            .contains("taken"));
+        assert!(parse(args("env build --output-dir a --output-dir b"))
+            .unwrap_err()
+            .contains("--output-dir"));
+        assert!(parse(args("env build x")).unwrap_err().contains("not `x`"));
+        assert_eq!(
+            parse(args("env encrypt")),
+            Ok(Command::Env(env::Action::Encrypt(
+                env::CryptoArgs::default()
+            )))
+        );
+        assert_eq!(
+            parse(args(
+                "env encrypt .env.prod --password=s3cret-pass -o prod.enc"
+            )),
+            Ok(Command::Env(env::Action::Encrypt(env::CryptoArgs {
+                files: vec![".env.prod".into()],
+                password: Some("s3cret-pass".into()),
+                output: Some("prod.enc".into()),
+                force: false,
+            })))
+        );
+        assert_eq!(
+            parse(args(
+                "env decrypt --force -p s3cret-pass .env.encrypted .env.dev.encrypted"
+            )),
+            Ok(Command::Env(env::Action::Decrypt(env::CryptoArgs {
+                files: vec![".env.encrypted".into(), ".env.dev.encrypted".into()],
+                password: Some("s3cret-pass".into()),
+                output: None,
+                force: true,
+            })))
+        );
+        assert!(parse(args("env encrypt --force"))
+            .unwrap_err()
+            .contains("not `--force`"));
+        assert!(parse(args("env decrypt --output x"))
+            .unwrap_err()
+            .contains("one file"));
+        assert!(parse(args("env encrypt a b -o x"))
+            .unwrap_err()
+            .contains("one file"));
+        assert!(parse(args("env encrypt --password"))
+            .unwrap_err()
+            .contains("needs a value"));
+        assert_eq!(parse(args("env decrypt --help")), Ok(Command::EnvHelp));
         assert_eq!(
             parse(args("plugins stubs")),
             Ok(Command::PluginStubs { check: false })
