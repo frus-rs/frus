@@ -903,6 +903,26 @@ pub(crate) fn download(url: &str, file: &Path) -> Result<(), String> {
     .map_err(|e| format!("could not download {url}: {e}"))
 }
 
+/// [`download`] with no progress bar, for one that runs beside another program's output.
+pub(crate) fn download_quietly(url: &str, file: &Path) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    cargo::run(
+        Command::new("curl")
+            .args([
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--output",
+            ])
+            .arg(file)
+            .arg(url),
+    )
+    .map_err(|e| format!("could not download {url}: {e}"))
+}
+
 /// Unpacks a `.zip` or `.tar.gz` into `dir`, with the system's own tool.
 pub(crate) fn extract(archive: &Path, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

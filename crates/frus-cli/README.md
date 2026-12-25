@@ -6,7 +6,8 @@ them on any device, and builds what you ship.
 
 ```sh
 cargo install frus-cli
-frus create my_app
+frus precache             # the hot-reload engine, now rather than at the first run
+frus create my_app        # downloads its dependencies too (--no-fetch does not)
 cd my_app
 frus run                  # on this computer
 frus run -d android       # on the connected phone
@@ -17,6 +18,7 @@ frus run -d web           # in a browser
 |---|---|
 | `frus` | the workbench: devices, runs with their log and hot reload, builds, the doctor |
 | `frus create <dir>` | writes a new application |
+| `frus precache` | installs the hot-reload engine ahead of the first run |
 | `frus devices` | lists what the application can run on now |
 | `frus run [-d <device>]` | builds it, starts it there, and shows its log in the terminal |
 | `frus build apk\|web\|desktop` | builds what you ship, in release, its fonts cut to the characters it can show |

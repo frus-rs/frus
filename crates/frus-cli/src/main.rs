@@ -48,6 +48,7 @@ mod permissions;
 mod platforms;
 mod plugins;
 mod png;
+mod prefetch;
 mod process;
 mod project;
 mod report;
@@ -79,6 +80,7 @@ Usage:
   frus run [options] [-- <args>]      build it, start it on a device, show its log
   frus build <target> [options]       build what you ship: apk, appbundle, web, desktop,
                                       installer; in release
+  frus precache                       install the hot-reload engine now, not at the first run
   frus doctor [-v] [--fix]            what this machine has for frus, and what it lacks
   frus emulators [--launch <id>|--create]  the emulators: list, start, make
   frus clean                          delete the application's builds
@@ -416,6 +418,8 @@ Options:
                            in Java, Swift, JavaScript and Rust)
       --frus-path <dir>    build against a checkout of frus, not the published crates
       --no-git             do not make the directory a git repository
+      --no-fetch           do not download the dependencies and the hot-reload
+                           engine now: the first run fetches them
   -h, --help               print this
 
 Examples:
@@ -441,6 +445,8 @@ enum Command {
     Daemon,
     Mcp,
     McpHelp,
+    /// `frus precache`: the hot-reload engine, installed ahead of the first run.
+    Precache,
     Doctor(doctor::Options),
     DoctorHelp,
     Emulators(emulators::Action),
@@ -529,6 +535,7 @@ fn main() -> ExitCode {
             print!("{MCP_USAGE}");
             ExitCode::SUCCESS
         }
+        Ok(Command::Precache) => outcome(prefetch::precache().map(|()| ExitCode::SUCCESS)),
         Ok(Command::Doctor(options)) => doctor::doctor(options),
         Ok(Command::Emulators(action)) => outcome(emulators::emulators(action)),
         Ok(Command::Clean) => outcome(clean::clean()),
@@ -570,6 +577,10 @@ fn main() -> ExitCode {
         }
         Ok(Command::Create(options)) => match create::create(&options) {
             Ok(created) => {
+                // Not for an application that was there: it is only given its missing files.
+                if options.fetch && !created.existing {
+                    prefetch::application(&created.dir);
+                }
                 print!("{}", report(&created));
                 ExitCode::SUCCESS
             }
@@ -708,6 +719,10 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
             Some("--fix") => Ok(Command::Analyze { fix: true }),
             Some(other) => Err(format!("frus analyze has no option `{other}`")),
         },
+        Some("precache") => match args.next().as_ref().and_then(|a| a.to_str()) {
+            None => Ok(Command::Precache),
+            Some(other) => Err(format!("frus precache takes no `{other}`")),
+        },
         Some("clean") => match args.next().as_ref().and_then(|a| a.to_str()) {
             None => Ok(Command::Clean),
             Some(other) => Err(format!("frus clean takes no `{other}`")),
@@ -805,6 +820,7 @@ fn parse_create(args: impl Iterator<Item = OsString>) -> Result<Command, String>
     let mut org = None;
     let mut frus_path = None;
     let mut git = true;
+    let mut fetch = true;
     let mut platforms = None;
     let mut deeplink = None;
     let mut description = None;
@@ -833,6 +849,7 @@ fn parse_create(args: impl Iterator<Item = OsString>) -> Result<Command, String>
             "--org" => set_once(&mut org, value(flag)?, flag)?,
             "--frus-path" => set_once(&mut frus_path, PathBuf::from(value(flag)?), flag)?,
             "--no-git" if inline.is_none() => git = false,
+            "--no-fetch" if inline.is_none() => fetch = false,
             "--platforms" => set_once(&mut platforms, platforms::parse_list(&value(flag)?)?, flag)?,
             "--deeplink" => set_once(
                 &mut deeplink,
@@ -855,6 +872,7 @@ fn parse_create(args: impl Iterator<Item = OsString>) -> Result<Command, String>
         org: org.unwrap_or_else(|| DEFAULT_ORG.to_string()),
         frus_path,
         git,
+        fetch,
         platforms,
         deeplink,
         description,
@@ -1724,6 +1742,9 @@ mod tests {
         assert_eq!(parse(args("emulators --help")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("help emulators")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("clean")), Ok(Command::Clean));
+        assert_eq!(parse(args("precache")), Ok(Command::Precache));
+        assert!(parse(args("precache web")).is_err());
+        assert!(!create_options("create app --no-fetch").fetch);
         assert_eq!(
             parse(args("plugins")),
             Ok(Command::Plugins(plugins::Platform::Android))
@@ -1906,6 +1927,7 @@ mod tests {
                 org: "com.example".into(),
                 frus_path: None,
                 git: true,
+                fetch: true,
                 platforms: None,
                 deeplink: None,
                 description: None,
