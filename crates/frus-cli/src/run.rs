@@ -250,9 +250,7 @@ fn run_session(options: &RunOptions) -> Result<ExitCode, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut project = Project::find(&here)?;
     // The flavor, the defines and the version, given to every build this run makes.
-    options.variant.apply(options.mode, &mut project, &here)?;
-    crate::variant::export(&project);
-    crate::variant::say_env_files(&project);
+    crate::variant::prepare(&options.variant, options.mode, &mut project, &here)?;
     let project = project;
     let devices = devices::discover();
     let wanted = options.devices.first().map(String::as_str);

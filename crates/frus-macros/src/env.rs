@@ -26,6 +26,8 @@
 //! The parsing is a handful of `const fn`s in a hidden module beside the struct, used by the
 //! checks and the values alike, so what compiles is what reads.
 
+use std::path::Path;
+
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
@@ -35,22 +37,60 @@ use syn::{Attribute, Fields, GenericArgument, ItemStruct, LitStr, PathArguments,
 /// The variable a key is read from, unless the struct says otherwise.
 const PREFIX: &str = "FRUS_DEFINE_";
 
-/// `#[frus::env]`, `#[frus::env(prefix = "…")]`, `#[frus::env(obfuscate)]`.
+/// The variable frus sets in every build it starts, beside the defines: a build without it is
+/// one cargo started on its own (an editor's test button, rust-analyzer), and `#[frus::env]`
+/// then reads the `.env` files itself (milestone 1013).
+const BY_FRUS: &str = "FRUS_DEFINES";
+
+/// The variables a flavor's values are read from, in a build that holds every flavor's
+/// (milestone 1013): `FRUS_FLAVOR_3_dev_DEFINE_<KEY>`. The name's length keeps two flavors'
+/// variables apart whatever their names hold.
+pub(crate) fn flavor_prefix(flavor: &str) -> String {
+    format!("FRUS_FLAVOR_{}_{flavor}_DEFINE_", flavor.len())
+}
+
+/// What frus sets when it gives a flavor's values: [`flavor_prefix`] with `DEFINES` for
+/// `DEFINE_`, a name no key's variable can have.
+pub(crate) fn flavor_marker(flavor: &str) -> String {
+    format!("FRUS_FLAVOR_{}_{flavor}_DEFINES", flavor.len())
+}
+
+/// `#[frus::env]`, `#[frus::env(prefix = "…")]`, `#[frus::env(flavor = "…")]`,
+/// `#[frus::env(obfuscate)]`.
 struct Args {
-    prefix: String,
+    /// `prefix = "…"`: variables of the struct's own, which frus does not set.
+    prefix: Option<String>,
+    /// `flavor = "…"` (milestone 1013): the values of that flavor, whichever the build is.
+    flavor: Option<String>,
     /// `obfuscate` or `obfuscate = true` (milestone 967): every text field is obfuscated.
     obfuscate: bool,
 }
 
 impl Parse for Args {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut prefix = PREFIX.to_string();
+        let mut prefix = None;
+        let mut flavor = None;
         let mut obfuscate = false;
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
             if name == "prefix" {
                 input.parse::<Token![=]>()?;
-                prefix = input.parse::<LitStr>()?.value();
+                prefix = Some(input.parse::<LitStr>()?.value());
+            } else if name == "flavor" {
+                input.parse::<Token![=]>()?;
+                let lit = input.parse::<LitStr>()?;
+                let value = lit.value();
+                if value.is_empty()
+                    || !value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "a flavor's name is letters, digits, `_` and `-`",
+                    ));
+                }
+                flavor = Some(value);
             } else if name == "obfuscate" {
                 obfuscate = if input.peek(Token![=]) {
                     input.parse::<Token![=]>()?;
@@ -61,15 +101,180 @@ impl Parse for Args {
             } else {
                 return Err(syn::Error::new(
                     name.span(),
-                    "frus::env takes `prefix = \"…\"` and `obfuscate`",
+                    "frus::env takes `prefix = \"…\"`, `flavor = \"…\"` and `obfuscate`",
                 ));
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
-        Ok(Args { prefix, obfuscate })
+        if prefix.is_some() && flavor.is_some() {
+            return Err(input.error(
+                "frus::env takes `prefix` or `flavor`, not both: a flavor's variables are frus's",
+            ));
+        }
+        Ok(Args {
+            prefix,
+            flavor,
+            obfuscate,
+        })
     }
+}
+
+/// Where a struct's values come from.
+struct Source {
+    /// The variables' prefix: `FRUS_DEFINE_`, a flavor's, or the struct's own.
+    prefix: String,
+    /// `flavor = "…"`.
+    flavor: Option<String>,
+    /// The variable whose presence says frus gave the values; `None` for a prefix of the
+    /// struct's own.
+    marker: Option<String>,
+    /// The `.env` files read when frus did not give the values; `None` when it did, or for a
+    /// prefix of the struct's own.
+    files: Option<Files>,
+}
+
+/// The project's `.env` files, read by the macro (milestone 1013).
+struct Files {
+    /// Every value, a later file's winning.
+    values: Vec<(String, String)>,
+    /// The files read, as paths for `include_bytes!` (so cargo builds again when one changes)
+    /// and as names for the messages.
+    read: Vec<(std::path::PathBuf, String)>,
+    /// The flavor whose file was looked for, if any.
+    flavor: Option<String>,
+}
+
+impl Source {
+    fn new(args: &Args) -> syn::Result<Source> {
+        if let Some(prefix) = &args.prefix {
+            return Ok(Source {
+                prefix: prefix.clone(),
+                flavor: None,
+                marker: None,
+                files: None,
+            });
+        }
+        let (prefix, marker) = match &args.flavor {
+            Some(flavor) => (flavor_prefix(flavor), flavor_marker(flavor)),
+            None => (PREFIX.to_string(), BY_FRUS.to_string()),
+        };
+        let files = if std::env::var_os(&marker).is_some() {
+            None
+        } else {
+            let flavor = args
+                .flavor
+                .clone()
+                .or_else(|| std::env::var("FRUS_FLAVOR").ok().filter(|f| !f.is_empty()));
+            let root = application_root().map_err(|e| syn::Error::new(Span::call_site(), e))?;
+            Some(read_files(&root, flavor).map_err(|e| syn::Error::new(Span::call_site(), e))?)
+        };
+        Ok(Source {
+            prefix,
+            flavor: args.flavor.clone(),
+            marker: Some(marker),
+            files,
+        })
+    }
+
+    /// The value the files give `key`, when the macro read them.
+    fn file_value(&self, key: &str) -> Option<String> {
+        let files = self.files.as_ref()?;
+        files
+            .values
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// What makes cargo build the struct again: the marker and the flavor, read with
+    /// `option_env!`, and the files read, with `include_bytes!`. Evaluated at compile time, they
+    /// leave no byte in the binary.
+    fn tracking(&self) -> TokenStream {
+        let Some(marker) = &self.marker else {
+            return TokenStream::new();
+        };
+        let mut tokens = quote! {
+            const _: ::core::option::Option<&str> = ::core::option_env!(#marker);
+        };
+        if self.flavor.is_none() {
+            tokens.extend(quote! {
+                const _: ::core::option::Option<&str> = ::core::option_env!("FRUS_FLAVOR");
+            });
+        }
+        for (path, _) in self.files.iter().flat_map(|f| &f.read) {
+            let path = path.to_string_lossy();
+            tokens.extend(quote! { const _: &[u8] = ::core::include_bytes!(#path); });
+        }
+        tokens
+    }
+}
+
+/// The folder of the application whose `.env` files the struct reads: the crate's own, or for
+/// the crate `frus env build` writes (`packages/env`, its manifest marked), the application's
+/// two folders up.
+fn application_root() -> Result<std::path::PathBuf, String> {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or("frus::env: CARGO_MANIFEST_DIR is not set: build with cargo or frus")?;
+    let generated = std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|manifest| {
+        manifest
+            .lines()
+            .any(|line| line.trim() == "[package.metadata.frus.env]")
+    });
+    Ok(match (generated, dir.parent().and_then(Path::parent)) {
+        (true, Some(root)) => root.to_path_buf(),
+        _ => dir,
+    })
+}
+
+/// Reads `.env`, then the flavor's file, as frus reads them (the same `dotenv.rs`). Only plain
+/// files: an encrypted one, and a flavor's `defines` table, are frus's to read.
+fn read_files(root: &Path, flavor: Option<String>) -> Result<Files, String> {
+    let mut values: Vec<(String, String)> = Vec::new();
+    let mut read = Vec::new();
+    let mut slots = vec![vec![".env".to_string()]];
+    if let Some(flavor) = &flavor {
+        slots.push(
+            crate::dotenv::flavor_spellings(flavor)
+                .into_iter()
+                .map(|name| format!(".env.{name}"))
+                .collect(),
+        );
+    }
+    for names in slots {
+        let present: Vec<&String> = names.iter().filter(|n| root.join(n).is_file()).collect();
+        if present.len() > 1 {
+            return Err(format!(
+                "frus::env: {} are both there, and a flavor reads one file: keep one",
+                present
+                    .iter()
+                    .map(|n| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ));
+        }
+        let Some(name) = present.first() else {
+            continue;
+        };
+        let path = root.join(name);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("frus::env: {}: {e}", path.display()))?;
+        let pairs = crate::dotenv::defines_from_env_after(&text, &values)
+            .map_err(|e| format!("frus::env: {name}: {e}"))?;
+        for (key, value) in pairs {
+            values.retain(|(k, _)| *k != key);
+            values.push((key, value));
+        }
+        read.push((path, name.to_string()));
+    }
+    Ok(Files {
+        values,
+        read,
+        flavor,
+    })
 }
 
 /// What a field holds, as far as reading it goes.
@@ -124,6 +329,9 @@ struct Field {
     vis: syn::Visibility,
     /// Stored encrypted, decrypted on first access (milestone 967).
     obfuscate: bool,
+    /// The value the `.env` files give it, read by the macro in a build cargo started on its
+    /// own (milestone 1013); the variable, when set, wins.
+    fallback: Option<String>,
 }
 
 impl Field {
@@ -325,6 +533,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         ));
     };
 
+    let source = Source::new(&args)?;
     let mut fields = Vec::new();
     for field in named.named.iter_mut() {
         let ident = field.ident.clone().expect("named field");
@@ -392,6 +601,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
                  text in a binary, not the bytes of a number or a boolean",
             ));
         }
+        let fallback = source.file_value(&key);
         fields.push(Field {
             ident,
             ty: field.ty.clone(),
@@ -402,21 +612,21 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
             vis: field.vis.clone(),
             // `obfuscate` on the struct covers its text fields; its numbers stay constants.
             obfuscate: marked || (args.obfuscate && kind.text()),
+            fallback,
         });
     }
 
     let name = &strukt.ident;
     let helpers = format_ident!("__frus_env_{}", name);
-    let prefix = &args.prefix;
-
-    let checks = fields.iter().map(|f| check(f, prefix, &helpers));
+    let checks = fields.iter().map(|f| check(f, &source, &helpers));
     let constants = fields
         .iter()
         .filter(|f| f.constant())
-        .map(|f| constant(f, prefix, &helpers));
+        .map(|f| constant(f, &source, &helpers));
+    let tracking = source.tracking();
     let values = fields.iter().map(|f| {
         let ident = &f.ident;
-        let value = runtime(f, prefix, &helpers);
+        let value = runtime(f, &source, &helpers);
         quote! { #ident: #value }
     });
 
@@ -512,6 +722,8 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
             }
         }
 
+        #tracking
+
         #(#checks)*
 
         impl #name {
@@ -528,27 +740,76 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
 }
 
 /// The variable `field` is read from.
-fn variable(field: &Field, prefix: &str) -> LitStr {
-    LitStr::new(&format!("{prefix}{}", field.key), Span::call_site())
+fn variable(field: &Field, source: &Source) -> LitStr {
+    LitStr::new(
+        &format!("{}{}", source.prefix, field.key),
+        Span::call_site(),
+    )
 }
 
-/// `option_env!` of the field's variable, as tokens.
-fn read(field: &Field, prefix: &str) -> TokenStream {
-    let variable = variable(field, prefix);
-    quote! { ::core::option_env!(#variable) }
+/// The field's text, an `Option<&'static str>` a `const` can read, as tokens: `option_env!` of
+/// its variable, else the value the `.env` files give it when the macro read them.
+fn read(field: &Field, source: &Source) -> TokenStream {
+    let variable = variable(field, source);
+    match &field.fallback {
+        None => quote! { ::core::option_env!(#variable) },
+        Some(value) => quote! {
+            match ::core::option_env!(#variable) {
+                ::core::option::Option::Some(s) => ::core::option::Option::Some(s),
+                ::core::option::Option::None => ::core::option::Option::Some(#value),
+            }
+        },
+    }
 }
 
 /// The message of a key that is not given.
-fn missing(field: &Field, prefix: &str) -> LitStr {
+fn missing(field: &Field, source: &Source) -> LitStr {
     let key = &field.key;
-    let text = if prefix == PREFIX {
-        format!(
-            "frus::env: `{key}` is not given. Give it with a line `{key}=…` in the project's \
-             `.env` (or `.env.<flavor>`), with `frus run --define {key}=…` (or `frus build`), \
-             or in a flavor's `defines`; or write `#[default(\"…\")]` on the field"
-        )
-    } else {
-        format!("frus::env: `{prefix}{key}` is not set when the crate is compiled")
+    let text = match (&source.marker, &source.files) {
+        (None, _) => format!(
+            "frus::env: `{}{key}` is not set when the crate is compiled",
+            source.prefix
+        ),
+        // Cargo built on its own: the macro read the plain files, and only them.
+        (Some(_), Some(files)) => {
+            let read = if files.read.is_empty() {
+                "no `.env` file is there".to_string()
+            } else {
+                format!(
+                    "{} does not give it",
+                    files
+                        .read
+                        .iter()
+                        .map(|(_, name)| format!("`{name}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                )
+            };
+            let file = match &files.flavor {
+                Some(flavor) => format!("`.env.{flavor}` or `.env`"),
+                None => "`.env`".to_string(),
+            };
+            format!(
+                "frus::env: `{key}` is not given. Cargo built this crate without frus, so \
+                 #[frus::env] read the plain `.env` files itself, and {read}. Add a line \
+                 `{key}=…` to {file}, or build with `frus run` / `frus build` / `frus test`, which \
+                 also read the encrypted files and the flavors' `defines`; or write \
+                 `#[default(\"…\")]` on the field"
+            )
+        }
+        (Some(_), None) => match &source.flavor {
+            Some(flavor) => format!(
+                "frus::env: `{key}` is not given for the flavor `{flavor}`. Give it with a line \
+                 `{key}=…` in `.env.{flavor}` (or `.env`), or in the flavor's `defines`, then \
+                 run `frus env build` again"
+            ),
+            None => format!(
+                "frus::env: `{key}` is not given. Give it with a line `{key}=…` in the \
+                 project's `.env` (or `.env.<flavor>`), with `frus run --define {key}=…` (or \
+                 `frus build`), or in a flavor's `defines`; or write `#[default(\"…\")]` on \
+                 the field"
+            ),
+        },
     };
     LitStr::new(&text, field.ident.span())
 }
@@ -577,13 +838,13 @@ fn parses(kind: Kind, helpers: &syn::Ident) -> TokenStream {
 }
 
 /// The compile-time check of one field.
-fn check(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
-    let read = read(field, prefix);
+fn check(field: &Field, source: &Source, helpers: &syn::Ident) -> TokenStream {
+    let read = read(field, source);
     let span = field.ident.span();
     let absent = if field.optional || field.default.is_some() {
         quote! { () }
     } else {
-        let message = missing(field, prefix);
+        let message = missing(field, source);
         quote_spanned! { span=> ::core::panic!(#message) }
     };
     let parses = parses(field.kind, helpers);
@@ -627,8 +888,8 @@ fn convert_const(field: &Field, helpers: &syn::Ident) -> TokenStream {
 }
 
 /// `Name::KEY`: the field as an associated constant.
-fn constant(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
-    let read = read(field, prefix);
+fn constant(field: &Field, source: &Source, helpers: &syn::Ident) -> TokenStream {
+    let read = read(field, source);
     let ty = &field.ty;
     let vis = &field.vis;
     let key = format_ident!("{}", field.key);
@@ -662,15 +923,15 @@ fn constant(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
 }
 
 /// The field's value at run time, for `get`.
-fn runtime(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
+fn runtime(field: &Field, source: &Source, helpers: &syn::Ident) -> TokenStream {
     if field.obfuscate {
-        return obfuscated(field, prefix);
+        return obfuscated(field, source);
     }
     if field.constant() {
         let key = format_ident!("{}", field.key);
         return quote! { Self::#key };
     }
-    let read = read(field, prefix);
+    let read = read(field, source);
     let convert = match field.kind {
         Kind::Owned => quote! { ::std::string::String::from(s) },
         Kind::Float(name) => {
@@ -708,8 +969,10 @@ fn runtime(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
 /// binary; the macro reads the variable itself instead. The field's `const` check still names
 /// the variable with `option_env!`, so cargo builds again when it changes, and a missing key
 /// still stops the build; the check is evaluated at compile time and leaves no bytes behind.
-fn obfuscated(field: &Field, prefix: &str) -> TokenStream {
-    let given = std::env::var(variable(field, prefix).value()).ok();
+fn obfuscated(field: &Field, source: &Source) -> TokenStream {
+    let given = std::env::var(variable(field, source).value())
+        .ok()
+        .or_else(|| field.fallback.clone());
     let value = match given {
         Some(value) => Some(value),
         None if field.optional => None,
@@ -742,6 +1005,152 @@ fn obfuscated(field: &Field, prefix: &str) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh folder of the test's own.
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("frus-macros-env-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_flavors_variables_are_its_own() {
+        assert_eq!(flavor_prefix("dev"), "FRUS_FLAVOR_3_dev_DEFINE_");
+        assert_eq!(flavor_marker("dev"), "FRUS_FLAVOR_3_dev_DEFINES");
+        // `a` with the key `B_C` and `a_B` with the key `C` do not meet.
+        assert_ne!(
+            format!("{}B_C", flavor_prefix("a")),
+            format!("{}C", flavor_prefix("a_B"))
+        );
+    }
+
+    #[test]
+    fn without_frus_the_files_are_read_as_frus_reads_them() {
+        let dir = folder("files");
+        std::fs::write(
+            dir.join(".env"),
+            "API_URL=https://api.example.com\nTITLE=\"Mine # kept\" # dropped\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".env.development"),
+            "API_URL=https://dev.example.com\nIMAGES=${API_URL}/img\n",
+        )
+        .unwrap();
+        // An encrypted file is frus's to read.
+        std::fs::write(dir.join(".env.prod.encrypted"), "{}").unwrap();
+
+        let files = read_files(&dir, None).unwrap();
+        assert_eq!(
+            files.values,
+            [
+                ("API_URL".to_string(), "https://api.example.com".to_string()),
+                ("TITLE".to_string(), "Mine # kept".to_string()),
+            ]
+        );
+        assert_eq!(files.read.len(), 1);
+
+        // `dev` reads `.env.development`, after `.env`, whose values it can use.
+        let dev = read_files(&dir, Some("dev".to_string())).unwrap();
+        let get = |key: &str| {
+            dev.values
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("API_URL"), Some("https://dev.example.com"));
+        assert_eq!(get("IMAGES"), Some("https://dev.example.com/img"));
+        assert_eq!(get("TITLE"), Some("Mine # kept"));
+        let names: Vec<&str> = dev.read.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, [".env", ".env.development"]);
+
+        let prod = read_files(&dir, Some("prod".to_string())).unwrap();
+        assert_eq!(prod.read.len(), 1, "the encrypted file is not read");
+
+        std::fs::write(dir.join(".env.dev"), "A=1\n").unwrap();
+        let error = read_files(&dir, Some("dev".to_string())).err().unwrap();
+        assert!(error.contains(".env.dev and .env.development"), "{error}");
+
+        std::fs::write(dir.join(".env"), "NOT A LINE\n").unwrap();
+        let error = read_files(&dir, None).err().unwrap();
+        assert!(error.contains(".env: line 1"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_value_from_the_files_gives_way_to_the_variable() {
+        let field = Field {
+            ident: format_ident!("api_url"),
+            ty: syn::parse_quote!(&'static str),
+            kind: Kind::Str,
+            optional: false,
+            key: "API_URL".to_string(),
+            default: None,
+            vis: syn::parse_quote!(pub),
+            obfuscate: false,
+            fallback: Some("https://api.example.com".to_string()),
+        };
+        let source = Source {
+            prefix: PREFIX.to_string(),
+            flavor: None,
+            marker: Some(BY_FRUS.to_string()),
+            files: Some(Files {
+                values: vec![],
+                read: vec![],
+                flavor: None,
+            }),
+        };
+        let out = read(&field, &source).to_string();
+        assert!(
+            out.contains("option_env ! (\"FRUS_DEFINE_API_URL\")"),
+            "{out}"
+        );
+        assert!(out.contains("\"https://api.example.com\""), "{out}");
+        let message = missing(&field, &source).value();
+        assert!(message.contains("without frus"), "{message}");
+        assert!(message.contains("no `.env` file is there"), "{message}");
+        let tracking = source.tracking().to_string();
+        assert!(tracking.contains("FRUS_DEFINES"), "{tracking}");
+
+        // In a build frus started, the message is about frus's sources.
+        let by_frus = Source {
+            files: None,
+            ..source
+        };
+        let message = missing(&field, &by_frus).value();
+        assert!(message.contains("frus run --define API_URL="), "{message}");
+        assert!(!message.contains("without frus"), "{message}");
+    }
+
+    #[test]
+    fn a_flavors_struct_reads_its_variables() {
+        let item: TokenStream = quote! {
+            pub struct Prod {
+                #[key("API_URL")]
+                pub api_url: Option<&'static str>,
+            }
+        };
+        let out = expand(quote! { flavor = "prod" }, item)
+            .unwrap()
+            .to_string();
+        assert!(
+            out.contains("\"FRUS_FLAVOR_4_prod_DEFINE_API_URL\""),
+            "{out}"
+        );
+        assert!(out.contains("\"FRUS_FLAVOR_4_prod_DEFINES\""), "{out}");
+        let both = expand(
+            quote! { flavor = "prod", prefix = "MINE_" },
+            quote! { struct E { a: Option<&'static str> } },
+        );
+        assert!(both.is_err());
+        let bad = expand(
+            quote! { flavor = "a b" },
+            quote! { struct E { a: Option<&'static str> } },
+        );
+        assert!(bad.is_err());
+    }
 
     #[test]
     fn obfuscated_fields_carry_no_plain_text() {

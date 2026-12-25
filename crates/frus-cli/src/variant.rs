@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 use crate::cargo::Mode;
 use crate::project::{string_list, string_value, Project};
 
+pub(crate) use crate::dotenv::{defines_from_env, defines_from_env_after, flavor_spellings};
+
 /// A flavor, as the manifest declares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Flavor {
@@ -214,6 +216,9 @@ pub(crate) struct Resolved {
     pub env_files: Vec<String>,
     /// Its encrypted `.env` files not read because the plain file is there (milestone 1011).
     pub env_files_aside: Vec<String>,
+    /// Every declared flavor's defines, by flavor, when the application holds every flavor's
+    /// values (a crate of `frus env build --all-flavors`, milestone 1013); empty otherwise.
+    pub all_flavors: Vec<(String, Vec<(String, String)>)>,
     /// The cargo features to turn on.
     pub features: Vec<String>,
     /// `--build-name`, when given.
@@ -308,31 +313,13 @@ impl Variant {
             defines,
             env_files,
             env_files_aside,
+            all_flavors: Vec::new(),
             features,
             build_name: self.build_name.clone(),
             build_number: self.build_number,
         };
         Ok(())
     }
-}
-
-/// The spellings of the flavors almost every application has: a flavor's file can have any
-/// name of its group (milestones 965, 1010).
-pub(crate) const FLAVOR_FILE_ALIASES: [&[&str]; 3] = [
-    &["dev", "development"],
-    &["prod", "production"],
-    &["staging", "stage", "stg"],
-];
-
-/// The names `flavor`'s file can have: `<flavor>` first, then the other spellings of its group.
-pub(crate) fn flavor_spellings(flavor: &str) -> Vec<&str> {
-    let mut names = vec![flavor];
-    for group in FLAVOR_FILE_ALIASES {
-        if group.contains(&flavor) {
-            names.extend(group.iter().copied().filter(|name| *name != flavor));
-        }
-    }
-    names
 }
 
 /// The `.env` files of the project in `root` that a build of `flavor` reads, in the order they
@@ -381,9 +368,67 @@ pub(crate) fn env_files(
     Ok((files, aside))
 }
 
+/// What `frus run`, `frus build` and `frus test` do before they build: apply the flags, read
+/// every flavor's values when the application holds them all, set the build's environment and
+/// say where the values come from.
+pub(crate) fn prepare(
+    variant: &Variant,
+    mode: Mode,
+    project: &mut Project,
+    here: &Path,
+) -> Result<(), String> {
+    variant.apply(mode, project, here)?;
+    resolve_all_flavors(project, here)?;
+    export(project);
+    say_env_files(project);
+    Ok(())
+}
+
+/// Reads every declared flavor's defines into `project.variant.all_flavors` when one of the
+/// project's crates was written by `frus env build --all-flavors` (milestone 1013), so its
+/// `#[frus::env(flavor = "…")]` structs get them. The flavor being built gets the build's
+/// defines, the command line's included; every other its `defines`, `.env` and `.env.<flavor>`.
+pub(crate) fn resolve_all_flavors(project: &mut Project, here: &Path) -> Result<(), String> {
+    if crate::env_package::all_flavors_crates(&project.root).is_empty() {
+        return Ok(());
+    }
+    let mode = project.variant.mode.unwrap_or(Mode::Debug);
+    let built = project.variant.flavor.as_ref().map(|f| f.name.clone());
+    let mut all = Vec::new();
+    for flavor in project.flavors.clone() {
+        let defines = if built.as_ref() == Some(&flavor.name) {
+            project.variant.defines.clone()
+        } else {
+            let mut one = project.clone();
+            let variant = Variant {
+                flavor: Some(flavor.name.clone()),
+                ..Variant::default()
+            };
+            variant.apply(mode, &mut one, here)?;
+            one.variant.defines
+        };
+        all.push((flavor.name, defines));
+    }
+    project.variant.all_flavors = all;
+    Ok(())
+}
+
 /// Says which of the project's `.env` files the build reads, so a value's source is never a
 /// guess.
 pub(crate) fn say_env_files(project: &Project) {
+    let all: Vec<&str> = project
+        .variant
+        .all_flavors
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !all.is_empty() {
+        crate::report::say(&format!(
+            "Every flavor's values are built in ({}): {}.",
+            crate::env_package::all_flavors_crates(&project.root).join(", "),
+            all.join(", ")
+        ));
+    }
     let files = &project.variant.env_files;
     if !files.is_empty() {
         crate::report::say(&format!("Defines read from {}.", files.join(", ")));
@@ -477,175 +522,23 @@ fn defines_from_json(text: &str) -> Result<Vec<(String, String)>, String> {
     }
 }
 
-/// The defines of a `.env` file on its own: see [`defines_from_env_after`].
-pub(crate) fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
-    defines_from_env_after(text, &[])
-}
-
-/// The defines of a `.env` file (milestones 965, 1010), read with the rules of the dotenv files
-/// the other tools of an application read:
-///
-/// - `KEY=value`, the spaces around the key and the value taken off; `export KEY=value` too, so
-///   the file can be sourced by a shell;
-/// - a line starting with `#` is a comment, and so is the rest of a line from a `#` that starts
-///   the value or follows a space: `URL=https://a/#/b` keeps its `#`;
-/// - in single quotes the text is taken as it is (`\'` is a quote);
-/// - in double quotes `\"` is a quote, `\n` a line break, and the value may run over several
-///   lines until its closing quote;
-/// - outside single quotes, `$NAME` and `${NAME}` are replaced by a value given above it, in the
-///   same file or in `earlier` (the sources read before it); a name given nowhere is empty;
-///   `\$` is a dollar;
-/// - a key given twice in the same file keeps its first value.
-///
-/// A line that is not `KEY=value`, a quote that is not closed and text after a closing quote
-/// are errors that name the line, so a mistyped file never gives a value nobody wrote.
-pub(crate) fn defines_from_env_after(
-    text: &str,
-    earlier: &[(String, String)],
-) -> Result<Vec<(String, String)>, String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let lines: Vec<&str> = text.lines().collect();
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    let mut next = 0;
-    while next < lines.len() {
-        let number = next + 1;
-        let line = lines[next].trim();
-        next += 1;
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = match line.strip_prefix("export") {
-            Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
-            _ => line,
-        };
-        let (key, rhs) = line
-            .split_once('=')
-            .ok_or_else(|| format!("line {number}: KEY=VALUE expected"))?;
-        let key = key.trim().to_string();
-        let rhs = rhs.trim_start();
-        let value = match rhs.chars().next() {
-            Some(quote @ ('"' | '\'')) => {
-                let mut body = rhs[1..].to_string();
-                let close = loop {
-                    if let Some(at) = closing_quote(&body, quote) {
-                        break at;
-                    }
-                    // Only a double-quoted value runs on to the next line.
-                    if quote == '\'' || next == lines.len() {
-                        return Err(format!(
-                            "line {number}: the quote that opens the value of `{key}` is not \
-                             closed"
-                        ));
-                    }
-                    body.push('\n');
-                    body.push_str(lines[next]);
-                    next += 1;
-                };
-                let rest = body[close + 1..].trim();
-                if !rest.is_empty() && !rest.starts_with('#') {
-                    return Err(format!(
-                        "line {number}: `{rest}` after the closing quote of `{key}`'s value"
-                    ));
-                }
-                let inner = &body[..close];
-                if quote == '\'' {
-                    inner.replace("\\'", "'")
-                } else {
-                    let unescaped = inner.replace("\\\"", "\"").replace("\\n", "\n");
-                    interpolate(&unescaped, &pairs, earlier)
-                }
-            }
-            _ => {
-                let end = comment_start(rhs).unwrap_or(rhs.len());
-                interpolate(rhs[..end].trim(), &pairs, earlier)
-            }
-        };
-        if !pairs.iter().any(|(k, _)| *k == key) {
-            pairs.push((key, value));
-        }
-    }
-    Ok(pairs)
-}
-
-/// Where the quote closing a value that opened with `quote` is in `body` (the value's text
-/// after the opening quote): the first one not just after a backslash.
-fn closing_quote(body: &str, quote: char) -> Option<usize> {
-    let mut previous = None;
-    for (at, c) in body.char_indices() {
-        if c == quote && previous != Some('\\') {
-            return Some(at);
-        }
-        previous = Some(c);
-    }
-    None
-}
-
-/// Where the comment in an unquoted value starts: a `#` that starts it or follows a space.
-fn comment_start(value: &str) -> Option<usize> {
-    let mut previous: Option<char> = None;
-    for (at, c) in value.char_indices() {
-        if c == '#' && previous.is_none_or(char::is_whitespace) {
-            return Some(at);
-        }
-        previous = Some(c);
-    }
-    None
-}
-
-/// `value` with `$NAME` and `${NAME}` replaced by the value of `NAME` given above: in the same
-/// file (`pairs`, where the first value counts), else in the sources read before it
-/// (`earlier`, where the last counts). A name given nowhere is empty, and `\$` is a dollar.
-fn interpolate(value: &str, pairs: &[(String, String)], earlier: &[(String, String)]) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    let mut out = String::with_capacity(value.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' && chars.get(i + 1) == Some(&'$') {
-            out.push('$');
-            i += 2;
-            continue;
-        }
-        if c != '$' {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        let braced = chars.get(i + 1) == Some(&'{');
-        let start = i + 1 + usize::from(braced);
-        let starts_name = chars
-            .get(start)
-            .is_some_and(|c| c.is_ascii_alphabetic() || *c == '_');
-        if !starts_name {
-            out.push('$');
-            i += 1;
-            continue;
-        }
-        let mut end = start;
-        while chars
-            .get(end)
-            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
-        {
-            end += 1;
-        }
-        let name: String = chars[start..end].iter().collect();
-        let found = pairs
-            .iter()
-            .find(|(k, _)| *k == name)
-            .or_else(|| earlier.iter().rev().find(|(k, _)| *k == name));
-        if let Some((_, value)) = found {
-            out.push_str(value);
-        }
-        i = end;
-        if braced && chars.get(i) == Some(&'}') {
-            i += 1;
-        }
-    }
-    out
-}
-
 /// The variables every environment variable this module sets starts with.
 const DEFINE_PREFIX: &str = "FRUS_DEFINE_";
+
+/// Set in every build frus starts (milestone 1013): `#[frus::env]` reads the `.env` files
+/// itself in a build without it, one cargo started on its own.
+const BY_FRUS: &str = "FRUS_DEFINES";
+
+/// The variables a flavor's values are given in, in a build that holds every flavor's
+/// (milestone 1013); `#[frus::env(flavor = "…")]` reads them. The same as `frus-macros`'.
+pub(crate) fn flavor_prefix(flavor: &str) -> String {
+    format!("FRUS_FLAVOR_{}_{flavor}_DEFINE_", flavor.len())
+}
+
+/// Set when a flavor's values are given: [`flavor_prefix`] with `DEFINES` for `DEFINE_`.
+pub(crate) fn flavor_marker(flavor: &str) -> String {
+    format!("FRUS_FLAVOR_{}_{flavor}_DEFINES", flavor.len())
+}
 
 /// The environment of every build this process starts, for `project`'s variant: set here, in
 /// the process, so that cargo, cargo-apk, the hot-reload engine and the web build all inherit
@@ -677,8 +570,16 @@ pub(crate) fn environment(project: &Project) -> Vec<(String, Option<String>)> {
             variant.build_number.map(|n| n.to_string()),
         ),
     ];
+    vars.push((BY_FRUS.to_string(), Some("1".to_string())));
     for (key, value) in &variant.defines {
         vars.push((format!("{DEFINE_PREFIX}{key}"), Some(value.clone())));
+    }
+    for (flavor, defines) in &variant.all_flavors {
+        vars.push((flavor_marker(flavor), Some("1".to_string())));
+        let prefix = flavor_prefix(flavor);
+        for (key, value) in defines {
+            vars.push((format!("{prefix}{key}"), Some(value.clone())));
+        }
     }
     // A project made before `frus run --profile` existed has no `[profile.profile]`: cargo is
     // given the same one through its environment.
@@ -948,6 +849,23 @@ VERBOSE = true
         assert!(error.contains("dev, staging, prod"), "{error}");
     }
 
+    /// `#[frus::env]` reads the `.env` files itself when cargo builds without frus (milestone
+    /// 1013), with a copy of `dotenv.rs`: the two copies are the same, so a file reads one way.
+    #[test]
+    fn the_macro_reads_env_files_with_the_same_code() {
+        let macros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frus-macros/src/dotenv.rs");
+        // A published frus-cli has no frus-macros beside it.
+        let Ok(theirs) = std::fs::read_to_string(&macros) else {
+            return;
+        };
+        let ours = include_str!("dotenv.rs");
+        assert!(
+            ours.replace("\r\n", "\n") == theirs.replace("\r\n", "\n"),
+            "crates/frus-cli/src/dotenv.rs and crates/frus-macros/src/dotenv.rs differ: copy one \
+             over the other"
+        );
+    }
+
     #[test]
     fn the_environment_carries_the_variant() {
         let mut project = project();
@@ -984,7 +902,24 @@ VERBOSE = true
         let env = environment(&plain);
         assert!(env
             .iter()
-            .all(|(n, v)| v.is_none() || n.starts_with(DEFINE_PREFIX)));
+            .all(|(n, v)| v.is_none() || n.starts_with(DEFINE_PREFIX) || n == BY_FRUS));
+        // Every build frus starts says so (milestone 1013).
+        assert!(env.contains(&(BY_FRUS.to_string(), Some("1".to_string()))));
+
+        // Every flavor's values, under each flavor's own variables.
+        plain.variant.all_flavors = vec![(
+            "dev".to_string(),
+            vec![("API_URL".to_string(), "https://dev".to_string())],
+        )];
+        let env = environment(&plain);
+        assert!(env.contains(&(
+            "FRUS_FLAVOR_3_dev_DEFINE_API_URL".to_string(),
+            Some("https://dev".to_string())
+        )));
+        assert!(env.contains(&(
+            "FRUS_FLAVOR_3_dev_DEFINES".to_string(),
+            Some("1".to_string())
+        )));
         assert!(!env.iter().any(|(n, _)| n.starts_with("CARGO_PROFILE")));
     }
 

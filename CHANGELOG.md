@@ -13,6 +13,19 @@ any release may break.
 
 ## [Unreleased]
 
+- **`.env` values in every build, and every flavor in one binary** (J1013). A build cargo
+  starts on its own (an editor's test button, rust-analyzer, a plain `cargo test`) failed on
+  every key of `packages/env`: `#[frus::env]` now reads the plain `.env` files itself when
+  frus did not give the values, with the same reader as frus (one `dotenv.rs`, its two copies
+  held equal by a test). `frus test` builds the tests with the values `frus run` would give,
+  takes `--flavor`, `--define` and `--define-from-file`, and runs the tests of
+  `packages/env`. `frus env build --all-flavors` puts every flavor's values in the binary,
+  each read with `env::Flavor::Prod.env()` (`#[frus::env(flavor = "…")]`), where by default a
+  binary holds its own flavor's only; `--one-flavor` goes back. The crate gains the
+  `env::Flavor` enum and `env::flavor()`, a sentence on each field, and `tests/keys.rs`;
+  `frus env build` names each key a flavor lacks, takes `--env-file` to write it for some
+  flavors, and offers at a terminal to encrypt the `.env` files (`--no-encrypt`).
+
 - **`frus env build`: a crate of every `.env` key** (J1012). It writes `packages/env`, a
   crate of the application's own, and adds it to `[dependencies]`: `env::get().api_url`,
   `env::value(env::Key::ApiUrl)`, `env::Key::ALL` and `env::FLAVOR`, with no struct to
