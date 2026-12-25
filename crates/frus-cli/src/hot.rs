@@ -376,6 +376,9 @@ pub(crate) fn shadow(project: &Project) -> Result<PathBuf, String> {
     }
     let manifest = std::fs::read_to_string(project.root.join("Cargo.toml"))
         .map_err(|e| format!("Cargo.toml: {e}"))?;
+    let lock = std::fs::read_to_string(project.root.join("Cargo.lock")).ok();
+    // Each dependency optimised as much as it is worth in development (milestone 1017).
+    let manifest = crate::dev_profile::lighten(&manifest, lock.as_deref());
     write_if_changed(
         &dir.join("Cargo.toml"),
         &with_feature(
@@ -383,7 +386,7 @@ pub(crate) fn shadow(project: &Project) -> Result<PathBuf, String> {
             &own_feature(project),
         ),
     )?;
-    if let Ok(lock) = std::fs::read(project.root.join("Cargo.lock")) {
+    if let Some(lock) = lock {
         let _ = std::fs::write(dir.join("Cargo.lock"), lock);
     }
     Ok(dir)
