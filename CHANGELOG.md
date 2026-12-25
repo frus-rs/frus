@@ -8,10 +8,35 @@ any release may break.
 > frus is **pre-alpha**. From 0.2.1 the ten library crates are on crates.io (`cargo add frus`);
 > earlier releases are tagged source releases, to depend on by `path` or by git revision. For the reasoning behind any individual
 > decision, the milestone notes in [`docs/milestone-*.md`](docs/) remain the authoritative
-> record — one per step, 975 so far, each documenting the objective, the alternatives
+> record — one per step, 1002 so far, each documenting the objective, the alternatives
 > weighed, and the decision.
 
 ## [Unreleased]
+
+## [0.9.0] - 2026-12-25
+
+A quicker first start, an application's settings read from `.env` files with nothing to write by
+hand, and an Apple-style look that goes much further. `frus create` now downloads and compiles
+ahead what every application needs, and applications share it: once that is done, the first
+`frus run` takes about a minute. In short:
+
+- **The tool**: `frus create` and `frus precache` prepare the first run, and applications share
+  their compiled dependencies. `frus env build` writes a typed crate of every `.env` key, with
+  encrypted `.env` files to commit and every flavor in one binary if asked. `frus run -d web`
+  no longer stops as Edge opens.
+- **Apple-style widgets**: checkbox, radio, pull-down menu, expansion tile, segmented control,
+  linear progress, a large title that belongs to the list, pull to refresh, and continuous
+  corners wherever a corner is.
+- **Lists**: grouped, decorated, faded, reorderable and tree slivers, and scroll phases heard by
+  `ScrollNotificationListener`.
+- **Also new**: `TimePickerDialog` with a dial, `TableLayout`, `SensitiveContent`, tap region
+  groups, `DragBoundary`, and light and dark switches followed while the window is in front.
+
+**To change when upgrading**: a `match` that lists every variant of `Placement`, `ShapeBorder`,
+`BoxShape` or `ClipShape` needs an arm for the new one, and `paint_refresh` takes the clock as a
+new last argument.
+
+No crate is new on crates.io.
 
 - **A quicker first start** (J1017). A hot-reload build no longer optimises every dependency
   fully: what draws, shapes, lays out and decodes, yes; the rest lightly, and what only runs
@@ -9211,7 +9236,8 @@ For releases, use this shape:
 ### Security
 -->
 
-[Unreleased]: https://github.com/frus-rs/frus/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/frus-rs/frus/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/frus-rs/frus/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/frus-rs/frus/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/frus-rs/frus/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/frus-rs/frus/compare/v0.5.0...v0.6.0

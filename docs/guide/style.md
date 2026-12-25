@@ -366,7 +366,7 @@ PNG and JPEG are read out of the box. GIF and WebP need the `gif` and `webp` fea
 off by default so an application that ships neither does not carry their decoders:
 
 ```toml
-frus = { version = "0.8", features = ["gif", "webp"] }
+frus = { version = "0.9", features = ["gif", "webp"] }
 ```
 
 `Image` shows the first frame of an animated GIF, WebP or PNG; `AnimatedImage` plays it,

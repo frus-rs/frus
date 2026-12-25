@@ -57,7 +57,7 @@ application of the machine; `frus precache` does it ahead. `frus run --no-hot` r
 application back with the state of every component that keeps one. Whatever a command needs and
 the machine lacks — a Rust target, the Android SDK, wasm-bindgen — it installs first.
 
-The generated project depends on the published [`frus`](https://crates.io/crates/frus) crate (`frus = "0.8"`). `frus create my_app --frus-path <checkout>` builds it against a checkout of this repository instead; [`docs/getting-started.md`](docs/getting-started.md) has the options.
+The generated project depends on the published [`frus`](https://crates.io/crates/frus) crate (`frus = "0.9"`). `frus create my_app --frus-path <checkout>` builds it against a checkout of this repository instead; [`docs/getting-started.md`](docs/getting-started.md) has the options.
 
 ### Try the samples in this repository
 

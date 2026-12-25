@@ -96,7 +96,7 @@ reads what the screen says. It is frus's `testing` feature, for the tests only:
 
 ```toml
 [dev-dependencies]
-frus = { version = "0.8", features = ["testing"] }
+frus = { version = "0.9", features = ["testing"] }
 ```
 
 ```rust
@@ -135,7 +135,7 @@ its pixels. Add it for the tests only:
 
 ```toml
 [dev-dependencies]
-frus-test = "0.8"
+frus-test = "0.9"
 ```
 
 ```rust
