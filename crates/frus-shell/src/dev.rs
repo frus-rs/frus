@@ -366,10 +366,9 @@ mod tests {
 
     #[test]
     fn nobody_listening_is_no_channel() {
-        let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = unused.local_addr().unwrap().to_string();
-        drop(unused);
-        assert!(DevChannel::connect(&address).is_none());
+        // Port 0 can never be listened on, so nothing can answer there: a
+        // port freed by the test could be taken again by a test running beside it.
+        assert!(DevChannel::connect("127.0.0.1:0").is_none());
         assert!(DevChannel::connect("not an address").is_none());
     }
 }

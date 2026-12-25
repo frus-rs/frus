@@ -59,6 +59,12 @@ any release may break.
   `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
   passed a `usize` or `isize` value that does not fit the 32-bit targets.
 
+- **`TableLayout`** (J1006, #603). Widgets in rows and columns. Each column can be fixed,
+  a fraction of the table, a share of the room left (`Flex`), or as wide as its widest
+  cell (`Intrinsic`). Each `TableCell` sits at the top, middle or bottom of its row, or
+  fills it. Under it, frus-layout grids can now have typed column tracks
+  (`Style::grid_tracks`).
+
 - **`TextHeightBehavior`** (J1005, #603). A text can drop the line height's extra room
   above its first line, below its last, or both. A heading with an open line height then
   sits flush with the top of its box. Set it on one text with

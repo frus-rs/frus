@@ -183,6 +183,81 @@ impl Align {
     }
 }
 
+/// How wide one column of a [`GridTracks`] grid is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Track {
+    /// This many logical pixels.
+    Length(f32),
+    /// This share of the grid's width, `1.0` the whole of it.
+    Percent(f32),
+    /// A share of the room the other columns leave, in proportion to the other flexible
+    /// columns' factors. It gives way down to nothing when there is no room left.
+    Flex(f32),
+    /// As wide as the widest of its cells wants to be, each laid out on one line.
+    MaxContent,
+}
+
+impl Track {
+    fn to_taffy(self) -> taffy::TrackSizingFunction {
+        use taffy::style_helpers::{fr, length, max_content, minmax, percent};
+        match self {
+            Self::Length(v) => length(v.max(0.0)),
+            Self::Percent(v) => percent(v.max(0.0)),
+            // `minmax(0, fr)`, not a bare `fr`: a bare one never goes below its content,
+            // and a flexible column is one that gives way.
+            Self::Flex(f) => minmax(length(0.0_f32), fr(f.max(0.0))),
+            Self::MaxContent => max_content(),
+        }
+    }
+
+    /// The bits of this track, to compare and hash it exactly.
+    fn bits(self) -> (u8, u32) {
+        match self {
+            Self::Length(v) => (0, v.to_bits()),
+            Self::Percent(v) => (1, v.to_bits()),
+            Self::Flex(v) => (2, v.to_bits()),
+            Self::MaxContent => (3, 0),
+        }
+    }
+}
+
+/// A grid's columns, each a [`Track`] of its own: what [`Style::grid_tracks`] names.
+///
+/// A **handle** on an interned list, so that a [`Style`] stays a plain value to copy and
+/// hash: two lists alike are one handle, and the store keeps each distinct list once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GridTracks(u32);
+
+/// Every distinct list of tracks seen, and where each is.
+#[derive(Default)]
+struct TrackStore {
+    lists: Vec<Vec<Track>>,
+    index: std::collections::HashMap<Vec<(u8, u32)>, u32>,
+}
+
+static TRACKS: std::sync::LazyLock<std::sync::Mutex<TrackStore>> =
+    std::sync::LazyLock::new(Default::default);
+
+impl GridTracks {
+    /// The handle for `tracks`, one column each.
+    pub fn new(tracks: &[Track]) -> Self {
+        let key: Vec<(u8, u32)> = tracks.iter().map(|t| t.bits()).collect();
+        let mut store = TRACKS.lock().expect("track store");
+        if let Some(&at) = store.index.get(&key) {
+            return Self(at);
+        }
+        let at = u32::try_from(store.lists.len()).expect("fewer than 2^32 track lists");
+        store.lists.push(tracks.to_vec());
+        store.index.insert(key, at);
+        Self(at)
+    }
+
+    /// The tracks this handle names.
+    pub fn tracks(self) -> Vec<Track> {
+        TRACKS.lock().expect("track store").lists[self.0 as usize].clone()
+    }
+}
+
 /// A layout node's style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
@@ -255,6 +330,11 @@ pub struct Style {
     /// When `Some(n)`, the container is a **grid** of `n` equal columns, with
     /// children placed automatically, row by row. `None` means flex.
     pub grid_columns: Option<usize>,
+    /// When `Some`, the container is a **grid** whose columns are these tracks, each sized
+    /// its own way: fixed, a share of the width, flexible or as wide as its content. Rows
+    /// follow their content, and children are placed row by row. It takes precedence over
+    /// [`grid_columns`](Self::grid_columns).
+    pub grid_tracks: Option<GridTracks>,
     /// When `Some(h)`, every grid row is exactly `h` logical pixels tall instead of
     /// following its content — the reference's per-tile main-axis extent. Ignored
     /// outside a grid.
@@ -303,6 +383,7 @@ impl Default for Style {
             column_gap: None,
             flex_wrap: false,
             grid_columns: None,
+            grid_tracks: None,
             grid_row_height: None,
             overlap: false,
         }
@@ -310,6 +391,11 @@ impl Default for Style {
 }
 
 impl Style {
+    /// Whether this container is a grid, of equal columns or of tracks.
+    pub fn is_grid(&self) -> bool {
+        self.grid_columns.is_some() || self.grid_tracks.is_some()
+    }
+
     /// Mixes into `hasher` **every field that affects layout geometry**. Two styles
     /// with the same fingerprint produce the same arrangement — which is what makes
     /// a relayout cache possible, skipping taffy when nothing relevant has changed.
@@ -370,6 +456,7 @@ impl Style {
         self.column_gap.map(f32::to_bits).hash(hasher);
         self.flex_wrap.hash(hasher);
         self.grid_columns.hash(hasher);
+        self.grid_tracks.hash(hasher);
         self.grid_row_height.map(f32::to_bits).hash(hasher);
         self.overlap.hash(hasher);
     }
@@ -441,6 +528,15 @@ impl Style {
             if let Some(height) = self.grid_row_height {
                 style.grid_auto_rows = vec![taffy::style_helpers::length(height)];
             }
+        }
+
+        // Tracks: a column each, sized its own way. The rows are `auto` and packed at the
+        // start, as an equal-column grid's are.
+        if let Some(tracks) = self.grid_tracks {
+            style.display = taffy::Display::Grid;
+            style.grid_template_columns =
+                tracks.tracks().into_iter().map(Track::to_taffy).collect();
+            style.align_content = Some(taffy::AlignContent::Start);
         }
 
         // Overlap: a grid of one cell. The children are put in it by `Layout::container`,
