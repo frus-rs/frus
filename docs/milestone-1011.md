@@ -1,4 +1,4 @@
-# Milestone 1004: encrypted `.env` files
+# Milestone 1011: encrypted `.env` files
 
 The `.env` files stay out of the repository, so every machine that builds the application
 needs them from somewhere else, and a team passes them around by hand. An encrypted copy can be

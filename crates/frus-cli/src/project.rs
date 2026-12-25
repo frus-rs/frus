@@ -95,7 +95,7 @@ impl Project {
             let manifest = here.join("Cargo.toml");
             if let Ok(text) = std::fs::read_to_string(&manifest) {
                 // The crate `frus env build` wrote is the application's part, not one of its own
-                // (milestone 1005).
+                // (milestone 1012).
                 if crate::env_package::is_generated(&text) {
                     dir = here.parent();
                     continue;

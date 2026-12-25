@@ -129,7 +129,7 @@ struct Field {
 impl Field {
     /// Whether the field is an associated constant: one that is obfuscated is not, since a
     /// constant is written out as plain bytes wherever it is used, and neither is one whose key
-    /// is no constant's name (milestone 1005: `#[key("apiUrl")]`).
+    /// is no constant's name (milestone 1012: `#[key("apiUrl")]`).
     fn constant(&self) -> bool {
         self.kind.constant() && !self.obfuscate && constant_name(&self.key)
     }
@@ -330,7 +330,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         let ident = field.ident.clone().expect("named field");
         let default = take(&mut field.attrs, "default")?;
         let marked = take_flag(&mut field.attrs, "obfuscate")?;
-        // A key written out may hold small letters too, as a `.env` file's may (milestone 1005);
+        // A key written out may hold small letters too, as a `.env` file's may (milestone 1012);
         // the field's name in capitals is the key otherwise.
         let (key, written) = match take(&mut field.attrs, "key")? {
             Some(key) => (key.value(), true),
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_written_key_may_hold_small_letters() {
-        // A `.env` file's `apiUrl` (milestone 1005): read, and no constant named by it.
+        // A `.env` file's `apiUrl` (milestone 1012): read, and no constant named by it.
         let out = env(
             TokenStream::new(),
             quote! {

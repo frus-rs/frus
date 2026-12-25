@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! `frus env` (milestones 966, 1003-1005): the application's `.env` files and the keys its
+//! `frus env` (milestones 966, 1010-1012): the application's `.env` files and the keys its
 //! `#[frus::env]` structs read, as the build will give them.
 //!
 //! - `frus env init` writes `.env.example`, every key with no value and examples of the syntax,
@@ -65,15 +65,15 @@ impl EnvField {
 pub(crate) enum Action {
     Init,
     Check(Variant),
-    /// `frus env build [--output-dir <name>]` (milestone 1005): the crate's name.
+    /// `frus env build [--output-dir <name>]` (milestone 1012): the crate's name.
     Build(String),
-    /// `frus env encrypt` (milestone 1004).
+    /// `frus env encrypt` (milestone 1011).
     Encrypt(CryptoArgs),
-    /// `frus env decrypt` (milestone 1004).
+    /// `frus env decrypt` (milestone 1011).
     Decrypt(CryptoArgs),
 }
 
-/// What `frus env encrypt` and `frus env decrypt` were given (milestone 1004).
+/// What `frus env encrypt` and `frus env decrypt` were given (milestone 1011).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CryptoArgs {
     /// The files named, relative to the directory `frus` runs in; none: the project's own.
@@ -712,7 +712,7 @@ fn refusal(ty: &str, value: &str) -> Option<String> {
         "i16" => (i16::MIN.into(), i16::MAX.into()),
         "i32" => (i32::MIN.into(), i32::MAX.into()),
         "i64" => (i64::MIN.into(), i64::MAX.into()),
-        // A pointer-sized number is 32 bits on the web and on 32-bit Android (milestone 1003):
+        // A pointer-sized number is 32 bits on the web and on 32-bit Android (milestone 1010):
         // a value only a 64-bit build takes fails there.
         "usize" => (0, u32::MAX.into()),
         "isize" => (i32::MIN.into(), i32::MAX.into()),
@@ -752,7 +752,7 @@ fn is_float(value: &str) -> bool {
 // --- frus env init -----------------------------------------------------------------------
 
 /// The lines `.gitignore` gets: every `.env` file but the example, and their encrypted copies,
-/// which are committed (milestone 1004).
+/// which are committed (milestone 1011).
 const IGNORED: [&str; 5] = [
     ".env",
     ".env.*",
@@ -847,7 +847,7 @@ pub(crate) fn ignore_lines(gitignore: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// What `.env.example` says of the syntax, as the build reads it (milestone 1003).
+/// What `.env.example` says of the syntax, as the build reads it (milestone 1010).
 const SYNTAX: &str = "\
 # How a line reads:
 #   KEY=value                  spaces around the value are dropped
@@ -935,7 +935,7 @@ pub(crate) fn check(
             .collect(),
     };
     let fields: Vec<&EnvField> = structs.iter().flat_map(|s| &s.fields).collect();
-    // The keys of the crate `frus env build` wrote, if it did (milestone 1005): one the builds
+    // The keys of the crate `frus env build` wrote, if it did (milestone 1012): one the builds
     // give that it lacks is a key the code cannot read yet.
     let packages = generated_packages(&project.root);
     let package_keys: Vec<&str> = structs
@@ -1112,7 +1112,7 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         assert_eq!(refusal("i8", "-128"), None);
         assert_eq!(refusal("u64", "18446744073709551615"), None);
         assert!(refusal("i64", "9223372036854775808").is_some());
-        // A pointer-sized number is checked against the 32-bit targets (milestone 1003).
+        // A pointer-sized number is checked against the 32-bit targets (milestone 1010).
         assert_eq!(refusal("usize", "4294967295"), None);
         let wide = refusal("usize", "4294967296").expect("too wide for wasm32");
         assert!(wide.contains("32-bit target"), "{wide}");

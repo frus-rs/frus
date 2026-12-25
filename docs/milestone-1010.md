@@ -1,4 +1,4 @@
-# Milestone 1003: `.env` files read like every other `.env` tool reads them
+# Milestone 1010: `.env` files read like every other `.env` tool reads them
 
 J965 read the project's `.env` files with the rules of `--define-from-file`: `KEY=value`, a `#`
 line a comment, the quotes around a value dropped. Files written for other tools use more than

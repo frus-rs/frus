@@ -1,4 +1,4 @@
-# Milestone 1005: `frus env build`, a crate of every `.env` key
+# Milestone 1012: `frus env build`, a crate of every `.env` key
 
 `#[frus::env]` (J964) reads the keys an application declares in a struct. An application whose
 keys live in its `.env` files had to write that struct by hand and keep it in step with the
@@ -51,7 +51,7 @@ files, typed and obfuscated.
 - **`frus env check`** reads the crate's struct with the application's, and adds a note, which
   does not fail, when the builds give a key the crate does not read yet.
 - **`frus env init`** lists after the structs' keys those only the `.env` files hold, with the
-  files that give them, and a comment showing how a line reads (J1003). A project with no key
+  files that give them, and a comment showing how a line reads (J1010). A project with no key
   gets `API_URL=https://api.example.com`, `API_KEY=` and `DEBUG=false` to replace. A file that
   does not read is named, not fatal.
 - `frus env build` says when a `.env.<name>` file belongs to no declared flavor, which no build

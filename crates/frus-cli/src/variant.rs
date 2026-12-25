@@ -212,7 +212,7 @@ pub(crate) struct Resolved {
     pub defines: Vec<(String, String)>,
     /// The project's `.env` files read (milestone 965), by name, in the order read.
     pub env_files: Vec<String>,
-    /// Its encrypted `.env` files not read because the plain file is there (milestone 1004).
+    /// Its encrypted `.env` files not read because the plain file is there (milestone 1011).
     pub env_files_aside: Vec<String>,
     /// The cargo features to turn on.
     pub features: Vec<String>,
@@ -255,7 +255,7 @@ impl Variant {
         }
         // The project's own files (milestone 965): the shared `.env`, then the flavor's, which
         // is more particular. Both sit beneath what the line gives. A file's `$NAME` reads what
-        // was given before it (milestone 1003).
+        // was given before it (milestone 1010).
         let (env_files, env_files_aside) =
             env_files(&project.root, flavor.as_ref().map(|f| f.name.as_str()))?;
         for name in &env_files {
@@ -317,7 +317,7 @@ impl Variant {
 }
 
 /// The spellings of the flavors almost every application has: a flavor's file can have any
-/// name of its group (milestones 965, 1003).
+/// name of its group (milestones 965, 1010).
 pub(crate) const FLAVOR_FILE_ALIASES: [&[&str]; 3] = [
     &["dev", "development"],
     &["prod", "production"],
@@ -339,7 +339,7 @@ pub(crate) fn flavor_spellings(flavor: &str) -> Vec<&str> {
 /// are read: `.env` when there is one, then the flavor's (`.env.dev`, or `.env.development`
 /// for `dev`; `.env.prod` or `.env.production`; `.env.staging`, `.env.stage` or `.env.stg`).
 ///
-/// Each may be encrypted (milestone 1004): `.env.prod.encrypted` is read when there is no
+/// Each may be encrypted (milestone 1011): `.env.prod.encrypted` is read when there is no
 /// `.env.prod`. When both are there, the plain file is the one read, and the encrypted one is
 /// answered second, set aside, so the build can say so.
 pub(crate) fn env_files(
@@ -430,7 +430,7 @@ pub(crate) fn read_define_file(
         Some(flag) => format!("{flag} {}", path.display()),
         None => path.display().to_string(),
     };
-    // An encrypted file (milestone 1004) is decrypted in memory; its plain text never touches
+    // An encrypted file (milestone 1011) is decrypted in memory; its plain text never touches
     // the disk.
     let text = if crate::env_crypto::is_encrypted(path) {
         crate::env_crypto::decrypt_for_build(path)
@@ -482,7 +482,7 @@ pub(crate) fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, Stri
     defines_from_env_after(text, &[])
 }
 
-/// The defines of a `.env` file (milestones 965, 1003), read with the rules of the dotenv files
+/// The defines of a `.env` file (milestones 965, 1010), read with the rules of the dotenv files
 /// the other tools of an application read:
 ///
 /// - `KEY=value`, the spaces around the key and the value taken off; `export KEY=value` too, so

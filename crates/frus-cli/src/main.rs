@@ -1683,7 +1683,7 @@ mod tests {
         assert!(parse(args("env print"))
             .unwrap_err()
             .contains("`init`, `check`, `build`, `encrypt` or `decrypt`"));
-        // Milestones 1004 and 1005.
+        // Milestones 1011 and 1012.
         assert_eq!(
             parse(args("env build")),
             Ok(Command::Env(env::Action::Build("env".into())))

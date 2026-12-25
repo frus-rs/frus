@@ -40,7 +40,7 @@ read-fonts = { version = "0.47", default-features = false, features = ["std"] }
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
-# Encrypted `.env` files (milestone 1004): PBKDF2-HMAC-SHA256 and AES-256-GCM from the RustCrypto
+# Encrypted `.env` files (milestone 1011): PBKDF2-HMAC-SHA256 and AES-256-GCM from the RustCrypto
 # project, widely used and pure Rust; cryptography is the last thing to write again. `aes` and `ctr`
 # read the files of the format's older version (AES in counter mode); `getrandom` gives the salt
 # and the nonces; `base64` writes the byte strings of the JSON. A tool's dependencies only:

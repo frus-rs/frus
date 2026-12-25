@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! `frus env build` (milestone 1005): a crate of the application's own, `packages/env`, that
+//! `frus env build` (milestone 1012): a crate of the application's own, `packages/env`, that
 //! reads every key of its `.env` files, typed and obfuscated.
 //!
 //! The keys are those the builds read: every declared flavor's (its `.env.<flavor>`, the shared

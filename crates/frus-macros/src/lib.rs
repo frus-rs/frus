@@ -258,7 +258,7 @@ pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - A key that is not given and has no `#[default("…")]`, or a value that does not read as the
 ///   field's type, is a **compile error** naming the key. An `Option` is `None` when not given.
 /// - `#[key("…")]` names the key: letters, digits and `_`, not starting with a digit, small
-///   letters allowed (`#[key("apiUrl")]`, milestone 1005).
+///   letters allowed (`#[key("apiUrl")]`, milestone 1012).
 /// - `Env::get()` is the whole struct, made once. Every field but a `String` or a float is also
 ///   an associated constant named by its key (`Env::API_URL`), usable in a `const`, when the
 ///   key is in capitals.

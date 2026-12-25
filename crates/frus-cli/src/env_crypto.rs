@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! Encrypted `.env` files (milestone 1004): what `frus env encrypt` writes, what `frus env
+//! Encrypted `.env` files (milestone 1011): what `frus env encrypt` writes, what `frus env
 //! decrypt` and the builds read.
 //!
 //! A `.env` file holds values a project keeps out of its repository. Encrypted, it can be
