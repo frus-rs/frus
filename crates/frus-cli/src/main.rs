@@ -370,9 +370,9 @@ CI, give what the repository leaves out:
 is named), with a password asked twice: PBKDF2-HMAC-SHA256 and AES-256-GCM. The plain files
 stay. `frus env decrypt` writes them back (the .encrypted files when none is named), and
 --force replaces a plain file that is there. The password comes from --password, from the
-FRUS_ENV_PASSWORD variable (CI, an editor's runs), or is asked without being shown; --password
-leaves it in the shell's history. A build that reads an encrypted file takes it from
-FRUS_ENV_PASSWORD, or asks it once.
+FRUS_ENV_PASSWORD variable (CI, an editor's runs), or is asked without being shown, three times
+at most when it is wrong; --password leaves it in the shell's history. A build that reads an
+encrypted file takes it from FRUS_ENV_PASSWORD, or asks it once (three times at most).
 ";
 
 const DEVICES_USAGE: &str = "\
