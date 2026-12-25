@@ -5,7 +5,7 @@
 //!
 //! `frus create` ends by downloading the new application's dependencies and the hot-reload
 //! engine, side by side: the first run then compiles, and waits for no download. Only for this
-//! computer: what Android and the web take is fetched by the first command that builds for
+//! computer: the tools Android and the web take are fetched by the first command that builds for
 //! them. A failure here fails nothing, as the run fetches whatever is still missing.
 //!
 //! `frus precache` fetches the engine alone, right after the tool is installed.
@@ -13,6 +13,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::project::Project;
 use crate::report::{say, warn};
 
 /// Downloads what the application in `dir` needs to run on this computer.
@@ -23,7 +24,7 @@ pub(crate) fn application(dir: &Path) {
     );
     let (dependencies, engine) = std::thread::scope(|scope| {
         let engine = scope.spawn(crate::hot::prefetch_engine);
-        let dependencies = crate::cargo::run(&mut dependencies(dir));
+        let dependencies = dependencies(dir);
         (
             dependencies,
             engine
@@ -48,13 +49,31 @@ pub(crate) fn application(dir: &Path) {
     }
 }
 
-/// The command that downloads the crates a hot-reload run on this computer builds, and writes
-/// `Cargo.lock`. `cargo tree` rather than `cargo fetch`, which takes no features and so leaves
-/// out the crates only `frus/hot-reload` brings.
-fn dependencies(dir: &Path) -> Command {
+/// Downloads the crates of the application in `dir`, and writes its `Cargo.lock`.
+///
+/// Twice, as the run reads them: the application's, for this computer; then those of the package
+/// the hot-reload engine builds in its place (`hot::shadow`), whose `wasm-bindgen` is pinned.
+/// That one is for every platform: the engine starts with `cargo metadata`, which needs them
+/// all. A library has no such package.
+fn dependencies(dir: &Path) -> Result<(), String> {
+    crate::cargo::run(&mut download(dir, &[]))?;
+    match Project::find(dir) {
+        Ok(project) => {
+            let shadow = crate::hot::shadow(&project)?;
+            crate::cargo::run(&mut download(&shadow, &["--target", "all"]))
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// The command that downloads what the package in `dir` depends on. `cargo tree` rather than
+/// `cargo fetch`, which takes no features and so leaves out the crates only `frus/hot-reload`
+/// brings.
+fn download(dir: &Path, more: &[&str]) -> Command {
     let mut command = Command::new("cargo");
     command
         .args(["tree", "--features", "frus/hot-reload"])
+        .args(more)
         .current_dir(dir)
         .stdout(Stdio::null());
     command
