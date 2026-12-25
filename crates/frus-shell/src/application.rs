@@ -509,6 +509,51 @@ pub trait Application {
         Some(crate::DECORATIVE_FRAME_RATE)
     }
 
+    /// Whether the **performance panel** is shown over the interface (milestone 1007):
+    /// what the last frame cost, building, laying out and painting, then drawing, with a
+    /// graph of the latest frames of each against a 60 Hz frame's budget. `false` by default.
+    ///
+    /// It is the panel `P` turns on in `frus run`, asked by the application itself: a build
+    /// on a device with no terminal beside it shows it too. It follows this answer when the
+    /// answer changes; `P` still turns it off and on in between.
+    ///
+    /// ```
+    /// use frus_shell::{Application, Command};
+    /// # use frus_widgets::{text, Theme, Widget};
+    ///
+    /// struct Feed {
+    ///     profiling: bool,
+    /// }
+    /// impl Application for Feed {
+    ///     type Message = ();
+    ///     fn update(&mut self, _: ()) -> Command<()> {
+    ///         Command::none()
+    ///     }
+    ///     fn view(&self, _: &Theme) -> Box<dyn Widget<()>> {
+    ///         Box::new(text("Posts"))
+    ///     }
+    ///     fn show_performance_overlay(&self) -> bool {
+    ///         self.profiling
+    ///     }
+    /// }
+    /// ```
+    fn show_performance_overlay(&self) -> bool {
+        false
+    }
+
+    /// Whether the **semantics view** is shown instead of the interface (milestone 1007):
+    /// each node a screen reader is told of as a white box outlined in a colour of its own,
+    /// with what it says written inside, its label then what it is (`button`, `checked`,
+    /// `textfield`, `scrollable`, `adjustable`…). `false` by default.
+    ///
+    /// A control a screen reader cannot reach shows as no box at all, a button with no
+    /// label as a box that says only `button`. `A` in `frus run` turns the view on and off
+    /// too; it follows this answer when the answer changes. Presses still reach the
+    /// interface under the view.
+    fn show_semantics_debugger(&self) -> bool {
+        false
+    }
+
     /// What this application wants to say about the **accessibility settings** *instead
     /// of the platform*.
     ///

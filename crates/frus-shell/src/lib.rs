@@ -292,6 +292,8 @@ pub(crate) mod runtime;
 #[cfg(feature = "secure-store")]
 mod secure_store;
 mod selection;
+// The frame as a screen reader reads it (milestone 1007).
+mod semantics_view;
 // The device's motion sensors (milestone 901).
 pub mod sensors;
 // What other applications share into this one (milestone 801).

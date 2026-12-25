@@ -4412,6 +4412,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 if std::mem::take(&mut self.renderer_lost) {
                     self.rebuild_renderer();
                 }
+                self.follow_app_debug_asks();
                 // Measured only when asked: a clock read per stage is cheap, but not free.
                 let measuring = self.frame_stats.enabled();
                 // DevTools' performance view measures them too (milestone 788).
@@ -5203,6 +5204,23 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     log::info!(target: "frus::inspector", "semantics, in reading order:
 {}", dump_semantics(ui.semantics()));
                 }
+                // The semantics view (milestone 1007): the accessibility tree over the frame.
+                let (scene, clean) = if self.debug.semantics_view {
+                    let clean = match clean {
+                        None if shooting => Some(scene.clone()),
+                        clean => clean,
+                    };
+                    let mut over = on_top_of(&scene);
+                    crate::semantics_view::paint(
+                        &mut over,
+                        ui.semantics(),
+                        &ui.semantics_parents(),
+                        scale,
+                    );
+                    (over, clean)
+                } else {
+                    (scene, clean)
+                };
                 let (scene, clean) = if self.debug.performance {
                     let clean = match clean {
                         None if shooting => Some(scene.clone()),
@@ -5752,6 +5770,12 @@ struct DebugAsks {
     text_scale: Option<f32>,
     /// The performance panel: the last frame's costs, over the interface (`P`).
     performance: bool,
+    /// The semantics view: the accessibility tree over the interface (`A`, milestone 1007).
+    semantics_view: bool,
+    /// What [`Application::show_performance_overlay`] and
+    /// [`Application::show_semantics_debugger`] last answered: a change of answer turns the
+    /// layer on or off, the keys in between.
+    app_asks: (bool, bool),
     /// The last frame's costs and when it began, for the panel.
     last_costs: Option<(crate::frame_stats::FrameCosts, Instant)>,
     /// The latest frames' costs, oldest first, for the panel's graphs (milestone 676).
@@ -6225,6 +6249,32 @@ impl<A: Application> App<A> {
         );
     }
 
+    /// Turns the performance panel on or off, its figures started afresh.
+    fn set_performance(&mut self, on: bool) {
+        self.debug.performance = on;
+        self.debug.last_costs = None;
+        self.debug.history = FrameHistory::default();
+        self.frame_stats.set_enabled(on);
+        // This frame began unmeasured: the next one is, and shows its figures.
+        self.request_redraw();
+    }
+
+    /// Follows what the application asks of the performance panel and the semantics view
+    /// (milestone 1007): a change of its answer turns the layer on or off.
+    fn follow_app_debug_asks(&mut self) {
+        let asks = (
+            self.app.show_performance_overlay(),
+            self.app.show_semantics_debugger(),
+        );
+        let before = std::mem::replace(&mut self.debug.app_asks, asks);
+        if asks.0 != before.0 && asks.0 != self.debug.performance {
+            self.set_performance(asks.0);
+        }
+        if asks.1 != before.1 {
+            self.debug.semantics_view = asks.1;
+        }
+    }
+
     fn take_dev_commands(&mut self) {
         for command in crate::dev_commands::take_commands() {
             let (name, argument) = command
@@ -6266,13 +6316,13 @@ impl<A: Application> App<A> {
                     );
                 }
                 "performance" => {
-                    self.debug.performance = !self.debug.performance;
-                    self.debug.last_costs = None;
-                    self.debug.history = FrameHistory::default();
-                    self.frame_stats.set_enabled(self.debug.performance);
-                    // This frame began unmeasured: the next one is, and shows its figures.
-                    self.request_redraw();
+                    self.set_performance(!self.debug.performance);
                     log::info!(target: "frus::dev", "performance panel {}", on_off(self.debug.performance));
+                }
+                "semantics-view" => {
+                    self.debug.semantics_view = !self.debug.semantics_view;
+                    self.request_redraw();
+                    log::info!(target: "frus::dev", "semantics view {}", on_off(self.debug.semantics_view));
                 }
                 // The reader's text size, the steps a phone's settings offer (milestone 722).
                 "text-scale" => {
@@ -24202,5 +24252,66 @@ mod cupertino_sliding_segmented_tests {
         d.release(to);
         d.run(0.5);
         assert_eq!(d.app().sent, vec![2]);
+    }
+}
+
+#[cfg(test)]
+mod debug_layer_asks_tests {
+    use super::App;
+    use crate::{Application, Command};
+    use frus_widgets::{Text, Theme, Widget};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Profiled {
+        performance: Rc<Cell<bool>>,
+        semantics: Rc<Cell<bool>>,
+    }
+
+    impl Application for Profiled {
+        type Message = ();
+
+        fn update(&mut self, _: ()) -> Command<()> {
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<()>> {
+            Box::new(Text::new("Posts"))
+        }
+
+        fn show_performance_overlay(&self) -> bool {
+            self.performance.get()
+        }
+
+        fn show_semantics_debugger(&self) -> bool {
+            self.semantics.get()
+        }
+    }
+
+    #[test]
+    fn the_application_turns_the_debug_layers_on_and_the_keys_still_flip_them() {
+        let performance = Rc::new(Cell::new(false));
+        let semantics = Rc::new(Cell::new(false));
+        let mut shell = App::detached(Profiled {
+            performance: performance.clone(),
+            semantics: semantics.clone(),
+        });
+        shell.follow_app_debug_asks();
+        assert!(!shell.debug.performance && !shell.debug.semantics_view);
+
+        performance.set(true);
+        semantics.set(true);
+        shell.follow_app_debug_asks();
+        assert!(shell.debug.performance && shell.debug.semantics_view);
+        assert!(shell.frame_stats.enabled(), "the frames are measured");
+
+        // A key turns the view off: the same answer again leaves it off.
+        shell.debug.semantics_view = false;
+        shell.follow_app_debug_asks();
+        assert!(!shell.debug.semantics_view);
+
+        // A new answer is followed.
+        performance.set(false);
+        shell.follow_app_debug_asks();
+        assert!(!shell.debug.performance && !shell.frame_stats.enabled());
     }
 }

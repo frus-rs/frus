@@ -350,6 +350,7 @@ impl<A: Application> App<A> {
             "debugPaint": self.debug.outlines,
             "inspector": self.inspector,
             "performanceOverlay": self.debug.performance,
+            "semanticsDebugger": self.debug.semantics_view,
             "brightness": match self.brightness() {
                 frus_widgets::Brightness::Light => "light",
                 frus_widgets::Brightness::Dark => "dark",
@@ -375,10 +376,10 @@ impl<A: Application> App<A> {
             self.inspector = on;
         }
         if let Some(on) = params.get("performanceOverlay").and_then(Value::as_bool) {
-            self.debug.performance = on;
-            self.debug.last_costs = None;
-            self.debug.history = FrameHistory::default();
-            self.frame_stats.set_enabled(on);
+            self.set_performance(on);
+        }
+        if let Some(on) = params.get("semanticsDebugger").and_then(Value::as_bool) {
+            self.debug.semantics_view = on;
         }
         match params.get("brightness") {
             Some(Value::String(b)) if b == "light" => {
