@@ -3880,7 +3880,7 @@ fn build_layout_node<'a, Msg>(
         // A **tight** flexible child is handed exactly its share along the line, and a
         // least size of its own gives way to it there; across the line it stands. Only
         // this box knows which axis is the line (milestone 817).
-        if !style.overlap && style.grid_columns.is_none() {
+        if !style.overlap && !style.is_grid() {
             let horizontal = style.flex_direction.is_horizontal();
             for (child, node) in children.iter().zip(&child_ids) {
                 if child.fills_flex_share() {
@@ -3952,7 +3952,7 @@ fn build_layout_node<'a, Msg>(
         // A grid divides its room on both axes and sizes its cells itself — the
         // reference's grid hands its tiles tight constraints — so a cell's request stops at
         // it (milestone 633).
-        let divides_both = style.grid_columns.is_some();
+        let divides_both = style.is_grid();
         for (_, child) in &built {
             if divides_both {
                 continue;

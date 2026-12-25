@@ -278,6 +278,7 @@ mod svg;
 mod swipeactions;
 mod switch;
 mod table;
+mod tablelayout;
 mod tabs;
 mod tapregion;
 mod text;
@@ -833,6 +834,9 @@ pub use system_ui::{
     PreferredOrientations, SensitiveContent, SystemBars, SystemUiOverlayStyle,
 };
 pub use table::Table;
+pub use tablelayout::{
+    TableCell, TableCellVerticalAlignment, TableColumnWidth, TableLayout, TableRow,
+};
 pub use tabs::{
     TabAlignment, TabBar, TabBarVariant, TabItem, TAB_DIVIDER_HEIGHT, TAB_HEIGHT, TAB_ICON_GAP,
     TAB_ICON_HEIGHT, TAB_ICON_SIZE, TAB_INDICATOR_PRIMARY, TAB_INDICATOR_SECONDARY,

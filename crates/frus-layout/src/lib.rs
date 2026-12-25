@@ -22,7 +22,7 @@ mod style;
 mod tree;
 
 pub use nodes::Memo;
-pub use style::{Align, AlignContent, Dimension, FlexDirection, Justify, Style};
+pub use style::{Align, AlignContent, Dimension, FlexDirection, GridTracks, Justify, Style, Track};
 pub use tree::{Layout, MeasureFn, NodeId, Overflowing, Side, StyleSnapshot};
 
 // Re-export of the core geometry types, as a convenience for callers.
