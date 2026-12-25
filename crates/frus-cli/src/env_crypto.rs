@@ -144,7 +144,7 @@ pub(crate) fn decrypt(text: &str, password: &str) -> Result<Vec<u8>, String> {
             let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
             cipher
                 .decrypt(&nonce.into(), data.as_slice())
-                .map_err(|_| "the password is wrong, or the file was changed".to_string())
+                .map_err(|_| WRONG.to_string())
         }
         None | Some(LEGACY_VERSION) => decrypt_legacy(&object, password),
         Some(other) => Err(format!(
@@ -179,7 +179,7 @@ fn decrypt_legacy(object: &crate::json::Value, password: &str) -> Result<Vec<u8>
     cipher.apply_keystream(&mut data);
     // No authentication in this format: the padding and the text are what tells a wrong
     // password.
-    let wrong = || "the password is wrong, or the file was changed".to_string();
+    let wrong = || WRONG.to_string();
     let pad = usize::from(*data.last().ok_or_else(wrong)?);
     if pad == 0
         || pad > 16
@@ -198,43 +198,107 @@ fn decrypt_legacy(object: &crate::json::Value, password: &str) -> Result<Vec<u8>
 /// The password a build decrypts with, once found: one per run of `frus`.
 static BUILD_PASSWORD: Mutex<Option<String>> = Mutex::new(None);
 
+/// What a wrong password, or a file changed since it was encrypted, is told as.
+pub(crate) const WRONG: &str = "the password is wrong, or the file was changed";
+
+/// How many times a password typed at the terminal is asked before a command gives up
+/// (milestone 1014): a typing mistake does not end the run.
+pub(crate) const ATTEMPTS: u32 = 3;
+
+/// Asks a password at the terminal (`prompt`) until `try_it` takes it, at most [`ATTEMPTS`]
+/// times. `try_it` answers `Ok(Ok(value))` when the password does, `Ok(Err(why))` when it is the
+/// password's fault (wrong, too short, not typed the same twice), which is said before it is
+/// asked again, and `Err(why)` for anything else, which ends at once. After the last attempt,
+/// the last `why` is the error.
+pub(crate) fn ask_until<T>(
+    prompt: &str,
+    try_it: impl FnMut(&str) -> Result<Result<T, String>, String>,
+) -> Result<T, String> {
+    ask_until_with(ask, prompt, try_it)
+}
+
+/// [`ask_until`], each password read by `read` (the terminal, or the tests' answers).
+fn ask_until_with<T>(
+    mut read: impl FnMut(&str) -> Result<String, String>,
+    prompt: &str,
+    mut try_it: impl FnMut(&str) -> Result<Result<T, String>, String>,
+) -> Result<T, String> {
+    let mut attempt = 1;
+    loop {
+        let password = read(prompt)?;
+        match try_it(&password)? {
+            Ok(value) => return Ok(value),
+            Err(why) if attempt < ATTEMPTS => {
+                let left = ATTEMPTS - attempt;
+                eprintln!(
+                    "{why}: try again ({left} {} left).",
+                    if left == 1 { "try" } else { "tries" }
+                );
+                attempt += 1;
+            }
+            Err(why) => return Err(why),
+        }
+    }
+}
+
 /// Whether the file at `path` is an encrypted one, by its name.
 pub(crate) fn is_encrypted(path: &std::path::Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().ends_with(SUFFIX))
 }
 
-/// The text of the encrypted file at `path`, decrypted for a build: with the password of
-/// `FRUS_ENV_PASSWORD`, else the one typed at the terminal (asked once per run of `frus`), else
+/// The text of the encrypted file at `path`, decrypted for a build: with the password that
+/// opened an earlier file of the run, else that of `FRUS_ENV_PASSWORD`, else (or when that one
+/// does not open this file) the one typed at the terminal, asked up to [`ATTEMPTS`] times; else
 /// an error that says how to give it. The errors do not name the file: the caller does.
 pub(crate) fn decrypt_for_build(path: &std::path::Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut saved = BUILD_PASSWORD.lock().unwrap_or_else(|e| e.into_inner());
-    let password = match saved.as_ref() {
-        Some(password) => password.clone(),
-        None => {
-            let password = match std::env::var(PASSWORD_VARIABLE) {
-                Ok(password) if !password.is_empty() => password,
-                _ if std::io::stdin().is_terminal() => {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    ask(&format!("Password of {name}: "))?
-                }
-                _ => {
-                    return Err(format!(
-                        "the file is encrypted: give its password in {PASSWORD_VARIABLE} (the \
-                         input is not a terminal to ask it on)"
-                    ))
-                }
-            };
-            password
+    let terminal = std::io::stdin().is_terminal();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let known = saved.clone().or_else(|| {
+        std::env::var(PASSWORD_VARIABLE)
+            .ok()
+            .filter(|p| !p.is_empty())
+    });
+    if let Some(password) = known {
+        match decrypt(&text, &password) {
+            Ok(bytes) => {
+                // Kept once it opened a file, so the next is not asked for again.
+                *saved = Some(password);
+                return utf8(bytes);
+            }
+            // Another file's password, or the variable's, may not be this one's: a person at
+            // the terminal is asked for it.
+            Err(why) if why == WRONG && terminal => {
+                eprintln!("The password known so far does not open {name}.");
+            }
+            Err(why) => return Err(why),
         }
-    };
-    let bytes = decrypt(&text, &password)?;
-    // Kept once it opened a file, so the next is not asked for again; a wrong one is not.
+    }
+    if !terminal {
+        return Err(format!(
+            "the file is encrypted: give its password in {PASSWORD_VARIABLE} (the input is not \
+             a terminal to ask it on)"
+        ));
+    }
+    let (password, bytes) =
+        ask_until(&format!("Password of {name}: "), |password| {
+            match decrypt(&text, password) {
+                Ok(bytes) => Ok(Ok((password.to_string(), bytes))),
+                Err(why) if why == WRONG => Ok(Err(why)),
+                Err(why) => Err(why),
+            }
+        })?;
     *saved = Some(password);
+    utf8(bytes)
+}
+
+/// A decrypted file's text.
+fn utf8(bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "the decrypted file is not UTF-8 text".to_string())
 }
 
@@ -337,6 +401,44 @@ mod echo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads the answers given, one per question, and counts the questions.
+    fn answers<'a>(
+        given: &'a [&'a str],
+        asked: &'a std::cell::Cell<usize>,
+    ) -> impl FnMut(&str) -> Result<String, String> + 'a {
+        move |_| {
+            let at = asked.get();
+            asked.set(at + 1);
+            Ok(given[at].to_string())
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_is_asked_again_three_times_at_most() {
+        let check = |password: &str| -> Result<Result<String, String>, String> {
+            match password {
+                "right" => Ok(Ok(password.to_string())),
+                "broken" => Err("the file is not encrypted".to_string()),
+                _ => Ok(Err(WRONG.to_string())),
+            }
+        };
+        let asked = std::cell::Cell::new(0);
+        let found = ask_until_with(answers(&["typo", "tpyo", "right"], &asked), "P: ", check);
+        assert_eq!(found.as_deref(), Ok("right"));
+        assert_eq!(asked.get(), 3);
+
+        let asked = std::cell::Cell::new(0);
+        let error = ask_until_with(answers(&["a", "b", "c", "right"], &asked), "P: ", check);
+        assert_eq!(error, Err(WRONG.to_string()));
+        assert_eq!(asked.get(), ATTEMPTS as usize, "no fourth question");
+
+        // What is not the password's fault ends at once.
+        let asked = std::cell::Cell::new(0);
+        let error = ask_until_with(answers(&["broken", "right"], &asked), "P: ", check);
+        assert_eq!(error, Err("the file is not encrypted".to_string()));
+        assert_eq!(asked.get(), 1);
+    }
 
     /// Few rounds: the tests check the format, not the cost.
     const QUICK: u32 = 1_000;
