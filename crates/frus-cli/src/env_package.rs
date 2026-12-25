@@ -357,11 +357,10 @@ pub(crate) fn frus_dependency(manifest: &str) -> Option<String> {
             if key == "frus" {
                 if value.starts_with('"') {
                     pairs.push(("version".to_string(), value.to_string()));
-                } else if let Some(inner) = value.strip_prefix('{').and_then(|v| v.rsplit_once('}'))
-                {
-                    pairs.extend(inline_pairs(inner.0));
                 } else {
-                    return None;
+                    // An inline table; anything else is no form this reads.
+                    let (inner, _) = value.strip_prefix('{')?.rsplit_once('}')?;
+                    pairs.extend(inline_pairs(inner));
                 }
             } else if let Some(dotted) = key.strip_prefix("frus.") {
                 pairs.push((dotted.trim().to_string(), value.to_string()));
