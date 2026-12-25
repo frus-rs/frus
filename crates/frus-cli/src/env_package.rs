@@ -383,7 +383,7 @@ pub(crate) fn frus_dependency(manifest: &str) -> Option<String> {
                 kept.push(format!("{key} = {value}"));
             }
             "path" => {
-                let path = crate::project::string_value(&value)?;
+                let path = toml_string(&value)?;
                 let absolute = Path::new(&path).is_absolute() || path.starts_with('/');
                 let path = if absolute {
                     path
@@ -406,6 +406,35 @@ pub(crate) fn frus_dependency(manifest: &str) -> Option<String> {
     }
     kept.push("default-features = false".to_string());
     Some(format!("frus = {{ {} }}", kept.join(", ")))
+}
+
+/// The text of a TOML string as the manifest writes it: a basic string (`"D:\\apps"`, its
+/// escapes read) or a literal one (`'D:\apps'`, as written).
+fn toml_string(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Some(literal) = raw.strip_prefix('\'') {
+        return literal.strip_suffix('\'').map(str::to_string);
+    }
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut text = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => text.push('\n'),
+            't' => text.push('\t'),
+            'r' => text.push('\r'),
+            'u' => {
+                let hex: String = chars.by_ref().take(4).collect();
+                text.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            other => text.push(other),
+        }
+    }
+    Some(text)
 }
 
 /// The `key = value` pairs of an inline table's inside, split at the commas outside strings and
@@ -818,6 +847,14 @@ mod tests {
                     "frus = { git = \"https://example.com/frus\", branch = \"main\", \
                      default-features = false }",
                 ),
+            ),
+            (
+                "[dependencies]\nfrus = { path = \"D:\\\\src\\\\frus\\\\crates\\\\frus\" }\n",
+                Some("frus = { path = \"D:\\\\src\\\\frus\\\\crates\\\\frus\", default-features = false }"),
+            ),
+            (
+                "[dependencies]\nfrus = { path = 'C:\\frus\\crates\\frus' }\n",
+                Some("frus = { path = \"C:\\\\frus\\\\crates\\\\frus\", default-features = false }"),
             ),
             (
                 "[dependencies]\nfrus.workspace = true\n",
