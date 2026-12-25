@@ -13,6 +13,16 @@ any release may break.
 
 ## [Unreleased]
 
+- **A quicker first start** (J1017). A hot-reload build no longer optimises every dependency
+  fully: what draws, shapes, lays out and decodes, yes; the rest lightly, and what only runs
+  while building, not at all. An `opt-level` of your own for the dependencies is left alone.
+  `frus create` compiles them in the background, `frus precache` when the tool is installed, and
+  `frus precache web` for the web.
+
+- **`frus run -d web` no longer stops as Edge opens.** On some Windows computers Edge starts
+  itself again: the run took it for a closed window and ended, and the page said "The
+  application could not start: Network error".
+
 - **Applications share their compiled dependencies** (J1016). Hot-reload runs compile them in
   `~/.frus/build/`, common to every application: the second application of a machine starts in
   about a minute instead of a quarter of an hour. It takes cargo 1.91; a `build-dir` you have

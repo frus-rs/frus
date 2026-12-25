@@ -8,16 +8,20 @@
 //! computer: the tools Android and the web take are fetched by the first command that builds for
 //! them. A failure here fails nothing, as the run fetches whatever is still missing.
 //!
-//! `frus precache` fetches the engine alone, right after the tool is installed.
+//! `frus precache` fetches the engine right after the tool is installed, and compiles what every
+//! application shares.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::project::Project;
 use crate::report::{say, warn};
+use crate::warm::For;
 
 /// Downloads what the application in `dir` needs to run on this computer.
 pub(crate) fn application(dir: &Path) {
+    // As every later command sees it: the package made for hot reload is written from this path.
+    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     say(
         "Downloading the dependencies and the hot-reload engine, for the first run to start \
          sooner (`--no-fetch` leaves them to it)…",
@@ -32,6 +36,8 @@ pub(crate) fn application(dir: &Path) {
                 .unwrap_or_else(|_| Err("the download stopped".into())),
         )
     });
+    // Compiled in the background too, when all it takes is there (milestone 1017).
+    let ready = dependencies.is_ok() && matches!(engine, Ok(true));
     if let Err(error) = dependencies {
         warn(&format!(
             "the dependencies are not all downloaded ({error}): the first run fetches the rest"
@@ -46,6 +52,18 @@ pub(crate) fn application(dir: &Path) {
         Err(error) => warn(&format!(
             "the hot-reload engine is not downloaded ({error}): the first run installs it"
         )),
+    }
+    let project = Project::find(dir).ok().filter(|_| ready);
+    if project.is_some_and(|project| !crate::warm::is_done(&project)) {
+        match crate::warm::in_background(dir) {
+            Ok(()) => say(
+                "Compiling the dependencies in the background, once for every application: a \
+                 first run started before the end waits for it.",
+            ),
+            Err(error) => warn(&format!(
+                "the dependencies are not compiled ahead ({error}): the first run does it"
+            )),
+        }
     }
 }
 
@@ -79,12 +97,42 @@ fn download(dir: &Path, more: &[&str]) -> Command {
     command
 }
 
-/// `frus precache`: the hot-reload engine, downloaded, or compiled where it is not built ahead.
-pub(crate) fn precache() -> Result<(), String> {
-    let engine = crate::hot::engine()?;
-    say(&format!(
-        "The hot-reload engine is ready: {}",
-        engine.display()
-    ));
+/// `frus precache`: the hot-reload engine, downloaded, or compiled where it is not built ahead;
+/// then the dependencies of a new application, compiled for this computer, or for the web.
+pub(crate) fn precache(platform: For) -> Result<(), String> {
+    crate::hot::engine()?;
+    // A new application, made to be compiled and deleted.
+    let home = crate::setup::frus_home().join("precache");
+    let dir = home.join(std::process::id().to_string());
+    let made = crate::create::create(&crate::create::Options {
+        dir: dir.clone(),
+        name: Some("precache".into()),
+        org: crate::create::DEFAULT_ORG.into(),
+        frus_path: None,
+        git: false,
+        fetch: false,
+        platforms: None,
+        deeplink: None,
+        description: None,
+        template: crate::create::Template::App,
+    });
+    let done = made.and_then(|_| {
+        say("Compiling the dependencies every application shares (several minutes, once)…");
+        dependencies(&dir)?;
+        crate::warm::dependencies(&Project::find(&dir)?, platform)
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir(&home);
+    say(if done? {
+        "Ready: the first `frus run` compiles the application alone."
+    } else {
+        "The hot-reload engine is ready. The dependencies are compiled in each application: \
+         sharing them takes cargo 1.91, and no `build-dir` of your own."
+    });
     Ok(())
+}
+
+/// `frus precache --application <dir>`: what `frus create` starts in the background.
+pub(crate) fn precache_application(dir: &Path) -> Result<(), String> {
+    crate::warm::dependencies(&Project::find(dir)?, For::Desktop).map(|_| ())
 }

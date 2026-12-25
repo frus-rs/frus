@@ -818,6 +818,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
         spawn_engine(&mut command, &lines_in)
     };
 
+    say_waiting(&build);
     report::say("Building for hot reload (the first build takes longer)…");
     let mut dx = start(&link, &plugins)?;
     let mut files_said = false;
@@ -1024,6 +1025,16 @@ fn error_check(
         features: hot_features(project),
     };
     crate::locate::ErrorCheck::new(crate::locate::runner(plan), saves)
+}
+
+/// Says that a run begins by waiting for the dependencies, when they are being compiled ahead.
+fn say_waiting(build: &crate::shared_build::BuildDirs) {
+    if crate::warm::is_under_way(build) {
+        report::say(
+            "The dependencies are being compiled in the background since `frus create`: this run \
+             goes on as soon as they are done.",
+        );
+    }
 }
 
 /// Says the errors the check found, once it has.
@@ -1248,7 +1259,7 @@ fn run_android(
 
 /// The features a hot-reload build turns on: the engine's, the shadow package's own, and the
 /// flavor's.
-fn hot_features(project: &Project) -> String {
+pub(crate) fn hot_features(project: &Project) -> String {
     let mut features = vec![
         "frus/hot-reload".to_string(),
         crate::hot::own_feature(project),
@@ -1946,6 +1957,10 @@ fn open_browser(
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--new-window",
+                    // Where Windows applies a compatibility layer, Edge starts itself again and
+                    // the process we follow ends: the run took it for a closed window, and
+                    // stopped serving the page while it loaded. Other browsers ignore it.
+                    "--edge-skip-compat-layer-relaunch",
                 ])
                 .arg(url)
                 // The browser's own diagnostics are not the application's log.
@@ -2058,6 +2073,7 @@ fn run_web_hot(
         spawn_engine(&mut command, &lines_in)
     };
 
+    say_waiting(&build);
     report::say("Building for hot reload on the web (the first build takes longer)…");
     let mut dx = start()?;
     // The first build: the page is served once there is a module to serve.

@@ -55,6 +55,16 @@ impl BuildDirs {
         triples: &[&str],
     ) -> Result<BuildDirs, String> {
         let root = crate::hot::session_root(project)?;
+        Ok(Self::prepare_in(&root, project, profile, triples))
+    }
+
+    /// [`prepare`](Self::prepare), with the application's own folder below `root`.
+    pub(crate) fn prepare_in(
+        root: &Path,
+        project: &Project,
+        profile: &str,
+        triples: &[&str],
+    ) -> BuildDirs {
         // Folders of their own for each way of building: links left in a `target` that cargo
         // then builds everything in would mix the two.
         let target = root.join("build");
@@ -67,7 +77,7 @@ impl BuildDirs {
                 link_to(&to, &link).is_ok()
             })
         });
-        Ok(match shared {
+        match shared {
             Some(shared) => BuildDirs {
                 target,
                 shared: Some(shared.dir),
@@ -76,7 +86,7 @@ impl BuildDirs {
                 target: root.join("target"),
                 shared: None,
             },
-        })
+        }
     }
 
     /// Has `command`, cargo or what runs it, build there.
@@ -97,6 +107,11 @@ struct Shared {
 /// `~/.frus/build/`.
 pub(crate) fn root() -> PathBuf {
     crate::setup::frus_home().join("build")
+}
+
+/// The folder the applications share for the toolchain `project` builds with, if there is one.
+pub(crate) fn shared_folder(project: &Project) -> Option<PathBuf> {
+    shared_dir(project).map(|shared| shared.dir)
 }
 
 /// The shared folder of the toolchain `project` builds with, made and marked as used. `None`
@@ -248,7 +263,8 @@ fn folder(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn forget_named(toolchain: &Path, names: &[&str]) {
+/// Deletes what the shared folder `toolchain` holds of the crates called `names`.
+pub(crate) fn forget_named(toolchain: &Path, names: &[&str]) {
     // `<profile>/`, and `<triple>/<profile>/`.
     for first in folder(toolchain) {
         for profile in folder(&first).into_iter().chain([first]) {

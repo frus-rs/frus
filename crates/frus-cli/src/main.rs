@@ -26,6 +26,7 @@ mod clean;
 mod config_changes;
 mod create;
 mod daemon;
+mod dev_profile;
 mod devices;
 mod devlink;
 mod devtools;
@@ -62,6 +63,7 @@ mod socket;
 mod template;
 mod testing;
 mod variant;
+mod warm;
 mod windows_package;
 
 use std::ffi::OsString;
@@ -81,7 +83,8 @@ Usage:
   frus run [options] [-- <args>]      build it, start it on a device, show its log
   frus build <target> [options]       build what you ship: apk, appbundle, web, desktop,
                                       installer; in release
-  frus precache                       install the hot-reload engine now, not at the first run
+  frus precache [desktop|web]         install the hot-reload engine and compile what every
+                                      application shares now, not at the first run
   frus doctor [-v] [--fix]            what this machine has for frus, and what it lacks
   frus emulators [--launch <id>|--create]  the emulators: list, start, make
   frus clean [--shared]               delete the application's builds; --shared, the
@@ -421,7 +424,8 @@ Options:
       --frus-path <dir>    build against a checkout of frus, not the published crates
       --no-git             do not make the directory a git repository
       --no-fetch           do not download the dependencies and the hot-reload
-                           engine now: the first run fetches them
+                           engine now, nor compile them in the background: the
+                           first run does it
   -h, --help               print this
 
 Examples:
@@ -449,8 +453,9 @@ enum Command {
     McpHelp,
     /// `frus clean --shared`: the dependencies compiled for every application.
     CleanShared,
-    /// `frus precache`: the hot-reload engine, installed ahead of the first run.
-    Precache,
+    /// `frus precache`: what the first run needs, ahead of it.
+    Precache(warm::For),
+    PrecacheApplication(PathBuf),
     Doctor(doctor::Options),
     DoctorHelp,
     Emulators(emulators::Action),
@@ -539,7 +544,12 @@ fn main() -> ExitCode {
             print!("{MCP_USAGE}");
             ExitCode::SUCCESS
         }
-        Ok(Command::Precache) => outcome(prefetch::precache().map(|()| ExitCode::SUCCESS)),
+        Ok(Command::PrecacheApplication(dir)) => {
+            outcome(prefetch::precache_application(&dir).map(|()| ExitCode::SUCCESS))
+        }
+        Ok(Command::Precache(platform)) => {
+            outcome(prefetch::precache(platform).map(|()| ExitCode::SUCCESS))
+        }
         Ok(Command::Doctor(options)) => doctor::doctor(options),
         Ok(Command::Emulators(action)) => outcome(emulators::emulators(action)),
         Ok(Command::Clean) => outcome(clean::clean()),
@@ -725,8 +735,14 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
             Some(other) => Err(format!("frus analyze has no option `{other}`")),
         },
         Some("precache") => match args.next().as_ref().and_then(|a| a.to_str()) {
-            None => Ok(Command::Precache),
-            Some(other) => Err(format!("frus precache takes no `{other}`")),
+            None | Some("desktop") => Ok(Command::Precache(warm::For::Desktop)),
+            Some("web") => Ok(Command::Precache(warm::For::Web)),
+            // What `frus create` starts in the background.
+            Some("--application") => args
+                .next()
+                .map(|dir| Command::PrecacheApplication(PathBuf::from(dir)))
+                .ok_or_else(|| "--application needs a directory".into()),
+            Some(other) => Err(format!("frus precache takes desktop or web, not `{other}`")),
         },
         Some("clean") => match args.next().as_ref().and_then(|a| a.to_str()) {
             None => Ok(Command::Clean),
@@ -1749,8 +1765,15 @@ mod tests {
         assert_eq!(parse(args("help emulators")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("clean")), Ok(Command::Clean));
         assert_eq!(parse(args("clean --shared")), Ok(Command::CleanShared));
-        assert_eq!(parse(args("precache")), Ok(Command::Precache));
-        assert!(parse(args("precache web")).is_err());
+        assert_eq!(
+            parse(args("precache")),
+            Ok(Command::Precache(warm::For::Desktop))
+        );
+        assert_eq!(
+            parse(args("precache web")),
+            Ok(Command::Precache(warm::For::Web))
+        );
+        assert!(parse(args("precache ios")).is_err());
         assert!(!create_options("create app --no-fetch").fetch);
         assert_eq!(
             parse(args("plugins")),
