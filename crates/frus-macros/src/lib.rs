@@ -25,6 +25,7 @@
 
 #![deny(missing_docs)]
 
+mod dotenv;
 mod embed;
 mod env;
 mod messages;
@@ -265,6 +266,13 @@ pub fn obfuscate_strings(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - The values are constants of the build: a build given another value compiles again by
 ///   itself. `#[frus::env(prefix = "…")]` reads `<prefix><KEY>` in place of
 ///   `FRUS_DEFINE_<KEY>`, for another variable of the build.
+/// - A build cargo starts on its own, without frus (an editor's test button, rust-analyzer, a
+///   plain `cargo test`), reads the project's plain `.env`, and `.env.<flavor>` when
+///   `FRUS_FLAVOR` is set, with the rules frus reads them with; cargo builds again when one
+///   changes (milestone 1013). The encrypted files and a flavor's `defines` are frus's to read.
+/// - `#[frus::env(flavor = "prod")]` reads the values of that flavor whatever the build is, as
+///   the crate of `frus env build --all-flavors` does (milestone 1013): frus gives them when
+///   that crate is in the project, and a build without frus reads `.env` and `.env.prod`.
 /// - `#[obfuscate]` on a text field (`&'static str`, `String`, or an `Option` of one), or
 ///   `#[frus::env(obfuscate)]` for every text field, stores the value encrypted and decrypts it
 ///   on first access (milestone 967), so `strings` or `grep` on the binary does not find it.
