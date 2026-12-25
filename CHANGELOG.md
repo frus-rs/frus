@@ -73,6 +73,12 @@ any release may break.
   `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
   passed a `usize` or `isize` value that does not fit the 32-bit targets.
 
+- **The performance panel and a semantics view, from the application** (J1007, #603).
+  `Application::show_performance_overlay()` shows the performance panel without `frus run`.
+  `Application::show_semantics_debugger()`, `A` in `frus run` and DevTools' `semanticsDebugger`
+  show the semantics view: each node a screen reader is told of as an outlined box, with its
+  label and what it is (`button`, `checked`, `textfield`, `scrollable`…) written inside.
+
 - **`TableLayout`** (J1006, #603). Widgets in rows and columns. Each column can be fixed,
   a fraction of the table, a share of the room left (`Flex`), or as wide as its widest
   cell (`Intrinsic`). Each `TableCell` sits at the top, middle or bottom of its row, or

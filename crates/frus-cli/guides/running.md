@@ -34,6 +34,7 @@ While the application runs, the terminal takes single keys:
 | `b` | light or dark |
 | `T` | text size: 100%, 130%, 200%, 85% |
 | `P` | the performance panel: what each frame costs |
+| `A` | the semantics view: each node a screen reader is told of, and what it says |
 | `l`, `K` | turn a simulated device on its side; hold its keyboard up |
 | `v` | open [DevTools](devtools.md) in the browser |
 | `h` | the list |
