@@ -743,7 +743,12 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
     let (device, platform) = host_name(options);
     serve_devtools(link.relay(), project, &device, platform, options.mode);
     // A build of its own: the program a patch replaces is linked with everything kept.
-    let target = crate::hot::session_root(project)?.join("target");
+    let build = crate::shared_build::BuildDirs::prepare(
+        project,
+        &crate::locate::engine_profile("desktop", options.mode == Mode::Release),
+        &[],
+    )?;
+    let target = build.target.clone();
     // The engine's server, on a port of its own: beside a web run, or another run, its default
     // one is taken.
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -751,7 +756,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
         .map(|address| address.port().to_string())
         .map_err(|e| format!("could not find a free port for the hot-reload engine: {e}"))?;
     let (lines_in, lines) = std::sync::mpsc::channel::<crate::hot::DxLine>();
-    let mut checks = error_check(project, &shadow, &target, "desktop", options, saves);
+    let mut checks = error_check(project, &shadow, &build, "desktop", options, saves);
     // The plugins' native sides (milestone 867): their files kept in the folder the engine
     // builds the program into (Windows, Linux), their Swift linked into it (macOS).
     let release = options.mode == Mode::Release;
@@ -793,7 +798,6 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
             ])
             .args(options.mode.eq(&Mode::Release).then_some("--release"))
             .current_dir(&shadow)
-            .env("CARGO_TARGET_DIR", &target)
             // The application dx starts inherits it, and reports to this run as under `r`.
             .env("FRUS_DEV", link.address());
         // And the device it stands in for, the same way.
@@ -808,6 +812,7 @@ fn run_hot(project: &Project, options: &RunOptions) -> Result<ExitCode, String> 
                 crate::plugins::hot::rustc_args(&swift)
             ));
         }
+        build.set(&mut command);
         spawn_engine(&mut command, &lines_in)
     };
 
@@ -1003,7 +1008,7 @@ type Mirrored = (Arc<std::sync::Mutex<crate::hot::Mirror>>, Arc<AtomicU64>);
 fn error_check(
     project: &Project,
     shadow: &Path,
-    target: &Path,
+    build: &crate::shared_build::BuildDirs,
     platform: &str,
     options: &RunOptions,
     saves: Arc<AtomicU64>,
@@ -1011,7 +1016,7 @@ fn error_check(
     let plan = crate::locate::CheckPlan {
         root: project.root.clone(),
         shadow: shadow.to_path_buf(),
-        target: target.to_path_buf(),
+        build: build.clone(),
         bin: project.lib.clone(),
         profile: crate::locate::engine_profile(platform, options.mode == Mode::Release),
         features: hot_features(project),
@@ -1239,9 +1244,13 @@ fn run_android(
     Ok(end)
 }
 
-/// The features a hot-reload build turns on: the engine's, and the flavor's.
+/// The features a hot-reload build turns on: the engine's, the shadow package's own, and the
+/// flavor's.
 fn hot_features(project: &Project) -> String {
-    let mut features = vec!["frus/hot-reload".to_string()];
+    let mut features = vec![
+        "frus/hot-reload".to_string(),
+        crate::hot::own_feature(project),
+    ];
     features.extend(project.variant.features.iter().cloned());
     features.join(",")
 }
@@ -1299,6 +1308,14 @@ fn say_native_changes(
         report::warn(&crate::plugins::hot::changed_message(&plugin, &file));
     }
 }
+
+/// The targets the engine may build for, by the device's processor.
+const ANDROID_TRIPLES: [&str; 4] = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+    "i686-linux-android",
+];
 
 /// The Rust target for an Android ABI (`getprop ro.product.cpu.abi`).
 pub(crate) fn android_rust_target(abi: &str) -> Option<String> {
@@ -1430,14 +1447,19 @@ fn run_android_hot(
         "android",
         options.mode,
     );
-    let target = crate::hot::session_root(project)?.join("target");
+    let build = crate::shared_build::BuildDirs::prepare(
+        project,
+        &crate::locate::engine_profile("android", options.mode == Mode::Release),
+        &ANDROID_TRIPLES,
+    )?;
+    let target = build.target.clone();
     // The engine's server, which the application reaches through `adb reverse` on this port.
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
         .map_err(|e| format!("could not find a free port for the hot-reload engine: {e}"))?;
     let (lines_in, lines) = std::sync::mpsc::channel::<crate::hot::DxLine>();
-    let mut checks = error_check(project, &shadow, &target, "android", options, saves);
+    let mut checks = error_check(project, &shadow, &build, "android", options, saves);
     let port_text = port.to_string();
     let java_dir =
         crate::hot::engine_android_java(&target, &project.lib, options.mode == Mode::Release);
@@ -1480,12 +1502,12 @@ fn run_android_hot(
             ])
             .args(options.mode.eq(&Mode::Release).then_some("--release"))
             .current_dir(&shadow)
-            .env("CARGO_TARGET_DIR", &target)
             .env("ANDROID_HOME", &sdk)
             .env("JAVA_HOME", &java);
         if let Some(ndk) = std::env::var_os("ANDROID_NDK_ROOT") {
             command.env("NDK_HOME", ndk);
         }
+        build.set(&mut command);
         spawn_engine(&mut command, &lines_in)
     };
 
@@ -1995,14 +2017,19 @@ fn run_web_hot(
     let engine = crate::hot::engine()?;
     let shadow = crate::hot::shadow(project)?;
     let (mirror, saves) = mirror_sources(project, &shadow)?;
-    let target = crate::hot::session_root(project)?.join("target");
+    let build = crate::shared_build::BuildDirs::prepare(
+        project,
+        &crate::locate::engine_profile("wasm", options.mode == Mode::Release),
+        &["wasm32-unknown-unknown"],
+    )?;
+    let target = build.target.clone();
     // The engine's own server: only its socket is used, by this run.
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
         .map_err(|e| format!("could not find a free port for the hot-reload engine: {e}"))?;
     let (lines_in, lines) = std::sync::mpsc::channel::<crate::hot::DxLine>();
-    let mut checks = error_check(project, &shadow, &target, "wasm", options, saves);
+    let mut checks = error_check(project, &shadow, &build, "wasm", options, saves);
     let port_text = port.to_string();
     let start = || -> Result<Child, String> {
         crate::hot::clear_dependency_archives(&target);
@@ -2024,8 +2051,8 @@ fn run_web_hot(
                 &port_text,
             ])
             .args(options.mode.eq(&Mode::Release).then_some("--release"))
-            .current_dir(&shadow)
-            .env("CARGO_TARGET_DIR", &target);
+            .current_dir(&shadow);
+        build.set(&mut command);
         spawn_engine(&mut command, &lines_in)
     };
 
