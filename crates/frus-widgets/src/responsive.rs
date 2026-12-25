@@ -772,6 +772,16 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().is_some_and(|w| w.drag_boundary())
     }
 
+    fn scroll_listener(&self) -> Option<bool> {
+        self.inner.as_ref().and_then(|w| w.scroll_listener())
+    }
+
+    fn on_scroll_notification(&self, notification: crate::ScrollNotification) -> Option<Msg> {
+        self.inner
+            .as_ref()
+            .and_then(|w| w.on_scroll_notification(notification))
+    }
+
     fn on_refresh(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_refresh())
     }

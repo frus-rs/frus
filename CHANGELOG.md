@@ -13,6 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
+- **Scroll phases** (J1004, #603). A `ScrollNotificationListener` hears every scroll region
+  inside it, however deep. It hears when a scroll starts and ends, each update, and which
+  way the user is pushing the content (`ScrollDirection::Forward`, `Reverse` or `Idle`). So
+  a button can hide while the page is pushed down, or a save can wait for the list to come
+  to rest.
+
 - **Tap region groups and `DragBoundary`** (J1003, #603). `TapRegion` hears every press,
   inside it or outside it, with no focus needed. Regions in the same `TapGroup` act as one,
   so a menu and its button close together on a press elsewhere. A region in
