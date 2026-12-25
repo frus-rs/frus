@@ -1038,6 +1038,17 @@ macro_rules! forward_transparent {
                 self.inner.drag_boundary()
             }
 
+            fn scroll_listener(&self) -> Option<bool> {
+                self.inner.scroll_listener()
+            }
+
+            fn on_scroll_notification(
+                &self,
+                notification: $crate::ScrollNotification,
+            ) -> Option<Msg> {
+                self.inner.on_scroll_notification(notification)
+            }
+
             fn on_refresh(&self) -> Option<Msg> {
                 self.inner.on_refresh()
             }

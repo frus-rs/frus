@@ -1151,6 +1151,8 @@ pub struct Ui<Msg = crate::callback::Callback> {
     focus_scope_start: Option<usize>,
     /// (id, viewport, offset max x, offset max y)
     scrollables: Vec<Scrollable>,
+    /// The [`crate::ScrollNotificationListener`]s, innermost first (milestone 1004).
+    scroll_listeners: Vec<crate::scrollnotification::ScrollListen>,
     scrollbars: Vec<Scrollbar>,
     draggables: Vec<(WidgetId, Rect)>,
     drag_sources: Vec<DragSource>,
@@ -2505,6 +2507,42 @@ impl<Msg: Clone> Ui<Msg> {
     /// what the runtime needs to drive momentum and edges.
     pub fn scroll_regions(&self) -> &[Scrollable] {
         &self.scrollables
+    }
+
+    /// The [`crate::ScrollNotificationListener`]s of the frame, innermost first
+    /// (milestone 1004).
+    pub fn scroll_listeners(&self) -> &[crate::scrollnotification::ScrollListen] {
+        &self.scroll_listeners
+    }
+
+    /// The listeners that hear scroll region `region`, innermost first, each with the
+    /// region's depth under it: how many scroll regions lie between (milestone 1004). A
+    /// listener that stops what it hears is the last.
+    pub fn scroll_listeners_of(&self, region: WidgetId) -> Vec<(WidgetId, usize)> {
+        let host_of = |id: WidgetId| {
+            self.scrollables
+                .iter()
+                .find(|area| area.id == id)
+                .and_then(|area| area.host)
+        };
+        let mut heard = Vec::new();
+        for listener in self
+            .scroll_listeners
+            .iter()
+            .filter(|l| l.regions.contains(&region))
+        {
+            let mut depth = 0;
+            let mut host = host_of(region);
+            while host.is_some() && host != listener.host && depth < 64 {
+                depth += 1;
+                host = host.and_then(host_of);
+            }
+            heard.push((listener.id, depth));
+            if listener.stops {
+                break;
+            }
+        }
+        heard
     }
 
     /// The area `id`, when it is present this frame.
@@ -4187,6 +4225,8 @@ struct Builder<'a, Msg> {
     /// (milestone 858).
     kept_roots: std::cell::RefCell<Vec<(WidgetId, *const dyn Widget<Msg>)>>,
     scrollables: Vec<Scrollable>,
+    /// The [`crate::ScrollNotificationListener`]s, innermost first (milestone 1004).
+    scroll_listeners: Vec<crate::scrollnotification::ScrollListen>,
     scrollbars: Vec<Scrollbar>,
     draggables: Vec<(WidgetId, Rect)>,
     drag_sources: Vec<DragSource>,
@@ -5459,7 +5499,23 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         // The focus stops this subtree contains start here; the walk is depth-first, so
         // they are contiguous and the range closes below.
         let stops_before = self.focusables.len();
+        // The scroll regions too, for a scroll listener (milestone 1004).
+        let regions_before = self.scrollables.len();
+        let listener_host = self.scroll_host;
         self.walk_scoped(widget, id, translation, clip, rects, index);
+        if let Some(stops) = widget.scroll_listener() {
+            let regions = self.scrollables[regions_before.min(self.scrollables.len())..]
+                .iter()
+                .map(|area| area.id)
+                .collect();
+            self.scroll_listeners
+                .push(crate::scrollnotification::ScrollListen {
+                    id,
+                    host: listener_host,
+                    regions,
+                    stops,
+                });
+        }
         (
             self.focus_excluded,
             self.focus_skipped,
@@ -10089,6 +10145,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         focusables: Vec::new(),
         focus_scope_start: None,
         scrollables: Vec::new(),
+        scroll_listeners: Vec::new(),
         scrollbars: Vec::new(),
         draggables: Vec::new(),
         drag_sources: Vec::new(),
@@ -10232,6 +10289,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         focusables: builder.focusables,
         focus_scope_start: builder.focus_scope_start,
         scrollables: builder.scrollables,
+        scroll_listeners: builder.scroll_listeners,
         scrollbars: builder.scrollbars,
         draggables: builder.draggables,
         drag_sources: builder.drag_sources,

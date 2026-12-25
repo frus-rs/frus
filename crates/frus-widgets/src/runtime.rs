@@ -780,6 +780,9 @@ pub struct Runtime {
     /// rather than from the previous frame — otherwise a slow drag would never travel
     /// a whole grain in one frame and would never be reported at all.
     pub scroll_reported: HashMap<WidgetId, (f32, f32)>,
+    /// What each region a [`crate::ScrollNotificationListener`] hears was doing last
+    /// frame, to tell its phases (milestone 1004). Only listened regions are kept.
+    pub scroll_phase: HashMap<WidgetId, crate::scrollnotification::ScrollPhaseState>,
     /// The drop target a drag is currently **over**, when it would accept it. The
     /// target paints its own "drop it here" state from this, through
     /// [`crate::interaction::Status::drag_over`] — the shell decides *which* target,
@@ -2808,6 +2811,46 @@ impl Runtime {
         self.scroll_reported
             .retain(|id, _| regions.iter().any(|area| area.id == *id));
         changed
+    }
+
+    /// The **phases** of the scroll regions a listener hears, this frame (milestone 1004):
+    /// each region `listened` says yes to is stepped from its offset, whether a finger
+    /// holds it, and whether anything at all is moving it. See
+    /// [`crate::ScrollPhaseState::step`].
+    pub fn scroll_phases(
+        &mut self,
+        regions: &[Scrollable],
+        listened: impl Fn(WidgetId) -> bool,
+    ) -> Vec<(
+        WidgetId,
+        crate::ScrollPhase,
+        crate::scrollposition::ScrollPosition,
+    )> {
+        let input: Vec<_> = regions
+            .iter()
+            .filter(|area| listened(area.id))
+            .map(|area| {
+                let offset = self.scroll.get(&area.id).copied().unwrap_or((0.0, 0.0));
+                (
+                    area.id,
+                    offset,
+                    self.scroll_held == Some(area.id),
+                    self.scroll_at_rest(area.id),
+                )
+            })
+            .collect();
+        crate::scrollnotification::step_all(&mut self.scroll_phase, input)
+            .into_iter()
+            .filter_map(|(id, phase)| {
+                let area = regions.iter().find(|area| area.id == id)?;
+                let offset = self.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+                Some((
+                    id,
+                    phase,
+                    crate::scrollposition::ScrollPosition::of(area, offset),
+                ))
+            })
+            .collect()
     }
 
     /// Moves region `area` where `request` asks. `true` when it was acted on.
