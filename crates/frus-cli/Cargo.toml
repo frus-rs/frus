@@ -40,6 +40,19 @@ read-fonts = { version = "0.47", default-features = false, features = ["std"] }
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
+# Encrypted `.env` files (milestone 1011): PBKDF2-HMAC-SHA256 and AES-256-GCM from the RustCrypto
+# project, widely used and pure Rust; cryptography is the last thing to write again. `aes` and `ctr`
+# read the files of the format's older version (AES in counter mode); `getrandom` gives the salt
+# and the nonces; `base64` writes the byte strings of the JSON. A tool's dependencies only:
+# applications never see them.
+aes-gcm = "0.11"
+aes = "0.9"
+ctr = "0.10"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha2 = "0.11"
+getrandom = "0.3"
+base64 = "0.22"
+
 # The terminal workbench bare `frus` opens (milestone 846): ratatui and crossterm, behind the
 # default feature `workbench`. `cargo install frus-cli --no-default-features` leaves it out, and
 # bare `frus` then prints the usage. A tool's dependency: applications never see it.
