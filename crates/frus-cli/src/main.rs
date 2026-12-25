@@ -30,6 +30,7 @@ mod devices;
 mod devlink;
 mod devtools;
 mod doctor;
+mod dotenv;
 mod emulators;
 mod env;
 mod env_crypto;
@@ -81,7 +82,7 @@ Usage:
   frus doctor [-v] [--fix]            what this machine has for frus, and what it lacks
   frus emulators [--launch <id>|--create]  the emulators: list, start, make
   frus clean                          delete the application's builds
-  frus test [<filter>] [-v]           the tests, said briefly: a summary, each failure at its place
+  frus test [<filter>] [-v] [--flavor <name>]  the tests, said briefly: a summary, each failure at its place
   frus analyze [--fix]                clippy and rustfmt, everything to fix listed together
   frus size <target|file>             what the shipped binary is made of, crate by crate
   frus fonts [--locale <tag>]         what a release build keeps of the fonts, and what they weigh
@@ -334,7 +335,8 @@ const ENV_USAGE: &str = "frus env — the application's .env files and the keys 
 
 Usage:
   frus env init
-  frus env build [--output-dir <name>]
+  frus env build [--output-dir <name>] [--all-flavors | --one-flavor] [--env-file <file>…]
+                 [--no-encrypt]
   frus env check [--flavor <name>] [--define <KEY=VALUE>] [--define-from-file <file>]
   frus env encrypt [<file>…] [--password <password>] [--output <file>]
   frus env decrypt [<file>…] [--password <password>] [--output <file>] [--force]
@@ -349,8 +351,12 @@ A build reads .env, then .env.<flavor> (.env.dev or .env.development, .env.prod 
 change.
 
 `frus env build` writes packages/env (or packages/<name>), a crate that reads every key of the
-.env files: `env::get().api_url`, every value obfuscated in the binary. The application's
-Cargo.toml gets the dependency. Run it again when the keys change.
+.env files: `env::get().api_url`, every value obfuscated in the binary, and `env::Flavor`, the
+flavors. The application's Cargo.toml gets the dependency. Run it again when the keys change.
+A binary holds its own flavor's values; --all-flavors holds every flavor's, each read with
+`env::Flavor::Prod.env()` (the crate keeps the choice; --one-flavor goes back). --env-file
+writes it for the flavors of the files named (.env.dev, .env.prod.encrypted). At a terminal it
+then offers to encrypt the .env files; --no-encrypt does not ask.
 
 `frus env check` gives every flavor the values its build would get (the flavor's defines,
 .env, .env.<flavor>, then what the line adds) and names each required key none gives and
@@ -443,6 +449,8 @@ enum Command {
     Test {
         filter: Option<String>,
         verbose: bool,
+        /// `--flavor`, `--define`, `--define-from-file` (milestone 1013).
+        variant: variant::Variant,
     },
     Analyze {
         fix: bool,
@@ -524,7 +532,11 @@ fn main() -> ExitCode {
         Ok(Command::Doctor(options)) => doctor::doctor(options),
         Ok(Command::Emulators(action)) => outcome(emulators::emulators(action)),
         Ok(Command::Clean) => outcome(clean::clean()),
-        Ok(Command::Test { filter, verbose }) => outcome(testing::test(filter.as_deref(), verbose)),
+        Ok(Command::Test {
+            filter,
+            verbose,
+            variant,
+        }) => outcome(testing::test(filter.as_deref(), verbose, &variant)),
         Ok(Command::Analyze { fix }) => outcome(analyze::analyze(fix)),
         Ok(Command::EmulatorsHelp) => {
             print!("{EMULATORS_USAGE}");
@@ -644,21 +656,52 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
         Some("test") => {
             let mut filter = None;
             let mut verbose = false;
-            for arg in args {
-                match arg.to_str() {
-                    Some("-v" | "--verbose") => verbose = true,
-                    Some(text) if !text.starts_with('-') && filter.is_none() => {
-                        filter = Some(text.to_string())
-                    }
+            let mut variant = variant::Variant::default();
+            let mut args = args;
+            while let Some(arg) = args.next() {
+                let text = arg.to_string_lossy().into_owned();
+                match text.as_str() {
+                    "-v" | "--verbose" => verbose = true,
+                    _ if !text.starts_with('-') && filter.is_none() => filter = Some(text),
                     _ => {
-                        return Err(format!(
-                            "frus test has no option `{}`",
-                            arg.to_string_lossy()
-                        ))
+                        // The values the tests are built with, as `frus run` gives them
+                        // (milestone 1013).
+                        let (flag, inline) = match text.split_once('=') {
+                            Some((flag, value)) if flag.starts_with("--") => {
+                                (flag.to_string(), Some(value.to_string()))
+                            }
+                            _ => (text.clone(), None),
+                        };
+                        let mut value = |flag: &str| match &inline {
+                            Some(value) => Ok(value.clone()),
+                            None => args
+                                .next()
+                                .and_then(|value| value.into_string().ok())
+                                .ok_or_else(|| format!("{flag} needs a value")),
+                        };
+                        let mut mode = None;
+                        let known = variant::parse_flag(
+                            &flag,
+                            inline.is_some(),
+                            &mut value,
+                            &mut variant,
+                            &mut mode,
+                        )?;
+                        if !known
+                            || mode.is_some()
+                            || variant.build_name.is_some()
+                            || variant.build_number.is_some()
+                        {
+                            return Err(format!("frus test has no option `{flag}`"));
+                        }
                     }
                 }
             }
-            Ok(Command::Test { filter, verbose })
+            Ok(Command::Test {
+                filter,
+                verbose,
+                variant,
+            })
         }
         Some("analyze") => match args.next().as_ref().and_then(|a| a.to_str()) {
             None => Ok(Command::Analyze { fix: false }),
@@ -1175,6 +1218,7 @@ fn parse_env(args: std::vec::IntoIter<OsString>) -> Result<Command, String> {
         }
         Some("build") => {
             let mut output_dir = None;
+            let mut options = crate::env_package::BuildOptions::default();
             while let Some(arg) = args.next() {
                 let text = arg.to_string_lossy().into_owned();
                 let (flag, inline) = match text.split_once('=') {
@@ -1195,14 +1239,46 @@ fn parse_env(args: std::vec::IntoIter<OsString>) -> Result<Command, String> {
                         };
                         set_once(&mut output_dir, name, "--output-dir")?;
                     }
+                    "--all-flavors" | "--one-flavor" if inline.is_none() => {
+                        let wanted = if flag == "--all-flavors" {
+                            crate::env_package::Flavors::All
+                        } else {
+                            crate::env_package::Flavors::One
+                        };
+                        if options.flavors.is_some_and(|given| given != wanted) {
+                            return Err("--all-flavors and --one-flavor: one of them".to_string());
+                        }
+                        options.flavors = Some(wanted);
+                    }
+                    "--env-file" | "-e" => {
+                        let files = match inline {
+                            Some(value) => value,
+                            None => args
+                                .next()
+                                .and_then(|value| value.into_string().ok())
+                                .ok_or_else(|| format!("{flag} needs a file"))?,
+                        };
+                        // `--env-file .env.dev,.env.prod` or the flag again.
+                        options.env_files.extend(
+                            files
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|f| !f.is_empty())
+                                .map(str::to_string),
+                        );
+                    }
+                    "--no-encrypt" if inline.is_none() => options.no_encrypt = true,
                     other => {
-                        return Err(format!("frus env build takes --output-dir, not `{other}`"))
+                        return Err(format!(
+                            "frus env build takes --output-dir, --all-flavors, --one-flavor, \
+                             --env-file and --no-encrypt, not `{other}`"
+                        ))
                     }
                 }
             }
-            let name = output_dir.unwrap_or_else(|| env::PACKAGE.to_string());
-            env::check_package_name(&name)?;
-            Ok(Command::Env(env::Action::Build(name)))
+            options.name = output_dir.unwrap_or_else(|| env::PACKAGE.to_string());
+            env::check_package_name(&options.name)?;
+            Ok(Command::Env(env::Action::Build(options)))
         }
         Some(other) => Err(format!(
             "frus env takes `init`, `check`, `build`, `encrypt` or `decrypt`, not `{other}`"
@@ -1684,14 +1760,43 @@ mod tests {
             .unwrap_err()
             .contains("`init`, `check`, `build`, `encrypt` or `decrypt`"));
         // Milestones 1011 and 1012.
+        use crate::env_package::{BuildOptions, Flavors};
         assert_eq!(
             parse(args("env build")),
-            Ok(Command::Env(env::Action::Build("env".into())))
+            Ok(Command::Env(env::Action::Build(BuildOptions::default())))
         );
         assert_eq!(
             parse(args("env build --output-dir=app-env")),
-            Ok(Command::Env(env::Action::Build("app-env".into())))
+            Ok(Command::Env(env::Action::Build(BuildOptions {
+                name: "app-env".into(),
+                ..BuildOptions::default()
+            })))
         );
+        // Milestone 1013.
+        assert_eq!(
+            parse(args(
+                "env build --all-flavors --env-file .env.dev,.env.prod -e .env.stg --no-encrypt"
+            )),
+            Ok(Command::Env(env::Action::Build(BuildOptions {
+                flavors: Some(Flavors::All),
+                env_files: vec![".env.dev".into(), ".env.prod".into(), ".env.stg".into()],
+                no_encrypt: true,
+                ..BuildOptions::default()
+            })))
+        );
+        assert_eq!(
+            parse(args("env build --one-flavor")),
+            Ok(Command::Env(env::Action::Build(BuildOptions {
+                flavors: Some(Flavors::One),
+                ..BuildOptions::default()
+            })))
+        );
+        assert!(parse(args("env build --all-flavors --one-flavor"))
+            .unwrap_err()
+            .contains("one of them"));
+        assert!(parse(args("env build --env-file"))
+            .unwrap_err()
+            .contains("needs a file"));
         assert!(parse(args("env build --output-dir type"))
             .unwrap_err()
             .contains("taken"));
@@ -1754,17 +1859,33 @@ mod tests {
             parse(args("test")),
             Ok(Command::Test {
                 filter: None,
-                verbose: false
+                verbose: false,
+                variant: variant::Variant::default(),
             })
         );
         assert_eq!(
             parse(args("test adds -v")),
             Ok(Command::Test {
                 filter: Some("adds".into()),
-                verbose: true
+                verbose: true,
+                variant: variant::Variant::default(),
+            })
+        );
+        assert_eq!(
+            parse(args("test --flavor dev --define=A=1 adds")),
+            Ok(Command::Test {
+                filter: Some("adds".into()),
+                verbose: false,
+                variant: variant::Variant {
+                    flavor: Some("dev".into()),
+                    defines: vec![variant::Define::Value("A".into(), "1".into())],
+                    ..variant::Variant::default()
+                },
             })
         );
         assert!(parse(args("test --what")).is_err());
+        assert!(parse(args("test --release")).is_err());
+        assert!(parse(args("test --flavor")).is_err());
         assert_eq!(parse(args("analyze")), Ok(Command::Analyze { fix: false }));
         assert_eq!(
             parse(args("analyze --fix")),

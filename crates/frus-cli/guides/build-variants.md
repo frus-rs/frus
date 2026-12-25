@@ -134,6 +134,14 @@ error[E0080]: evaluation panicked: frus::env: `RETRIES` is not given. Give it wi
 (or `frus build`), or in a flavor's `defines`; or write `#[default("…")]` on the field
 ```
 
+A build that cargo starts on its own, without frus (an editor's test or run button,
+rust-analyzer, a plain `cargo test`), has no values from frus: `#[frus::env]` then reads the
+project's plain `.env` itself, and `.env.<flavor>` when `FRUS_FLAVOR` is set, with the same rules
+as frus, and cargo builds again when one of them changes. The encrypted files and a flavor's
+`defines` in `Cargo.toml` are frus's to read: give a key that only they hold through `frus run`,
+`frus build` or `frus test`, which also reads `.env` and takes `--flavor`, `--define` and
+`--define-from-file`.
+
 `Env::get()` is the whole struct, made once. Every field but a `String` or a float is also a
 constant named by its key (`Env::API_URL`), usable where a constant is. Read anything else, a
 list or an address, as a `String` and parse it. `#[key("…")]` may hold small letters, as a key
@@ -200,6 +208,8 @@ without a flavor when there is none. A field of type `usize` or `isize` is check
 ```sh
 frus env build
 frus env build --output-dir app-env
+frus env build --all-flavors
+frus env build --env-file .env.dev,.env.prod
 ```
 
 `frus env build` writes a crate of the application's own, `packages/env`, that reads every key
@@ -213,7 +223,8 @@ let same = env::value(env::Key::ApiUrl);       // by key: Option<&'static str>
 for key in env::Key::ALL {
     println!("{} is given: {}", key.name(), env::value(key).is_some());
 }
-if env::FLAVOR == Some("dev") { /* … */ }
+if env::flavor() == Some(env::Flavor::Dev) { /* … */ }
+let name: Option<&str> = env::FLAVOR;          // the flavor built, by name
 ```
 
 The keys are those of every flavor's build (the shared `.env`, the flavor's file, its `defines`
@@ -235,7 +246,36 @@ note  SENTRY_DSN not in packages/env: run `frus env build` to read it from the c
 
 The crate depends on frus the way the application does, with no default feature, so it adds
 nothing to the build. `frus env build` writes again only a crate it wrote itself, and says when
-a `.env.<name>` file belongs to no declared flavor, since no build reads it.
+a `.env.<name>` file belongs to no declared flavor, since no build reads it. It names each key
+a flavor lacks, and writes `tests/keys.rs`, which `frus test` runs with the application's tests.
+`--env-file` writes the crate for the flavors of the files named only (`.env.dev`,
+`.env.development` and `.env.dev.encrypted` all name `dev`).
+
+At a terminal, it then offers to encrypt the `.env` files (see "Encrypted files"); answer `y`
+and give the password twice, or pass `--no-encrypt` not to be asked.
+
+#### Every flavor in one binary
+
+By default a binary holds the values of the flavor it was built as, and of no other: the
+production build carries no development key. `frus env build --all-flavors` writes the crate
+the other way, every flavor's values in the binary, and the application picks one as it runs:
+
+```rust,ignore
+let prod = env::Flavor::Prod.env();               // every value of prod
+let url = prod.api_url;
+for flavor in env::Flavor::ALL {
+    println!("{}: {:?}", flavor.name(), flavor.env().value(env::Key::ApiUrl));
+}
+let built = env::get();                           // the flavor built with --flavor
+```
+
+Each flavor is a `#[frus::env(obfuscate, flavor = "…")]` struct, whose values `frus run`,
+`frus build` and `frus test` read from that flavor's sources (its `defines`, `.env`,
+`.env.<flavor>` or its encrypted copy), the flavor built getting the command line's too. Every
+value is obfuscated as before. `env::get()` reads the flavor the application was built as, and
+stops with a message saying so when it was built without one, rather than hand it another
+flavor's values; read `env::Flavor::…env()` in such a build. The crate keeps the choice when it
+is written again; `--one-flavor` goes back.
 
 ### Encrypted files
 

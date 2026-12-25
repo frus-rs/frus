@@ -93,9 +93,7 @@ pub(crate) fn build(request: Request) -> Result<ExitCode, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut project = Project::find(&here)?;
     project.check_platform(target.platform())?;
-    variant.apply(mode, &mut project, &here)?;
-    crate::variant::export(&project);
-    crate::variant::say_env_files(&project);
+    crate::variant::prepare(&variant, mode, &mut project, &here)?;
     say_variant(&project, mode);
     // The fonts, cut to what the application can show, for every target (milestone 823).
     crate::fonts::for_build(&project, mode, font_subset);

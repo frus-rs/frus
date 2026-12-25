@@ -15,6 +15,23 @@ use std::process::{Command, ExitCode, Stdio};
 
 use crate::project::Project;
 
+/// `--package` for the application and each crate `frus env build` wrote, when there is one:
+/// `cargo test` alone tests the application only.
+fn packages(project: &Project) -> Vec<String> {
+    let generated = crate::env::generated_packages(&project.root);
+    if generated.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["--package".to_string(), project.package.clone()];
+    // `frus env build` names the crate as its folder.
+    for path in generated {
+        let name = path.trim_start_matches("packages/");
+        args.push("--package".to_string());
+        args.push(name.to_string());
+    }
+    args
+}
+
 /// What a test run said.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Report {
@@ -36,13 +53,22 @@ pub(crate) struct Failure {
     pub message: Vec<String>,
 }
 
-pub(crate) fn test(filter: Option<&str>, verbose: bool) -> Result<ExitCode, String> {
+/// `frus test`: the tests, built with the values `frus run` would give them (the flavor's
+/// `defines`, `.env`, `.env.<flavor>` and the flags, milestone 1013), the tests of the crates
+/// `frus env build` wrote included.
+pub(crate) fn test(
+    filter: Option<&str>,
+    verbose: bool,
+    variant: &crate::variant::Variant,
+) -> Result<ExitCode, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
-    let project = Project::find(&here)?;
+    let mut project = Project::find(&here)?;
+    crate::variant::prepare(variant, crate::cargo::Mode::Debug, &mut project, &here)?;
     let mut command = Command::new("cargo");
     command
         .args(["test", "--no-fail-fast"])
         .current_dir(&project.root);
+    command.args(packages(&project));
     if let Some(filter) = filter {
         command.arg(filter);
     }

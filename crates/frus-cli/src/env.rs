@@ -38,6 +38,8 @@ pub(crate) struct EnvStruct {
     pub name: String,
     /// The file, relative to the application's root, `/`-separated.
     pub file: String,
+    /// `flavor = "…"` (milestone 1013): the struct reads that flavor's values only.
+    pub flavor: Option<String>,
     pub fields: Vec<EnvField>,
 }
 
@@ -65,8 +67,8 @@ impl EnvField {
 pub(crate) enum Action {
     Init,
     Check(Variant),
-    /// `frus env build [--output-dir <name>]` (milestone 1012): the crate's name.
-    Build(String),
+    /// `frus env build` (milestones 1012, 1013).
+    Build(crate::env_package::BuildOptions),
     /// `frus env encrypt` (milestone 1011).
     Encrypt(CryptoArgs),
     /// `frus env decrypt` (milestone 1011).
@@ -104,7 +106,7 @@ pub(crate) fn command(action: Action) -> Result<std::process::ExitCode, String> 
                 Err(report.summary)
             };
         }
-        Action::Build(name) => crate::env_package::build(&project, &here, &name)?,
+        Action::Build(options) => crate::env_package::build(&project, &here, &options)?,
         Action::Encrypt(args) => encrypt(&project.root, &here, &args)?,
         Action::Decrypt(args) => decrypt(&project.root, &here, &args)?,
     };
@@ -344,10 +346,11 @@ pub(crate) fn scan(root: &Path) -> Result<Vec<EnvStruct>, String> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        for (name, fields) in structs_in(&text) {
+        for (name, flavor, fields) in flavored_structs_in(&text) {
             structs.push(EnvStruct {
                 name,
                 file: file.clone(),
+                flavor,
                 fields,
             });
         }
@@ -480,7 +483,17 @@ fn without_comments(text: &str) -> String {
 }
 
 /// The `#[frus::env]` structs of one file's text: their names and fields.
+#[cfg(test)]
 pub(crate) fn structs_in(text: &str) -> Vec<(String, Vec<EnvField>)> {
+    flavored_structs_in(text)
+        .into_iter()
+        .map(|(name, _, fields)| (name, fields))
+        .collect()
+}
+
+/// The `#[frus::env]` structs of one file's text: their names, their `flavor = "…"` and their
+/// fields.
+pub(crate) fn flavored_structs_in(text: &str) -> Vec<(String, Option<String>, Vec<EnvField>)> {
     let text = without_comments(text);
     let mut found = Vec::new();
     let mut from = 0;
@@ -490,6 +503,11 @@ pub(crate) fn structs_in(text: &str) -> Vec<(String, Vec<EnvField>)> {
         if prefix_of(args) != DEFINE_PREFIX {
             continue;
         }
+        let flavor = find_word(args, "flavor").and_then(|at| {
+            let rest = args[at + "flavor".len()..].trim_start();
+            rest.strip_prefix('=')
+                .and_then(|r| first_string(r.trim_start()))
+        });
         let rest = &text[after..];
         let Some(struct_at) = find_word(rest, "struct") else {
             break;
@@ -512,7 +530,7 @@ pub(crate) fn structs_in(text: &str) -> Vec<(String, Vec<EnvField>)> {
         let Some(close) = matching(rest, open) else {
             break;
         };
-        found.push((name, fields_in(&rest[open + 1..close])));
+        found.push((name, flavor, fields_in(&rest[open + 1..close])));
         from = after + struct_at;
     }
     found
@@ -869,9 +887,21 @@ pub(crate) fn example_text(structs: &[EnvStruct], loose: &[(String, Vec<String>)
          # copies to commit.\n#\n",
     );
     text.push_str(SYNTAX);
+    // A key is written once: a crate of every flavor (milestone 1013) reads each in every
+    // flavor's struct.
+    let mut written: Vec<&str> = Vec::new();
     for s in structs {
+        let new: Vec<&EnvField> = s
+            .fields
+            .iter()
+            .filter(|f| !written.contains(&f.key.as_str()))
+            .collect();
+        if new.is_empty() && !s.fields.is_empty() {
+            continue;
+        }
+        written.extend(new.iter().map(|f| f.key.as_str()));
         text.push_str(&format!("\n# {} ({})\n", s.name, s.file));
-        for field in &s.fields {
+        for field in new {
             let note = if field.optional {
                 ", optional"
             } else if field.has_default {
@@ -966,6 +996,12 @@ pub(crate) fn check(
             None => "the build without a flavor".to_string(),
         };
         let mut lines = Vec::new();
+        // A flavor's struct reads that flavor's values, and is checked against them only.
+        let fields: Vec<&EnvField> = structs
+            .iter()
+            .filter(|s| s.flavor.is_none() || s.flavor == *flavor)
+            .flat_map(|s| &s.fields)
+            .collect();
         for field in &fields {
             match given.iter().rev().find(|(k, _)| *k == field.key) {
                 None if field.required() => lines.push(format!(
@@ -1418,6 +1454,99 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
     }
 
     #[test]
+    fn a_crate_of_every_flavor_is_kept_and_checked_per_flavor() {
+        use crate::env_package::{all_flavors_crates, BuildOptions, Flavors};
+        let (dir, project) = bare_app(
+            "package-all",
+            "\n[package.metadata.frus.flavors.dev]\n\n[package.metadata.frus.flavors.prod]\n",
+        );
+        std::fs::write(dir.join(".env"), "API_URL=https://shared\n").unwrap();
+        std::fs::write(dir.join(".env.dev"), "apiKey=dev\n").unwrap();
+        std::fs::write(dir.join(".env.production"), "SENTRY=1\n").unwrap();
+        let all = BuildOptions {
+            flavors: Some(Flavors::All),
+            ..BuildOptions::default()
+        };
+        let said = crate::env_package::write(&project, &dir, &all).unwrap();
+        assert!(said
+            .iter()
+            .any(|l| l == "apiKey is not given in the flavor prod: its api_key is None there."));
+        assert!(said.iter().any(|l| l.starts_with(
+            "A binary holds every flavor's values: env::Flavor::Dev.env() reads one"
+        )));
+        assert_eq!(all_flavors_crates(&dir), ["packages/env"]);
+        let tests = std::fs::read_to_string(dir.join("packages/env/tests/keys.rs")).unwrap();
+        assert!(tests.contains("fn every_flavor_gives_its_values()"));
+
+        // Written again without a word on flavors, it keeps them all; --one-flavor goes back.
+        crate::env_package::write(&project, &dir, &BuildOptions::default()).unwrap();
+        assert_eq!(all_flavors_crates(&dir), ["packages/env"]);
+
+        // Each flavor's struct is checked against its own flavor, and its keys are written once
+        // in .env.example.
+        let structs = scan(&dir).unwrap();
+        let flavors: Vec<_> = structs.iter().map(|s| s.flavor.as_deref()).collect();
+        assert_eq!(flavors, [Some("dev"), Some("prod")]);
+        let report = check(&project, &dir, &structs, &Variant::default()).unwrap();
+        assert!(report.ok, "{}", report.text);
+        let example = example_text(&structs, &[]);
+        assert_eq!(example.matches("\nAPI_URL=").count(), 1, "{example}");
+
+        crate::env_package::write(
+            &project,
+            &dir,
+            &BuildOptions {
+                flavors: Some(Flavors::One),
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(all_flavors_crates(&dir).is_empty());
+
+        // --env-file writes it for the flavors of the files named, whatever their spelling.
+        let only_prod = BuildOptions {
+            env_files: vec![".env.production".to_string()],
+            ..BuildOptions::default()
+        };
+        let said = crate::env_package::write(&project, &dir, &only_prod).unwrap();
+        assert!(said[0].ends_with("read from prod."), "{}", said[0]);
+        let lib = std::fs::read_to_string(dir.join("packages/env/src/lib.rs")).unwrap();
+        assert!(lib.contains("pub enum Flavor {\n    /// `prod`.\n    Prod,\n}"));
+        for (files, wanted) in [
+            (".env", "every flavor reads .env"),
+            (".env.qa", "declares no flavor `qa`"),
+            ("config.toml", "not a .env file"),
+        ] {
+            let error = crate::env_package::write(
+                &project,
+                &dir,
+                &BuildOptions {
+                    env_files: vec![files.to_string()],
+                    ..BuildOptions::default()
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains(wanted), "{files}: {error}");
+        }
+
+        // Every flavor's values need a flavor.
+        let (bare_dir, bare) = bare_app("package-all-bare", "");
+        std::fs::write(bare_dir.join(".env"), "A=1\n").unwrap();
+        let error = crate::env_package::write(&bare, &bare_dir, &all).unwrap_err();
+        assert!(error.contains("declares no flavor"), "{error}");
+        std::fs::remove_dir_all(&bare_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What `frus env build --output-dir <name>` is asked.
+    fn named(name: &str) -> crate::env_package::BuildOptions {
+        crate::env_package::BuildOptions {
+            name: name.to_string(),
+            ..crate::env_package::BuildOptions::default()
+        }
+    }
+
+    #[test]
     fn build_writes_a_crate_of_every_key() {
         let (dir, project) = bare_app(
             "package",
@@ -1427,7 +1556,7 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         std::fs::write(dir.join(".gitignore"), "/target\n").unwrap();
         // No key: nothing to build.
         let (empty, bare) = bare_app("package-empty", "");
-        let error = crate::env_package::build(&bare, &empty, PACKAGE).unwrap_err();
+        let error = crate::env_package::write(&bare, &empty, &named(PACKAGE)).unwrap_err();
         assert!(error.starts_with("no key to build from"), "{error}");
         assert!(!empty.join("packages").exists());
         std::fs::remove_dir_all(&empty).unwrap();
@@ -1435,13 +1564,23 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         std::fs::write(dir.join(".env"), "API_URL=https://shared\n").unwrap();
         std::fs::write(dir.join(".env.development"), "apiKey=dev\n").unwrap();
         std::fs::write(dir.join(".env.staging"), "X=1\n").unwrap();
-        let said = crate::env_package::build(&project, &dir, PACKAGE).unwrap();
+        let said = crate::env_package::write(&project, &dir, &named(PACKAGE)).unwrap();
         assert_eq!(
             said[0],
             "Wrote packages/env: 3 keys (1 in every build, 2 not), read from dev, prod."
         );
+        // Milestone 1013: each key a build lacks is told, and what the binary holds.
         assert_eq!(
-            said[1],
+            said[1..4],
+            [
+                "apiKey is not given in the build of prod: env::get().api_key is None there.",
+                "RELEASE is not given in the build of dev: env::get().release is None there.",
+                "A binary holds the values of its own flavor only (--all-flavors holds every \
+                 flavor's).",
+            ]
+        );
+        assert_eq!(
+            said[4],
             "Cargo.toml: added `env = { path = \"packages/env\" }` to [dependencies]."
         );
         assert!(said.contains(
@@ -1472,7 +1611,7 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         assert_eq!(structs[0].file, "packages/env/src/lib.rs");
 
         // Again: written again, the dependency not added twice.
-        let said = crate::env_package::build(&project, &dir, PACKAGE).unwrap();
+        let said = crate::env_package::write(&project, &dir, &named(PACKAGE)).unwrap();
         assert!(!said.iter().any(|l| l.starts_with("Cargo.toml: added")));
 
         // A key the files gain is one the crate does not read yet: check says so.
@@ -1495,9 +1634,9 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
             "[package]\nname = \"mine\"\n",
         )
         .unwrap();
-        let error = crate::env_package::build(&project, &dir, "mine").unwrap_err();
+        let error = crate::env_package::write(&project, &dir, &named("mine")).unwrap_err();
         assert!(error.contains("did not write it"), "{error}");
-        let error = crate::env_package::build(&project, &dir, "app").unwrap_err();
+        let error = crate::env_package::write(&project, &dir, &named("app")).unwrap_err();
         assert!(error.contains("the application's own name"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
