@@ -55,6 +55,9 @@ pub struct Text {
     /// **inherited** limit says it just as much as a called one, which is why this is
     /// derived at resolution rather than stored.
     shrinkable: bool,
+    /// Whether the line height applies above the first line and below the last — see
+    /// [`Text::text_height_behavior`]. Unset, whatever a subtree handed down, or both.
+    height_behavior: Option<TextHeightBehavior>,
     /// What makes the text **selectable** — see [`Text::selectable`]. Boxed, and absent for
     /// the vast majority of texts, which are read and nothing more: the widget that is built
     /// by the thousand does not carry a selection's state around.
@@ -269,6 +272,126 @@ pub(crate) struct Resolved {
     /// Whether this text is willing to be given less than it asked for — which an
     /// inherited overflow or line limit says just as much as a called one.
     pub shrinkable: bool,
+    /// Whether the line height applies above the first line and below the last.
+    pub height_behavior: TextHeightBehavior,
+}
+
+impl Resolved {
+    /// The leading taken away **above the first line** and **below the last**, in that
+    /// order: the style's half-leading at each edge the height behaviour keeps the line
+    /// height off, and nothing at the others.
+    pub(crate) fn trims(&self) -> (f32, f32) {
+        let b = self.height_behavior;
+        if b.apply_height_to_first_ascent && b.apply_height_to_last_descent {
+            return (0.0, 0.0);
+        }
+        let half = frus_text::half_leading(&self.style);
+        (
+            if b.apply_height_to_first_ascent {
+                0.0
+            } else {
+                half
+            },
+            if b.apply_height_to_last_descent {
+                0.0
+            } else {
+                half
+            },
+        )
+    }
+
+    /// `height`, the box of whole lines, with the trimmed leading taken off — rounded up,
+    /// as every text height is.
+    pub(crate) fn trimmed(&self, height: f32) -> f32 {
+        let (top, bottom) = self.trims();
+        if top == 0.0 && bottom == 0.0 {
+            return height;
+        }
+        fits((height - top - bottom).max(0.0))
+    }
+}
+
+/// Whether a text's **line height** applies above its first line and below its last — the
+/// reference's `TextHeightBehavior`.
+///
+/// A line height larger than the font puts room above and below the glyphs of every line,
+/// half of the extra on each side. Between two lines that room is the spacing a paragraph
+/// wants; above the first line and below the last it is room the text's box carries for
+/// nothing, and it is why a label with an open line height does not sit flush with the top
+/// of a card, or centre in a chip, the way its letters suggest it should.
+///
+/// Turning [`apply_height_to_first_ascent`](Self::apply_height_to_first_ascent) off takes
+/// that room away above the first line: the box starts at the font's ascent.
+/// [`apply_height_to_last_descent`](Self::apply_height_to_last_descent) does the same below
+/// the last line. A line height smaller than the font gives the opposite: the glyphs reach
+/// past their line, and turning a side off gives the box back the room they need there.
+///
+/// Set on one text with [`Text::text_height_behavior`], or on a whole subtree with
+/// [`TextHeightBehavior::around`] — the reference's `DefaultTextHeightBehavior`.
+///
+/// ```
+/// use frus_widgets::{Text, TextHeightBehavior};
+///
+/// let flush = Text::new("Heading").height(1.6).text_height_behavior(TextHeightBehavior::TRIM);
+/// # let _ = flush;
+/// ```
+///
+/// **Limits.** The reference's `leadingDistribution` is not offered: the shaper always
+/// splits the leading evenly above and below the glyphs, which is that setting's `even`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextHeightBehavior {
+    /// Whether the line height applies above the first line's ascent. Default `true`.
+    pub apply_height_to_first_ascent: bool,
+    /// Whether the line height applies below the last line's descent. Default `true`.
+    pub apply_height_to_last_descent: bool,
+}
+
+impl TextHeightBehavior {
+    /// The line height everywhere, the first ascent and the last descent included: the
+    /// default.
+    pub const ALL: Self = Self {
+        apply_height_to_first_ascent: true,
+        apply_height_to_last_descent: true,
+    };
+    /// The line height between lines only: the box starts at the first line's ascent and
+    /// ends at the last line's descent.
+    pub const TRIM: Self = Self {
+        apply_height_to_first_ascent: false,
+        apply_height_to_last_descent: false,
+    };
+
+    /// This behaviour with the first line's ascent set to take the line height or not.
+    #[must_use]
+    pub const fn first_ascent(mut self, apply: bool) -> Self {
+        self.apply_height_to_first_ascent = apply;
+        self
+    }
+
+    /// This behaviour with the last line's descent set to take the line height or not.
+    #[must_use]
+    pub const fn last_descent(mut self, apply: bool) -> Self {
+        self.apply_height_to_last_descent = apply;
+        self
+    }
+
+    /// Wraps `child` so that every [`Text`] in its subtree that has not said otherwise
+    /// takes this behaviour — the reference's `DefaultTextHeightBehavior`.
+    pub fn around<Msg: 'static>(
+        self,
+        child: impl crate::Widget<Msg> + 'static,
+    ) -> crate::Themed<Msg> {
+        DefaultTextStyle {
+            text_height_behavior: Some(self),
+            ..DefaultTextStyle::NONE
+        }
+        .around(child)
+    }
+}
+
+impl Default for TextHeightBehavior {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// The ellipsis a cut line ends in.
@@ -434,7 +557,12 @@ fn laid_out(content: &str, width: f32, r: &Resolved) -> TextLayout {
 /// The layout of `drawn` — what [`fit`] kept of `content` at `width` — in the box the paint
 /// draws it in, with its indices `content`'s.
 fn drawn_layout(content: &str, drawn: &str, width: f32, r: &Resolved) -> TextLayout {
-    let layout = TextLayout::in_block(drawn, &r.style, text_block(width, r));
+    let mut layout = TextLayout::in_block(drawn, &r.style, text_block(width, r));
+    // Where the words are drawn: up by the leading taken off the first line.
+    let (top, _) = r.trims();
+    if top != 0.0 {
+        layout = layout.shifted(-top);
+    }
     if drawn == content {
         return layout;
     }
@@ -502,6 +630,7 @@ impl Text {
             heading: false,
             heading_level: None,
             shrinkable: false,
+            height_behavior: None,
             selection: None,
             shaping: Cell::new(None),
             scale: frus_core::text_scale(),
@@ -765,6 +894,17 @@ impl Text {
         self
     }
 
+    /// Whether the line height applies above the first line and below the last — see
+    /// [`TextHeightBehavior`]. Unset, whatever a surrounding
+    /// [`TextHeightBehavior::around`] or [`crate::DefaultTextStyle`] said, or both.
+    ///
+    /// The box loses the leading at each edge turned off, and the words move up with it:
+    /// they are drawn, hit and selected where they now are.
+    pub fn text_height_behavior(mut self, behavior: TextHeightBehavior) -> Self {
+        self.height_behavior = Some(behavior);
+        self
+    }
+
     /// Sets the text color (otherwise the theme's).
     pub fn color(mut self, color: Color) -> Self {
         self.style.color = Some(color);
@@ -827,6 +967,10 @@ impl Text {
             shrinkable: self.shrinkable
                 || (self.overflow.is_none() && handed.overflow.is_some())
                 || (self.max_lines.is_none() && handed.max_lines.is_some()),
+            height_behavior: self
+                .height_behavior
+                .or(handed.text_height_behavior)
+                .unwrap_or_default(),
         }
     }
 
@@ -934,7 +1078,7 @@ impl Text {
         let measured = frus_text::measure_resolved(&self.content, &r.style);
         Style {
             width: Dimension::Length(measured.width.ceil()),
-            height: Dimension::Length(Self::capped(measured.height, r).ceil()),
+            height: Dimension::Length(r.trimmed(Self::capped(measured.height, r)).ceil()),
             min_width,
             // A text that has said what to do when it overflows is **clamped to its
             // parent**, which is what the reference does to every one of them: a
@@ -992,11 +1136,8 @@ impl<Msg: Clone + 'static> Widget<Msg> for Text {
     /// ultimately asking one of these.
     fn text_baseline(&self, theme: &Theme) -> Option<f32> {
         let r = self.resolved(Some(theme));
-        Some(frus_text::baseline(
-            r.style.size,
-            r.style.weight,
-            r.style.italic,
-        ))
+        // From the top of a box that may have lost the first line's leading.
+        Some(frus_text::baseline(r.style.size, r.style.weight, r.style.italic) - r.trims().0)
     }
 
     fn measure(&self, theme: &Theme) -> Option<frus_layout::MeasureFn<'_>> {
@@ -1008,6 +1149,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for Text {
         let style = r.style;
         let max_lines = r.max_lines;
         let wrap = r.wrap;
+        let trims = r;
         Some(Box::new(move |max_width, _| {
             // Under the whole style, as the renderer draws it: its line height, its family
             // and its letter spacing (milestone 623). Measured by size, weight and slant
@@ -1028,6 +1170,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for Text {
                 // pixels a layout will round.
                 size.height = size.height.min(fits(style.line_height() * max as f32));
             }
+            size.height = trims.trimmed(size.height);
             size
         }))
     }
@@ -1058,6 +1201,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for Text {
         r.style.letter_spacing.to_bits().hash(&mut hasher);
         r.max_lines.hash(&mut hasher);
         r.wrap.hash(&mut hasher);
+        r.height_behavior.hash(&mut hasher);
         Some(hasher.finish())
     }
 
@@ -1104,7 +1248,7 @@ impl<Msg: Clone + 'static> Widget<Msg> for Text {
         let block = text_block(bounds.width, &r);
         let draw = |scene: &mut Scene| {
             scene.text_block(
-                Point::new(bounds.x, bounds.y),
+                Point::new(bounds.x, bounds.y - r.trims().0),
                 fitted.text.clone(),
                 &r.style,
                 color,
@@ -2978,5 +3122,141 @@ mod selectable_tests {
         let boxes = highlighted(&text, (0, len));
         assert_eq!(boxes.len(), 1);
         assert!(boxes[0].x + boxes[0].width <= 310.0 + 0.01, "{boxes:?}");
+    }
+}
+
+/// Milestone 1005: whether the line height applies above the first line and below the last.
+#[cfg(test)]
+mod height_behavior_tests {
+    use super::*;
+    use frus_core::Primitive;
+
+    fn tall(behavior: Option<TextHeightBehavior>) -> Text {
+        let text = Text::new("Hg").size(20.0).height(2.0).no_wrap();
+        match behavior {
+            Some(b) => text.text_height_behavior(b),
+            None => text,
+        }
+    }
+
+    fn box_height(text: &Text) -> f32 {
+        match Widget::<()>::style(text).height {
+            Dimension::Length(h) => h,
+            other => panic!("a single line has a length: {other:?}"),
+        }
+    }
+
+    fn drawn_y(text: &Text) -> f32 {
+        let mut scene = Scene::new();
+        Widget::<()>::paint(
+            text,
+            Rect::new(0.0, 100.0, 300.0, 40.0),
+            Status::default(),
+            &Theme::default(),
+            &mut scene,
+        );
+        scene
+            .primitives()
+            .iter()
+            .find_map(|p| match p {
+                Primitive::Text { position, .. } => Some(position.y),
+                _ => None,
+            })
+            .expect("a text primitive")
+    }
+
+    /// **Each edge turned off loses its half of the leading**, and only that: the default
+    /// keeps the whole line box, and turning both off loses twice what one does.
+    #[test]
+    fn each_edge_turned_off_loses_its_half_leading() {
+        let half = frus_text::half_leading(&tall(None).resolved(None).style);
+        assert!(
+            half > 4.0,
+            "a doubled line height has leading to lose: {half}"
+        );
+        let full = box_height(&tall(None));
+        assert_eq!(full, box_height(&tall(Some(TextHeightBehavior::ALL))));
+        let top = box_height(&tall(Some(TextHeightBehavior::ALL.first_ascent(false))));
+        let both = box_height(&tall(Some(TextHeightBehavior::TRIM)));
+        assert!((full - top - half).abs() <= 1.0, "{full} - {top} vs {half}");
+        assert!(
+            (full - both - 2.0 * half).abs() <= 1.0,
+            "{full} - {both} vs {half}"
+        );
+    }
+
+    /// **The words move up with the box's top**, and not when only the bottom is trimmed.
+    #[test]
+    fn the_words_move_up_with_the_first_line() {
+        let half = frus_text::half_leading(&tall(None).resolved(None).style);
+        assert_eq!(drawn_y(&tall(None)), 100.0);
+        let top = drawn_y(&tall(Some(TextHeightBehavior::ALL.first_ascent(false))));
+        assert!((top - (100.0 - half)).abs() < 0.01, "{top}");
+        let bottom = drawn_y(&tall(Some(TextHeightBehavior::ALL.last_descent(false))));
+        assert_eq!(bottom, 100.0);
+    }
+
+    /// **They are hit where they are drawn**: the layout a selection reads is moved up by
+    /// the same leading, so the first caret starts above the box's top.
+    #[test]
+    fn the_layout_a_selection_reads_moves_with_them() {
+        let half = frus_text::half_leading(&tall(None).resolved(None).style);
+        let text = tall(Some(TextHeightBehavior::TRIM)).selectable();
+        let caret = text.text_layout(300.0).caret_rect(0);
+        assert!((caret.y + half).abs() < 0.01, "{caret:?}");
+        let plain = tall(None).selectable().text_layout(300.0).caret_rect(0);
+        assert_eq!(plain.y, 0.0);
+    }
+
+    /// **A subtree hands it down**, and a text that says otherwise keeps its own.
+    #[test]
+    fn a_subtree_hands_it_down_and_a_text_overrides_it() {
+        let mut theme = Theme::default();
+        theme.widgets.text = DefaultTextStyle {
+            text_height_behavior: Some(TextHeightBehavior::TRIM),
+            ..DefaultTextStyle::NONE
+        };
+        let inherits = tall(None).resolved(Some(&theme));
+        assert_eq!(inherits.height_behavior, TextHeightBehavior::TRIM);
+        assert!(inherits.trims().0 > 0.0);
+        let own = tall(Some(TextHeightBehavior::ALL)).resolved(Some(&theme));
+        assert_eq!(own.trims(), (0.0, 0.0));
+        // Two nested subtrees: the inner one's answer wins.
+        let merged = DefaultTextStyle::NONE
+            .merge(theme.widgets.text)
+            .merge(DefaultTextStyle {
+                text_height_behavior: Some(TextHeightBehavior::ALL.last_descent(false)),
+                ..DefaultTextStyle::NONE
+            });
+        assert_eq!(
+            merged.text_height_behavior,
+            Some(TextHeightBehavior::ALL.last_descent(false))
+        );
+    }
+
+    /// **A wrapped paragraph** measured under a width loses the same leading: only its
+    /// first and last lines are trimmed, not the spacing between them.
+    #[test]
+    fn a_paragraph_loses_only_its_outer_leading() {
+        let theme = Theme::default();
+        let words = "one two three four five six seven eight nine ten";
+        let para = |b: TextHeightBehavior| {
+            Text::new(words)
+                .size(20.0)
+                .height(2.0)
+                .text_height_behavior(b)
+        };
+        let measure = |t: &Text| {
+            let m = Widget::<()>::measure(t, &theme).expect("a paragraph is measured");
+            m(Some(120.0), None).height
+        };
+        let full = measure(&para(TextHeightBehavior::ALL));
+        let trimmed = measure(&para(TextHeightBehavior::TRIM));
+        let half = frus_text::half_leading(&para(TextHeightBehavior::ALL).resolved(None).style);
+        assert!(full >= 80.0, "several lines: {full}");
+        assert!(
+            (full - trimmed - 2.0 * half).abs() <= 1.0,
+            "{full} {trimmed} {half}"
+        );
     }
 }

@@ -508,6 +508,10 @@ pub struct DefaultTextStyle {
     pub overflow: Option<TextOverflow>,
     /// At most this many lines.
     pub max_lines: Option<usize>,
+    /// Whether the line height applies above the first line and below the last — the
+    /// reference's `DefaultTextHeightBehavior`, carried here with the rest of what a subtree
+    /// hands its texts. See [`TextHeightBehavior::around`](crate::TextHeightBehavior::around).
+    pub text_height_behavior: Option<crate::TextHeightBehavior>,
     /// Whether the texts in this subtree **take part in a selection that spans them** — set by
     /// [`SelectionArea`](crate::SelectionArea) and by nothing else. Unlike the fields above it is
     /// not a matter of how a text looks, and it never turns off once on: a nested area is still
@@ -523,6 +527,7 @@ impl DefaultTextStyle {
         soft_wrap: None,
         overflow: None,
         max_lines: None,
+        text_height_behavior: None,
         selectable: false,
     };
 
@@ -547,6 +552,7 @@ impl DefaultTextStyle {
             soft_wrap: over.soft_wrap.or(self.soft_wrap),
             overflow: over.overflow.or(self.overflow),
             max_lines: over.max_lines.or(self.max_lines),
+            text_height_behavior: over.text_height_behavior.or(self.text_height_behavior),
             selectable: self.selectable || over.selectable,
         }
     }
