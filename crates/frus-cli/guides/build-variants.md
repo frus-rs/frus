@@ -291,11 +291,13 @@ travel with the repository and only the password stays aside. The key is derived
 password with PBKDF2-HMAC-SHA256 (600,000 rounds, a random salt), and each file is encrypted with
 AES-256-GCM, which also detects a file that was changed. The password is at least 8 characters:
 `--password`, else the `FRUS_ENV_PASSWORD` variable, else asked twice at the terminal without
-being shown. The plain files stay.
+being shown. The plain files stay. A password typed at the terminal that is wrong, too short or
+not the same twice is asked again, three times in all.
 
 A build reads `.env.prod.encrypted` when there is no `.env.prod`, in memory, with the password of
-`FRUS_ENV_PASSWORD` or the one typed when asked; a release machine sets the variable from its
-secrets and needs no plain file at all. When both are there, the build reads the plain file and
+`FRUS_ENV_PASSWORD` or the one typed when asked (again, up to three times, when it is wrong; and
+when the variable's, or an earlier file's, does not open this file); a release machine sets the
+variable from its secrets and needs no plain file at all, and is never asked. When both are there, the build reads the plain file and
 says the encrypted one was set aside, so an encrypted copy older than its file is never read by
 mistake.
 

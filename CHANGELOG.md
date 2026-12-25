@@ -13,12 +13,19 @@ any release may break.
 
 ## [Unreleased]
 
-- **A first run that only compiles** (J1014). `frus create` ends by downloading the new
+- **A first run that only compiles** (J1015). `frus create` ends by downloading the new
   application's dependencies and the hot-reload engine; `--no-fetch` leaves them to the first
   run. The engine is downloaded ready-made, its SHA-256 checked, on Windows, Linux and macOS,
   instead of being compiled for about twenty minutes; a system it is not built for compiles
   it as before. `frus precache` installs it right after the tool, and `scripts/install.sh`
   and `scripts/install.ps1` install both.
+
+- **A mistyped `.env` password is asked again** (J1014). A password typed at the terminal that
+  is wrong (a build reading `.env.prod.encrypted`, `frus env decrypt`), too short, or not the
+  same twice (`frus env encrypt`) is said and asked again, three times in all, where one
+  typing mistake ended the command. A build also asks when the password of
+  `FRUS_ENV_PASSWORD`, or of an earlier file, does not open a file, rather than stop. Without a
+  terminal nothing is asked, as before.
 
 - **`.env` values in every build, and every flavor in one binary** (J1013). A build cargo
   starts on its own (an editor's test button, rust-analyzer, a plain `cargo test`) failed on

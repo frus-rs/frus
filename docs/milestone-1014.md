@@ -1,57 +1,35 @@
-# Milestone 1014: a first run that only compiles
+# Milestone 1014: a mistyped `.env` password is asked again
 
-The first `frus run` of a new application waited for everything at once: the crates, the
-hot-reload engine, then the build. Measured on Windows with an empty cargo cache and
-`frus = "0.8"`:
-
-| step | time | how often |
-|---|---|---|
-| downloading the crates (563 MB) | 1 min 18 s | once per machine |
-| compiling frus and its dependencies, unoptimised | 4 min 37 s | once per application |
-| installing the engine (`cargo install`) | about 20 min (the tool's own estimate) | once per machine |
+Trying J1013's crate, a person typed the password of `.env.prod.encrypted` wrong and the build
+stopped: `the password is wrong, or the file was changed`, the whole command to run again.
+The same held for `frus env decrypt`, and for `frus env encrypt` when the confirmation differed.
 
 ## Objective
 
-- No download left for the first run on this computer.
-- The engine downloaded, not compiled.
+- A password typed at the terminal is asked again when it is the password's fault: wrong, too
+  short, not the same twice. Three attempts in all, as most tools that ask one allow.
+- What is not the password's fault (a file that is not encrypted, a file that cannot be read)
+  still ends the command at once.
+- Without a terminal (CI, an editor's runs), nothing changes: `--password` and
+  `FRUS_ENV_PASSWORD` are used once, and nothing is asked.
 
-## Decisions
+## Design
 
-- **The engine built ahead.** `.github/workflows/engine.yml` builds `dx` at the pinned revision
-  for five systems; the archives are the files of the release `dx-<commit>` of the fork, `KalybosPro/dioxus`. Their SHA-256 are
-  in `hot.rs`, not beside the archives, so a file replaced in the release is refused. The
-  program must also answer `--version` before it is put in place: a Linux older than the one it
-  was built on compiles it instead, as does a system with no archive.
-- **`frus create` downloads, never compiles.** It takes the engine only ready-made, and a
-  failure is a warning: the application is written, and the run fetches what is missing.
-- **`cargo tree`, not `cargo fetch`.** `cargo fetch` takes no features, and left out the crates
-  that only `frus/hot-reload` brings. `cargo tree --features frus/hot-reload` downloads them,
-  and writes `Cargo.lock`.
-- **The engine's package too, for every platform.** With the application's crates for this
-  computer alone, a run with cargo offline stopped at once: the engine starts with
-  `cargo metadata`, which needs the crates of every target, in the package made for it, whose
-  `wasm-bindgen` is pinned. So that package is made at `frus create`, and its crates fetched.
-- **This computer only.** A new application is made for every platform by default; fetching the
-  Android SDK, the NDK and a JDK for each would cost gigabytes to someone writing a desktop
-  application. The first command that builds for a platform still fetches its part.
-- **`frus precache` and two install scripts.** `cargo install` runs nothing after itself, so the
-  engine cannot come with it: the scripts run one, then the other.
+- **One loop.** `env_crypto::ask_until(prompt, try_it)` asks, hands the password to `try_it`,
+  and asks again while `try_it` answers that the password is at fault, saying why and how many
+  tries are left. The reading is a parameter of the inner `ask_until_with`, so a test drives the
+  loop with written answers.
+- **Telling the password's fault apart.** A wrong password is `env_crypto::WRONG`, the one text
+  both formats' decryption gives. `frus env decrypt` tries every file with the password before
+  it writes one, so a password that opens the first file and not the second is asked again
+  too, and nothing is written in between.
+- **A build.** It tries the password that opened an earlier file of the run, else the
+  variable's; when that one does not open this file and a person is at the terminal, it says
+  so and asks for this file's, where it stopped before. A typed password is kept once it
+  opens a file, as before.
 
-## Alternatives
+## Verified
 
-- **Compiling at `frus create`, in the background.** It would take the compile out of the wait too,
-  but only with exactly the flags of the run, and a run started meanwhile would wait on it. Left
-  for later.
-- **The digest in a file beside the archive.** It says the download is whole, not that it is the
-  file that was built.
-
-## Result
-
-On Windows, with empty cargo and frus caches: `frus create` takes about a minute and a half, the engine
-(34 MB) and every crate (868 MB of cargo cache) included. `frus run` then starts the application
-with hot reload while cargo is offline (`CARGO_NET_OFFLINE=true`).
-
-What is left is the compile, and it is long: 14 min 20 s for that first run. The template builds
-its dependencies at `opt-level = 3` in development too, which the 4 min 37 s above, measured on a
-bare package, did not. Every new application pays it again. Sharing the compiled dependencies
-between applications is the next step.
+- A test answers `typo`, `tpyo`, `right`: the third is taken, three questions asked. Four wrong
+  answers: the error after the third, no fourth question. A fatal error: one question.
+- The `frus env` tests (encryption, decryption with a short or wrong given password) pass.
