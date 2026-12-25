@@ -28,6 +28,7 @@ use crate::positioned::Positioning;
 use crate::refresh::Refreshable;
 use crate::relayout::{Constraints, Nested, NestedLayouts};
 use crate::runtime::Runtime;
+use crate::tapregion::TapRegionArea;
 use crate::theme::Theme;
 use crate::widget::Widget;
 
@@ -656,6 +657,7 @@ struct BoundaryData<Msg> {
     draggables: Vec<(WidgetId, Rect)>,
     drag_sources: Vec<DragSource>,
     drop_zones: Vec<DropZone>,
+    tap_regions: Vec<TapRegionArea>,
     inks: Vec<(WidgetId, Rect)>,
     /// The detectors that take a drag, in painted order, with the box a press can land in
     /// (clipped) and the whole box (milestone 582).
@@ -714,6 +716,7 @@ struct Snapshot {
     draggables: usize,
     drag_sources: usize,
     drop_zones: usize,
+    tap_regions: usize,
     inks: usize,
     pans: usize,
     pointer_listeners: usize,
@@ -774,6 +777,7 @@ struct BarrierBase {
     draggables: usize,
     drag_sources: usize,
     drop_zones: usize,
+    tap_regions: usize,
     inks: usize,
     pans: usize,
     pointer_listeners: usize,
@@ -802,6 +806,7 @@ struct BehindCover {
     draggables: usize,
     drag_sources: usize,
     drop_zones: usize,
+    tap_regions: usize,
     reorderables: usize,
     interactives: usize,
     hover_regions: usize,
@@ -835,6 +840,7 @@ struct XformBase {
     draggables: usize,
     drag_sources: usize,
     drop_zones: usize,
+    tap_regions: usize,
     inks: usize,
     pans: usize,
     pointer_listeners: usize,
@@ -1149,6 +1155,7 @@ pub struct Ui<Msg = crate::callback::Callback> {
     draggables: Vec<(WidgetId, Rect)>,
     drag_sources: Vec<DragSource>,
     drop_zones: Vec<DropZone>,
+    tap_regions: Vec<TapRegionArea>,
     /// **Inked surfaces**: (id, the box the ink is clipped to). Tracked separately from
     /// clicking because the splash needs the surface's **whole** box — where the finger
     /// landed inside it, and how far the circle has to travel to cover it — which a
@@ -2076,8 +2083,18 @@ impl<Msg: Clone> Ui<Msg> {
         self.focusables
             .iter()
             .find(|f| f.id == id)
-            .and_then(|f| f.tap_region)
-            .is_some_and(|region| region.contains(point))
+            .is_some_and(|f| {
+                f.tap_region.is_some_and(|region| region.contains(point))
+                    || self.in_text_field_group(point)
+            })
+    }
+
+    /// Whether `point` lies in a [`crate::TapRegion`] of [`crate::TapGroup::TEXT_FIELD`]
+    /// that a press there reaches (milestone 1003).
+    fn in_text_field_group(&self, point: Point) -> bool {
+        on_top(&self.tap_regions, self.behind(point).tap_regions)
+            .iter()
+            .any(|r| r.group == Some(crate::TapGroup::TEXT_FIELD) && r.rect.contains(point))
     }
 
     /// Topmost focusable widget containing `point`: (id, its bounds).
@@ -2559,6 +2576,29 @@ impl<Msg: Clone> Ui<Msg> {
     /// Every **drop target** of the frame, in paint order: the last one is on top.
     pub fn drop_zones(&self) -> &[DropZone] {
         &self.drop_zones
+    }
+
+    /// Every [`crate::TapRegion`] of the frame, in paint order (milestone 1003).
+    pub fn tap_regions(&self) -> &[TapRegionArea] {
+        &self.tap_regions
+    }
+
+    /// The [`crate::TapRegion`]s a press at `point` is **inside**, and those it is
+    /// **outside** (milestone 1003). A press is inside a region when it lands in the
+    /// region's own box, or in the box of a region of the same group. Regions behind an
+    /// overlay covering `point` are not reached there, so a press on a dialog is outside
+    /// the page's.
+    pub fn tap_region_split(&self, point: Point) -> (Vec<WidgetId>, Vec<WidgetId>) {
+        let hit: Vec<&TapRegionArea> = on_top(&self.tap_regions, self.behind(point).tap_regions)
+            .iter()
+            .filter(|region| region.rect.contains(point))
+            .collect();
+        self.tap_regions.iter().map(|r| r.id).partition(|&id| {
+            let region = self.tap_regions.iter().find(|r| r.id == id);
+            hit.iter().any(|h| {
+                h.id == id || region.is_some_and(|r| r.group.is_some() && r.group == h.group)
+            })
+        })
     }
 
     /// Topmost **drop target** under `point`.
@@ -4123,6 +4163,8 @@ struct Builder<'a, Msg> {
     autofill_group: Option<WidgetId>,
     /// The visible box of the nearest enclosing tap region ([`Widget::tap_region`]).
     tap_region: Option<Rect>,
+    /// The visible box of the nearest enclosing [`crate::DragBoundary`].
+    drag_boundary: Option<Rect>,
     /// Shortcut and action scopes closed so far this frame.
     scopes: Vec<Scope<Msg>>,
     /// Keystroke listeners, with the focus stops they cover.
@@ -4149,6 +4191,7 @@ struct Builder<'a, Msg> {
     draggables: Vec<(WidgetId, Rect)>,
     drag_sources: Vec<DragSource>,
     drop_zones: Vec<DropZone>,
+    tap_regions: Vec<TapRegionArea>,
     inks: Vec<(WidgetId, Rect)>,
     /// The detectors that take a drag, in painted order, with the box a press can land in
     /// (clipped) and the whole box (milestone 582).
@@ -4623,6 +4666,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             draggables: self.draggables.len(),
             drag_sources: self.drag_sources.len(),
             drop_zones: self.drop_zones.len(),
+            tap_regions: self.tap_regions.len(),
             inks: self.inks.len(),
             pans: self.pans.len(),
             pointer_listeners: self.pointer_listeners.len(),
@@ -4752,6 +4796,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             draggables: self.draggables[snap.draggables..].to_vec(),
             drag_sources: self.drag_sources[snap.drag_sources..].to_vec(),
             drop_zones: self.drop_zones[snap.drop_zones..].to_vec(),
+            tap_regions: self.tap_regions[snap.tap_regions..].to_vec(),
             inks: self.inks[snap.inks..].to_vec(),
             pans: self.pans[snap.pans..].to_vec(),
             pointer_listeners: self.pointer_listeners[snap.pointer_listeners..].to_vec(),
@@ -4835,12 +4880,18 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.drag_sources
             .extend(data.drag_sources.iter().map(|s| DragSource {
                 rect: mv(s.rect),
+                boundary: s.boundary.map(mv),
                 ..*s
             }));
         self.drop_zones
             .extend(data.drop_zones.iter().map(|z| DropZone {
                 rect: mv(z.rect),
                 ..*z
+            }));
+        self.tap_regions
+            .extend(data.tap_regions.iter().map(|r| TapRegionArea {
+                rect: mv(r.rect),
+                ..*r
             }));
         self.inks
             .extend(data.inks.iter().map(|(id, r)| (*id, mv(*r))));
@@ -4900,6 +4951,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             draggables: self.draggables.len(),
             drag_sources: self.drag_sources.len(),
             drop_zones: self.drop_zones.len(),
+            tap_regions: self.tap_regions.len(),
             reorderables: self.reorderables.len(),
             interactives: self.interactives.len(),
             hover_regions: self.hover_regions.len(),
@@ -4930,6 +4982,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             draggables: self.draggables.len(),
             drag_sources: self.drag_sources.len(),
             drop_zones: self.drop_zones.len(),
+            tap_regions: self.tap_regions.len(),
             inks: self.inks.len(),
             pans: self.pans.len(),
             pointer_listeners: self.pointer_listeners.len(),
@@ -5200,6 +5253,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             self.draggables.truncate(base.draggables);
             self.drag_sources.truncate(base.drag_sources);
             self.drop_zones.truncate(base.drop_zones);
+            self.tap_regions.truncate(base.tap_regions);
             self.inks.truncate(base.inks);
             self.pans.truncate(base.pans);
             self.pointer_listeners.truncate(base.pointer_listeners);
@@ -5252,6 +5306,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             draggables: self.draggables.len(),
             drag_sources: self.drag_sources.len(),
             drop_zones: self.drop_zones.len(),
+            tap_regions: self.tap_regions.len(),
             inks: self.inks.len(),
             pans: self.pans.len(),
             pointer_listeners: self.pointer_listeners.len(),
@@ -5291,9 +5346,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             }
             for source in &mut self.drag_sources[base.drag_sources..] {
                 source.rect = matrix.apply_rect(source.rect);
+                source.boundary = source.boundary.map(|b| matrix.apply_rect(b));
             }
             for zone in &mut self.drop_zones[base.drop_zones..] {
                 zone.rect = matrix.apply_rect(zone.rect);
+            }
+            for region in &mut self.tap_regions[base.tap_regions..] {
+                region.rect = matrix.apply_rect(region.rect);
             }
             for (_, r) in &mut self.inks[base.inks..] {
                 *r = matrix.apply_rect(*r);
@@ -5391,6 +5450,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             let rect = rects[*index].translate(translation.0, translation.1);
             self.tap_region = Some(rect.intersect(clip));
         }
+        // The region a draggable is kept inside, scoped the same way (milestone 1003).
+        let outer_drag_boundary = self.drag_boundary;
+        if widget.drag_boundary() {
+            let rect = rects[*index].translate(translation.0, translation.1);
+            self.drag_boundary = Some(rect.intersect(clip));
+        }
         // The focus stops this subtree contains start here; the walk is depth-first, so
         // they are contiguous and the range closes below.
         let stops_before = self.focusables.len();
@@ -5404,6 +5469,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.backdrop_group = outer_group;
         self.autofill_group = outer_form;
         self.tap_region = outer_tap_region;
+        self.drag_boundary = outer_drag_boundary;
         self.page_heading = outer_heading;
         self.close_scope(widget, stops_before);
     }
@@ -6440,10 +6506,18 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     id,
                     rect: touch,
                     payload,
+                    boundary: self.drag_boundary,
                 });
             }
             if widget.drop_zone() {
                 self.drop_zones.push(DropZone { id, rect: touch });
+            }
+            if let Some(spec) = widget.tap_region_spec() {
+                self.tap_regions.push(TapRegionArea {
+                    id,
+                    rect: touch,
+                    group: spec.group,
+                });
             }
             if widget.reorder_index().is_some() {
                 self.reorderables.push((id, touch));
@@ -8391,6 +8465,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         after(&mut self.draggables, start.draggables, mid.draggables);
         after(&mut self.drag_sources, start.drag_sources, mid.drag_sources);
         after(&mut self.drop_zones, start.drop_zones, mid.drop_zones);
+        after(&mut self.tap_regions, start.tap_regions, mid.tap_regions);
         after(&mut self.inks, start.inks, mid.inks);
         after(&mut self.pans, start.pans, mid.pans);
         after(
@@ -10018,6 +10093,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         draggables: Vec::new(),
         drag_sources: Vec::new(),
         drop_zones: Vec::new(),
+        tap_regions: Vec::new(),
         inks: Vec::new(),
         pans: Vec::new(),
         title_bar_row: None,
@@ -10069,6 +10145,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         focus_group: None,
         autofill_group: None,
         tap_region: None,
+        drag_boundary: None,
         scopes: Vec::new(),
         listeners: Vec::new(),
         row_keys: Vec::new(),
@@ -10159,6 +10236,7 @@ fn build_ui_walk<'a, Msg: Clone + 'static>(
         draggables: builder.draggables,
         drag_sources: builder.drag_sources,
         drop_zones: builder.drop_zones,
+        tap_regions: builder.tap_regions,
         inks: builder.inks,
         pans: builder.pans,
         title_bar_row: builder.title_bar_row,

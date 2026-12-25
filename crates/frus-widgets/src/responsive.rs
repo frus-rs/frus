@@ -760,6 +760,18 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().is_some_and(|w| w.tap_region())
     }
 
+    fn tap_region_spec(&self) -> Option<crate::TapRegionSpec> {
+        self.inner.as_ref().and_then(|w| w.tap_region_spec())
+    }
+
+    fn on_tap_inside(&self) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_tap_inside())
+    }
+
+    fn drag_boundary(&self) -> bool {
+        self.inner.as_ref().is_some_and(|w| w.drag_boundary())
+    }
+
     fn on_refresh(&self) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_refresh())
     }
