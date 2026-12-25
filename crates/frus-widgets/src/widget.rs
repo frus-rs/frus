@@ -2150,6 +2150,18 @@ pub trait Widget<Msg = crate::callback::Callback> {
         false
     }
 
+    /// If the widget is a [`crate::ScrollNotificationListener`], whether it keeps what it
+    /// hears from the listeners above it (milestone 1004). `None` = not a listener.
+    fn scroll_listener(&self) -> Option<bool> {
+        None
+    }
+
+    /// Message for a phase of a scroll region inside this
+    /// [listener](Widget::scroll_listener) (milestone 1004).
+    fn on_scroll_notification(&self, _notification: crate::ScrollNotification) -> Option<Msg> {
+        None
+    }
+
     /// The message a refresh area dispatches when an armed pull is released. `None` =
     /// the pull is shown but asks for nothing, which is what an area still waiting for
     /// its `on_refresh` looks like.
@@ -3054,6 +3066,12 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn drag_boundary(&self) -> bool {
         (**self).drag_boundary()
+    }
+    fn scroll_listener(&self) -> Option<bool> {
+        (**self).scroll_listener()
+    }
+    fn on_scroll_notification(&self, notification: crate::ScrollNotification) -> Option<Msg> {
+        (**self).on_scroll_notification(notification)
     }
     fn on_refresh(&self) -> Option<Msg> {
         (**self).on_refresh()

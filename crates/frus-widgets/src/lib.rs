@@ -244,8 +244,9 @@ mod scaffoldinfo;
 mod scoped;
 mod scroll;
 mod scrollbehavior;
+pub mod scrollnotification;
 pub mod scrolloverlay;
-pub mod scrollposition;
+mod scrollposition;
 mod searchbar;
 mod searchview;
 mod segmented;
@@ -749,6 +750,10 @@ pub use scaffoldinfo::{ScaffoldGuard, ScaffoldInfo, ScaffoldScope};
 pub use scoped::{Model, Scoped, ScopedValue};
 pub use scroll::{Axis, SingleChildScrollView};
 pub use scrollbehavior::{ScrollBehavior, ScrollBehaviorGuard, ScrollConfiguration};
+pub use scrollnotification::{
+    ScrollDirection, ScrollListen, ScrollNotification, ScrollNotificationListener, ScrollPhase,
+    ScrollPhaseState,
+};
 pub use scrolloverlay::{OverlayBuilder, ScrollOverlay};
 pub use scrollposition::{ScrollPosition, ScrollTarget, ScrollTo};
 pub use searchbar::{SearchBar, SEARCH_BAR_HEIGHT, SEARCH_BAR_MAX_WIDTH, SEARCH_BAR_MIN_WIDTH};

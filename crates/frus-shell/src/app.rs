@@ -5504,6 +5504,11 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         .collect()
                 };
 
+                // The phases of the regions a listener hears (milestone 1004): stepped only
+                // for those, so a page with no listener pays one emptiness test.
+                let notified =
+                    scroll_notifications(tree, self.win.ui.as_ref(), &mut self.win.runtime, &paged);
+
                 // The rows whose gap has just finished closing, the pages that have
                 // turned and the regions that have moved: the tree is no longer
                 // borrowed, so the application can be told — and rebuild.
@@ -5522,6 +5527,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     .into_iter()
                     .chain(turned)
                     .chain(scrolled)
+                    .chain(notified)
                     .chain(refreshes)
                 {
                     self.dispatch(message);
@@ -13160,6 +13166,43 @@ fn apply_sheet_requests<Msg>(
     (unplaced, moved)
 }
 
+/// The messages the scroll listeners of the frame `ui` send for this frame's phases of the
+/// regions `paged` (milestone 1004). Only the regions some listener hears are stepped, so a
+/// frame with no listener pays one emptiness test, and forgets what it kept.
+fn scroll_notifications<Msg: Clone>(
+    tree: &dyn Widget<Msg>,
+    ui: Option<&frus_widgets::Ui<Msg>>,
+    runtime: &mut frus_widgets::Runtime,
+    paged: &[frus_widgets::Scrollable],
+) -> Vec<Msg> {
+    let Some(ui) = ui.filter(|ui| !ui.scroll_listeners().is_empty()) else {
+        runtime.scroll_phase.clear();
+        return Vec::new();
+    };
+    let listened = |id| {
+        ui.scroll_listeners()
+            .iter()
+            .any(|listener| listener.regions.contains(&id))
+    };
+    let mut messages = Vec::new();
+    for (region, phase, position) in runtime.scroll_phases(paged, listened) {
+        for (listener, depth) in ui.scroll_listeners_of(region) {
+            let notification = frus_widgets::ScrollNotification {
+                phase,
+                position,
+                depth,
+                region,
+            };
+            if let Some(message) = widget_in(tree, Some(ui), listener)
+                .and_then(|widget| widget.on_scroll_notification(notification))
+            {
+                messages.push(message);
+            }
+        }
+    }
+    messages
+}
+
 /// The box a lifted item's copy is held at when the finger that pressed at `start` is at
 /// `cursor`: the item's box moved by the finger's travel, kept inside its drag boundary
 /// when it has one (milestone 1003).
@@ -16511,6 +16554,9 @@ pub mod testing {
                     })
                     .collect()
             };
+            // The scroll phases a listener hears, as the window's frame sends them
+            // (milestone 1004).
+            let notified = scroll_notifications(tree, Some(&ui), &mut s.win.runtime, &paged);
             // A page the application asked for in this build, as the window's frame honours
             // it after the walk (milestone 960): before the page changes are read.
             let glided_late = s.win.runtime.sync_pages(&paged) | s.win.runtime.sync_visible(&paged);
@@ -16543,7 +16589,12 @@ pub mod testing {
             // As the shell does after every frame: focus that vanished goes back, and a
             // widget that takes the focus on appearing takes it (milestone 605).
             s.reconcile_focus();
-            for message in scrolled.into_iter().chain(turned).chain(refreshes) {
+            for message in scrolled
+                .into_iter()
+                .chain(notified)
+                .chain(turned)
+                .chain(refreshes)
+            {
                 s.dispatch(message);
             }
             self.ghost = ghost;
@@ -20385,6 +20436,87 @@ mod tap_region_tests {
         assert_eq!(d.drag_over(), None, "the target below is out of reach");
         d.release(Point::new(start.x + 600.0, start.y + 300.0));
         d.run(0.05);
+    }
+}
+
+#[cfg(test)]
+mod scroll_notification_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Container, Flex, Point, ScrollDirection, ScrollNotification, ScrollNotificationListener,
+        ScrollPhase, SingleChildScrollView, Theme, Widget,
+    };
+
+    #[derive(Default)]
+    struct Page {
+        heard: Vec<ScrollNotification>,
+    }
+
+    impl Application for Page {
+        type Message = ScrollNotification;
+
+        fn update(&mut self, message: ScrollNotification) -> Command<ScrollNotification> {
+            self.heard.push(message);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<ScrollNotification>> {
+            Box::new(
+                Flex::column().width(300.0).height(400.0).child(
+                    ScrollNotificationListener::new(
+                        SingleChildScrollView::new()
+                            .width(300.0)
+                            .height(400.0)
+                            .child(Container::new().width(300.0).height(3000.0)),
+                    )
+                    .on_notification(|n| n),
+                ),
+            )
+        }
+    }
+
+    /// **A finger drag, then its fling, reads as the reference's phases**: a start by the
+    /// user, the user pushing towards the end, updates, and at rest an end and the user
+    /// gone idle.
+    #[test]
+    fn a_drag_and_its_fling_report_their_phases() {
+        let mut d = Driver::new(Page::default(), 300.0, 400.0);
+        d.run(0.2);
+        assert!(d.app().heard.is_empty(), "nothing before the finger");
+        d.press(Point::new(150.0, 350.0));
+        for step in 1..=10 {
+            d.move_to(Point::new(150.0, 350.0 - 25.0 * step as f32));
+            d.run(1.0 / 60.0);
+        }
+        d.release(Point::new(150.0, 100.0));
+        d.run(4.0);
+        let phases: Vec<ScrollPhase> = d
+            .app()
+            .heard
+            .iter()
+            .map(|n| n.phase)
+            .filter(|p| !matches!(p, ScrollPhase::Update { .. }))
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                ScrollPhase::Start { by_user: true },
+                ScrollPhase::User(ScrollDirection::Reverse),
+                ScrollPhase::End,
+                ScrollPhase::User(ScrollDirection::Idle),
+            ]
+        );
+        let updates = d
+            .app()
+            .heard
+            .iter()
+            .filter(|n| matches!(n.phase, ScrollPhase::Update { .. }))
+            .count();
+        assert!(updates >= 5, "{updates} updates");
+        assert!(d.app().heard.iter().all(|n| n.depth == 0));
+        let last = d.app().heard.last().expect("heard");
+        assert!(last.position.offset.1 > 200.0, "{:?}", last.position);
     }
 }
 
