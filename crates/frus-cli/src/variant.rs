@@ -212,6 +212,8 @@ pub(crate) struct Resolved {
     pub defines: Vec<(String, String)>,
     /// The project's `.env` files read (milestone 965), by name, in the order read.
     pub env_files: Vec<String>,
+    /// Its encrypted `.env` files not read because the plain file is there (milestone 1004).
+    pub env_files_aside: Vec<String>,
     /// The cargo features to turn on.
     pub features: Vec<String>,
     /// `--build-name`, when given.
@@ -241,22 +243,24 @@ impl Variant {
             ),
         };
         let mut defines: Vec<(String, String)> = Vec::new();
-        let mut put = |key: String, value: String| {
+        fn put(defines: &mut Vec<(String, String)>, key: String, value: String) {
             defines.retain(|(k, _)| *k != key);
             defines.push((key, value));
-        };
+        }
         if let Some(flavor) = &flavor {
             for (key, value) in &flavor.defines {
                 check_key(key).map_err(|e| format!("flavor `{}`: {e}", flavor.name))?;
-                put(key.clone(), value.clone());
+                put(&mut defines, key.clone(), value.clone());
             }
         }
         // The project's own files (milestone 965): the shared `.env`, then the flavor's, which
-        // is more particular. Both sit beneath what the line gives.
-        let env_files = env_files(&project.root, flavor.as_ref().map(|f| f.name.as_str()))?;
+        // is more particular. Both sit beneath what the line gives. A file's `$NAME` reads what
+        // was given before it (milestone 1003).
+        let (env_files, env_files_aside) =
+            env_files(&project.root, flavor.as_ref().map(|f| f.name.as_str()))?;
         for name in &env_files {
-            for (key, value) in read_define_file(&project.root.join(name), None)? {
-                put(key, value);
+            for (key, value) in read_define_file(&project.root.join(name), None, &defines)? {
+                put(&mut defines, key, value);
             }
         }
         // The files first, then the single values, whatever their order on the line: a value
@@ -268,14 +272,14 @@ impl Variant {
                 } else {
                     here.join(path)
                 };
-                for (key, value) in read_define_file(&path, Some("--define-from-file"))? {
-                    put(key, value);
+                for (key, value) in read_define_file(&path, Some("--define-from-file"), &defines)? {
+                    put(&mut defines, key, value);
                 }
             }
         }
         for define in &self.defines {
             if let Define::Value(key, value) = define {
-                put(key.clone(), value.clone());
+                put(&mut defines, key.clone(), value.clone());
             }
         }
         let features = match &flavor {
@@ -303,6 +307,7 @@ impl Variant {
             flavor,
             defines,
             env_files,
+            env_files_aside,
             features,
             build_name: self.build_name.clone(),
             build_number: self.build_number,
@@ -311,41 +316,69 @@ impl Variant {
     }
 }
 
-/// The names a flavor's file can have besides `.env.<flavor>`: the short and the long spelling
-/// of the two flavors almost every application has.
-const FLAVOR_FILE_ALIASES: [(&str, &str); 2] = [("dev", "development"), ("prod", "production")];
+/// The spellings of the flavors almost every application has: a flavor's file can have any
+/// name of its group (milestones 965, 1003).
+pub(crate) const FLAVOR_FILE_ALIASES: [&[&str]; 3] = [
+    &["dev", "development"],
+    &["prod", "production"],
+    &["staging", "stage", "stg"],
+];
+
+/// The names `flavor`'s file can have: `<flavor>` first, then the other spellings of its group.
+pub(crate) fn flavor_spellings(flavor: &str) -> Vec<&str> {
+    let mut names = vec![flavor];
+    for group in FLAVOR_FILE_ALIASES {
+        if group.contains(&flavor) {
+            names.extend(group.iter().copied().filter(|name| *name != flavor));
+        }
+    }
+    names
+}
 
 /// The `.env` files of the project in `root` that a build of `flavor` reads, in the order they
 /// are read: `.env` when there is one, then the flavor's (`.env.dev`, or `.env.development`
-/// for `dev`; `.env.prod`, or `.env.production` for `prod`; and the other way round).
-fn env_files(root: &Path, flavor: Option<&str>) -> Result<Vec<String>, String> {
+/// for `dev`; `.env.prod` or `.env.production`; `.env.staging`, `.env.stage` or `.env.stg`).
+///
+/// Each may be encrypted (milestone 1004): `.env.prod.encrypted` is read when there is no
+/// `.env.prod`. When both are there, the plain file is the one read, and the encrypted one is
+/// answered second, set aside, so the build can say so.
+pub(crate) fn env_files(
+    root: &Path,
+    flavor: Option<&str>,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let mut files = Vec::new();
-    if root.join(".env").is_file() {
-        files.push(".env".to_string());
-    }
-    let Some(flavor) = flavor else {
-        return Ok(files);
-    };
-    let mut names = vec![format!(".env.{flavor}")];
-    for (short, long) in FLAVOR_FILE_ALIASES {
-        if flavor == short {
-            names.push(format!(".env.{long}"));
-        } else if flavor == long {
-            names.push(format!(".env.{short}"));
+    let mut aside = Vec::new();
+    let mut slot = |names: Vec<String>, what: &str| -> Result<(), String> {
+        let suffix = crate::env_crypto::SUFFIX;
+        let present = |list: Vec<String>| -> Vec<String> {
+            list.into_iter()
+                .filter(|name| root.join(name).is_file())
+                .collect()
+        };
+        let plain = present(names.clone());
+        let encrypted = present(names.iter().map(|n| format!("{n}{suffix}")).collect());
+        let chosen = if plain.is_empty() { &encrypted } else { &plain };
+        if chosen.len() > 1 {
+            return Err(format!(
+                "{what} has two files, {}: keep one",
+                chosen.join(" and ")
+            ));
         }
+        files.extend(chosen.iter().cloned());
+        if !plain.is_empty() {
+            aside.extend(encrypted);
+        }
+        Ok(())
+    };
+    slot(vec![".env".to_string()], "the build")?;
+    if let Some(flavor) = flavor {
+        let names = flavor_spellings(flavor)
+            .into_iter()
+            .map(|name| format!(".env.{name}"))
+            .collect();
+        slot(names, &format!("the flavor `{flavor}`"))?;
     }
-    let found: Vec<String> = names
-        .into_iter()
-        .filter(|name| root.join(name).is_file())
-        .collect();
-    if found.len() > 1 {
-        return Err(format!(
-            "the flavor `{flavor}` has two files, {}: keep one",
-            found.join(" and ")
-        ));
-    }
-    files.extend(found);
-    Ok(files)
+    Ok((files, aside))
 }
 
 /// Says which of the project's `.env` files the build reads, so a value's source is never a
@@ -354,6 +387,14 @@ pub(crate) fn say_env_files(project: &Project) {
     let files = &project.variant.env_files;
     if !files.is_empty() {
         crate::report::say(&format!("Defines read from {}.", files.join(", ")));
+    }
+    for aside in &project.variant.env_files_aside {
+        let plain = aside
+            .strip_suffix(crate::env_crypto::SUFFIX)
+            .unwrap_or(aside);
+        crate::report::say(&format!(
+            "{aside} is not read: {plain}, its plain text, is there."
+        ));
     }
 }
 
@@ -378,16 +419,25 @@ fn unknown_flavor(name: &str, project: &Project) -> String {
 /// (`API_URL=…`, `#` comments, values optionally quoted).
 ///
 /// `source` names where the file came from in what goes wrong: the flag, or none for the
-/// project's own `.env` files.
+/// project's own `.env` files. `earlier` is what was given before the file, which its `$NAME`
+/// can read.
 pub(crate) fn read_define_file(
     path: &Path,
     source: Option<&str>,
+    earlier: &[(String, String)],
 ) -> Result<Vec<(String, String)>, String> {
     let at = || match source {
         Some(flag) => format!("{flag} {}", path.display()),
         None => path.display().to_string(),
     };
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", at()))?;
+    // An encrypted file (milestone 1004) is decrypted in memory; its plain text never touches
+    // the disk.
+    let text = if crate::env_crypto::is_encrypted(path) {
+        crate::env_crypto::decrypt_for_build(path)
+    } else {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    }
+    .map_err(|e| format!("{}: {e}", at()))?;
     let is_json = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
@@ -395,7 +445,7 @@ pub(crate) fn read_define_file(
     let pairs = if is_json {
         defines_from_json(&text)
     } else {
-        defines_from_env(&text)
+        defines_from_env_after(&text, earlier)
     }
     .map_err(|e| format!("{}: {e}", at()))?;
     for (key, _) in &pairs {
@@ -427,27 +477,171 @@ fn defines_from_json(text: &str) -> Result<Vec<(String, String)>, String> {
     }
 }
 
+/// The defines of a `.env` file on its own: see [`defines_from_env_after`].
 pub(crate) fn defines_from_env(text: &str) -> Result<Vec<(String, String)>, String> {
-    let mut pairs = Vec::new();
-    for (number, line) in text.lines().enumerate() {
-        let line = line.trim().trim_start_matches('\u{feff}');
+    defines_from_env_after(text, &[])
+}
+
+/// The defines of a `.env` file (milestones 965, 1003), read with the rules of the dotenv files
+/// the other tools of an application read:
+///
+/// - `KEY=value`, the spaces around the key and the value taken off; `export KEY=value` too, so
+///   the file can be sourced by a shell;
+/// - a line starting with `#` is a comment, and so is the rest of a line from a `#` that starts
+///   the value or follows a space: `URL=https://a/#/b` keeps its `#`;
+/// - in single quotes the text is taken as it is (`\'` is a quote);
+/// - in double quotes `\"` is a quote, `\n` a line break, and the value may run over several
+///   lines until its closing quote;
+/// - outside single quotes, `$NAME` and `${NAME}` are replaced by a value given above it, in the
+///   same file or in `earlier` (the sources read before it); a name given nowhere is empty;
+///   `\$` is a dollar;
+/// - a key given twice in the same file keeps its first value.
+///
+/// A line that is not `KEY=value`, a quote that is not closed and text after a closing quote
+/// are errors that name the line, so a mistyped file never gives a value nobody wrote.
+pub(crate) fn defines_from_env_after(
+    text: &str,
+    earlier: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut next = 0;
+    while next < lines.len() {
+        let number = next + 1;
+        let line = lines[next].trim();
+        next += 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| format!("line {}: KEY=VALUE expected", number + 1))?;
-        let value = value.trim();
-        let value = match value.chars().next() {
-            Some(q @ ('"' | '\'')) if value.len() >= 2 && value.ends_with(q) => {
-                value[1..value.len() - 1].to_string()
-            }
-            _ => value.split(" #").next().unwrap_or(value).trim().to_string(),
+        let line = match line.strip_prefix("export") {
+            Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
+            _ => line,
         };
-        pairs.push((key.trim().to_string(), value));
+        let (key, rhs) = line
+            .split_once('=')
+            .ok_or_else(|| format!("line {number}: KEY=VALUE expected"))?;
+        let key = key.trim().to_string();
+        let rhs = rhs.trim_start();
+        let value = match rhs.chars().next() {
+            Some(quote @ ('"' | '\'')) => {
+                let mut body = rhs[1..].to_string();
+                let close = loop {
+                    if let Some(at) = closing_quote(&body, quote) {
+                        break at;
+                    }
+                    // Only a double-quoted value runs on to the next line.
+                    if quote == '\'' || next == lines.len() {
+                        return Err(format!(
+                            "line {number}: the quote that opens the value of `{key}` is not \
+                             closed"
+                        ));
+                    }
+                    body.push('\n');
+                    body.push_str(lines[next]);
+                    next += 1;
+                };
+                let rest = body[close + 1..].trim();
+                if !rest.is_empty() && !rest.starts_with('#') {
+                    return Err(format!(
+                        "line {number}: `{rest}` after the closing quote of `{key}`'s value"
+                    ));
+                }
+                let inner = &body[..close];
+                if quote == '\'' {
+                    inner.replace("\\'", "'")
+                } else {
+                    let unescaped = inner.replace("\\\"", "\"").replace("\\n", "\n");
+                    interpolate(&unescaped, &pairs, earlier)
+                }
+            }
+            _ => {
+                let end = comment_start(rhs).unwrap_or(rhs.len());
+                interpolate(rhs[..end].trim(), &pairs, earlier)
+            }
+        };
+        if !pairs.iter().any(|(k, _)| *k == key) {
+            pairs.push((key, value));
+        }
     }
     Ok(pairs)
+}
+
+/// Where the quote closing a value that opened with `quote` is in `body` (the value's text
+/// after the opening quote): the first one not just after a backslash.
+fn closing_quote(body: &str, quote: char) -> Option<usize> {
+    let mut previous = None;
+    for (at, c) in body.char_indices() {
+        if c == quote && previous != Some('\\') {
+            return Some(at);
+        }
+        previous = Some(c);
+    }
+    None
+}
+
+/// Where the comment in an unquoted value starts: a `#` that starts it or follows a space.
+fn comment_start(value: &str) -> Option<usize> {
+    let mut previous: Option<char> = None;
+    for (at, c) in value.char_indices() {
+        if c == '#' && previous.is_none_or(char::is_whitespace) {
+            return Some(at);
+        }
+        previous = Some(c);
+    }
+    None
+}
+
+/// `value` with `$NAME` and `${NAME}` replaced by the value of `NAME` given above: in the same
+/// file (`pairs`, where the first value counts), else in the sources read before it
+/// (`earlier`, where the last counts). A name given nowhere is empty, and `\$` is a dollar.
+fn interpolate(value: &str, pairs: &[(String, String)], earlier: &[(String, String)]) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && chars.get(i + 1) == Some(&'$') {
+            out.push('$');
+            i += 2;
+            continue;
+        }
+        if c != '$' {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let braced = chars.get(i + 1) == Some(&'{');
+        let start = i + 1 + usize::from(braced);
+        let starts_name = chars
+            .get(start)
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == '_');
+        if !starts_name {
+            out.push('$');
+            i += 1;
+            continue;
+        }
+        let mut end = start;
+        while chars
+            .get(end)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            end += 1;
+        }
+        let name: String = chars[start..end].iter().collect();
+        let found = pairs
+            .iter()
+            .find(|(k, _)| *k == name)
+            .or_else(|| earlier.iter().rev().find(|(k, _)| *k == name));
+        if let Some((_, value)) = found {
+            out.push_str(value);
+        }
+        i = end;
+        if braced && chars.get(i) == Some(&'}') {
+            i += 1;
+        }
+    }
+    out
 }
 
 /// The variables every environment variable this module sets starts with.
@@ -848,6 +1042,162 @@ VERBOSE = true
         assert!(defines_from_env("JUSTAWORD").is_err());
     }
 
+    /// The pairs of `text`, as `(&str, &str)` for short assertions.
+    fn env_pairs(text: &str) -> Vec<(String, String)> {
+        defines_from_env(text).unwrap_or_else(|e| panic!("{e}: {text:?}"))
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn env_files_read_like_dotenv() {
+        // Comments: a whole line, or from a `#` that starts the value or follows a space.
+        assert_eq!(
+            env_pairs(
+                "# top\n  # indented\nURL=https://a/#/b\nTRAIL=v # note\nTAB=v\t# note\nEMPTY=#c\n"
+            ),
+            pairs(&[
+                ("URL", "https://a/#/b"),
+                ("TRAIL", "v"),
+                ("TAB", "v"),
+                ("EMPTY", "")
+            ])
+        );
+        // `export`, spaces around the key and the value, an empty value, `=` inside the value.
+        assert_eq!(
+            env_pairs("export A=1\nexport\tB=2\n  C  =  three words  \nD=\nE=a=b\nexporter=x\n"),
+            pairs(&[
+                ("A", "1"),
+                ("B", "2"),
+                ("C", "three words"),
+                ("D", ""),
+                ("E", "a=b"),
+                ("exporter", "x")
+            ])
+        );
+        // Single quotes: as written; `\'` is a quote; `#` and `$` stay.
+        assert_eq!(
+            env_pairs("A='x # y $HOME \\n'\nB='it\\'s'\nC=''\nD='a' # note\n"),
+            pairs(&[
+                ("A", "x # y $HOME \\n"),
+                ("B", "it's"),
+                ("C", ""),
+                ("D", "a")
+            ])
+        );
+        // Double quotes: `\"` and `\n`; other backslashes stay; a comment after the quote.
+        assert_eq!(
+            env_pairs("A=\"say \\\"hi\\\"\\nbye\"\nB=\"C:\\\\tmp\" # note\nC=\"\"\nD=\"# kept\"\n"),
+            pairs(&[
+                ("A", "say \"hi\"\nbye"),
+                ("B", "C:\\\\tmp"),
+                ("C", ""),
+                ("D", "# kept")
+            ])
+        );
+        // A double-quoted value runs over lines, as written, until its quote.
+        assert_eq!(
+            env_pairs("KEY=\"-----BEGIN-----\n  line two\n-----END-----\"\nNEXT=1\n"),
+            pairs(&[
+                ("KEY", "-----BEGIN-----\n  line two\n-----END-----"),
+                ("NEXT", "1")
+            ])
+        );
+        // `$NAME` and `${NAME}` read a value above; unknown is empty; `\$` is a dollar; a
+        // lone `$` stays; single quotes do not interpolate.
+        assert_eq!(
+            env_pairs(
+                "HOST=api.example.com\nURL=https://$HOST/v1\nB=\"${HOST}:443\"\nU=[$NOPE]\n\
+                 P=\\$HOST\nCOST=5$\nS='$HOST'\nN=${HOST}x\n"
+            ),
+            pairs(&[
+                ("HOST", "api.example.com"),
+                ("URL", "https://api.example.com/v1"),
+                ("B", "api.example.com:443"),
+                ("U", "[]"),
+                ("P", "$HOST"),
+                ("COST", "5$"),
+                ("S", "$HOST"),
+                ("N", "api.example.comx")
+            ])
+        );
+        // The first of two values of one key counts, in the file and for `$NAME`.
+        assert_eq!(
+            env_pairs("A=first\nA=second\nB=$A\n"),
+            pairs(&[("A", "first"), ("B", "first")])
+        );
+        // A byte-order mark and Windows line ends.
+        assert_eq!(
+            env_pairs("\u{feff}A=1\r\nB=\"two\"\r\n"),
+            pairs(&[("A", "1"), ("B", "two")])
+        );
+    }
+
+    #[test]
+    fn a_mistyped_env_file_is_an_error_naming_its_line() {
+        let error = |text: &str| defines_from_env(text).unwrap_err();
+        assert_eq!(error("A=1\nJUSTAWORD\n"), "line 2: KEY=VALUE expected");
+        let open = error("A=1\nB=\"never closed\nC=3\n");
+        assert!(
+            open.starts_with("line 2:") && open.contains("not closed"),
+            "{open}"
+        );
+        let open = error("A='one line\nonly'\n");
+        assert!(
+            open.starts_with("line 1:") && open.contains("not closed"),
+            "{open}"
+        );
+        let after = error("A=\"x\" y\n");
+        assert!(after.contains("`y` after the closing quote"), "{after}");
+    }
+
+    #[test]
+    fn a_file_reads_the_values_given_before_it() {
+        let earlier = pairs(&[("HOST", "base"), ("HOST", "later-wins")]);
+        assert_eq!(
+            defines_from_env_after("URL=https://$HOST\nHOST=mine\nAGAIN=$HOST\n", &earlier)
+                .unwrap(),
+            pairs(&[
+                ("URL", "https://later-wins"),
+                ("HOST", "mine"),
+                ("AGAIN", "mine")
+            ])
+        );
+
+        // Through a build: `.env.dev` reads `.env`'s value.
+        let (dir, mut project) = project_in("interpolate");
+        std::fs::write(dir.join(".env"), "HOST=api.example.com\n").unwrap();
+        std::fs::write(dir.join(".env.dev"), "API_URL=https://dev.$HOST/v1\n").unwrap();
+        let (variant, _) = parse("--flavor dev").unwrap();
+        variant.apply(Mode::Debug, &mut project, &dir).unwrap();
+        assert_eq!(
+            define(&project, "API_URL"),
+            Some("https://dev.api.example.com/v1")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn staging_has_three_spellings() {
+        assert_eq!(flavor_spellings("stg"), ["stg", "staging", "stage"]);
+        assert_eq!(flavor_spellings("development"), ["development", "dev"]);
+        assert_eq!(flavor_spellings("qa"), ["qa"]);
+        let (dir, mut project) = project_in("staging");
+        std::fs::write(dir.join(".env.stg"), "API_URL=stg\n").unwrap();
+        let (variant, _) = parse("--flavor staging").unwrap();
+        variant.apply(Mode::Debug, &mut project, &dir).unwrap();
+        assert_eq!(project.variant.env_files, [".env.stg"]);
+        assert_eq!(define(&project, "API_URL"), Some("stg"));
+        std::fs::write(dir.join(".env.stage"), "API_URL=stage\n").unwrap();
+        let error = variant.apply(Mode::Debug, &mut project, &dir).unwrap_err();
+        assert!(error.contains(".env.stage and .env.stg"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_file_then_the_flags_decide() {
         let dir = std::env::temp_dir().join(format!("frus-defines-{}", std::process::id()));
@@ -945,9 +1295,12 @@ VERBOSE = true
         assert_eq!(define(&project, "API_URL"), Some("long"));
 
         std::fs::write(dir.join(".env.prod"), "API_URL=short\n").unwrap();
-        assert_eq!(env_files(&dir, Some("production")).unwrap(), [".env.prod"]);
-        assert_eq!(env_files(&dir, Some("prod")).unwrap(), [".env.prod"]);
-        assert!(env_files(&dir, Some("staging")).unwrap().is_empty());
+        assert_eq!(
+            env_files(&dir, Some("production")).unwrap().0,
+            [".env.prod"]
+        );
+        assert_eq!(env_files(&dir, Some("prod")).unwrap().0, [".env.prod"]);
+        assert!(env_files(&dir, Some("staging")).unwrap().0.is_empty());
 
         // Both spellings: which one is meant is not a guess.
         std::fs::write(dir.join(".env.dev"), "API_URL=short\n").unwrap();

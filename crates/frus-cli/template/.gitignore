@@ -4,7 +4,9 @@
 # Signing keys never go in the repository.
 *.keystore
 *.jks
-# Values for the build stay out of the repository; .env.example lists the keys.
+# Values for the build stay out of the repository; .env.example lists the keys, and the encrypted copies are committed.
 .env
 .env.*
 !.env.example
+!.env.encrypted
+!.env.*.encrypted

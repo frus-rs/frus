@@ -13,6 +13,32 @@ any release may break.
 
 ## [Unreleased]
 
+- **`frus env build`: a crate of every `.env` key** (J1005). It writes `packages/env`, a
+  crate of the application's own, and adds it to `[dependencies]`: `env::get().api_url`,
+  `env::value(env::Key::ApiUrl)`, `env::Key::ALL` and `env::FLAVOR`, with no struct to
+  write by hand. A key every flavor gives is a `&'static str`, one a flavor lacks an
+  `Option`. The crate holds no value: it is a `#[frus::env(obfuscate)]` struct, filled by
+  the build and stored encrypted in the binary, so it is committed and written again only
+  when a key comes or goes. `frus env check` says when the files hold a key the crate does
+  not read yet. `frus env init` now lists the keys of the `.env` files too, shows how a
+  line reads, and writes examples in a project with no key. `#[key("…")]` takes small
+  letters (`#[key("apiUrl")]`).
+
+- **Encrypted `.env` files** (J1004). `frus env encrypt` writes beside each `.env` file
+  an encrypted copy to commit (PBKDF2-HMAC-SHA256 with 600,000 rounds, then AES-256-GCM),
+  and `frus env decrypt` writes the plain files back. A build reads
+  `.env.prod.encrypted` in memory when there is no `.env.prod`, with the password of
+  `FRUS_ENV_PASSWORD` or one typed at the terminal. Files in the same format written by
+  other tools decrypt, the older format with no version too. `frus env init` and
+  `frus create` keep the encrypted copies in version control.
+
+- **`.env` files read like every other `.env` tool reads them** (J1003). Single quotes keep
+  the text as written; double quotes read `\n`, `\"` and `\$` and may run over several
+  lines; a `#` after a space starts a comment; `$NAME` and `${NAME}` read a value given
+  before; `export ` is dropped. A mistyped line stops the build with the file and the line.
+  `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
+  passed a `usize` or `isize` value that does not fit the 32-bit targets.
+
 - **`YearPicker`, `CupertinoSegmentedControl` and `CupertinoLinearActivityIndicator`**
   (J1002, #603). `YearPicker` is the date picker's grid of years on its own, opening on
   the selected year. `CupertinoSegmentedControl` is the outlined Apple-style segmented

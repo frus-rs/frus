@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! `frus env` (milestone 966): the keys the application's `#[frus::env]` structs read, as the
-//! build will give them.
+//! `frus env` (milestones 966, 1003-1005): the application's `.env` files and the keys its
+//! `#[frus::env]` structs read, as the build will give them.
 //!
-//! - `frus env init` writes `.env.example`, every key with no value, and keeps the `.env` files
-//!   out of version control (`.gitignore`).
+//! - `frus env init` writes `.env.example`, every key with no value and examples of the syntax,
+//!   and keeps the `.env` files out of version control (`.gitignore`), their encrypted copies in.
+//! - `frus env build` writes a crate that reads every key of the `.env` files, typed and
+//!   obfuscated (`env_package`).
 //! - `frus env check` says, for every flavor (or the one named), which required key no source
 //!   gives and which value the build would refuse, so a release machine missing a production key
 //!   fails in CI, not halfway through a build.
+//! - `frus env encrypt` and `frus env decrypt` write the encrypted copies and back
+//!   (`env_crypto`).
 //!
-//! The structs are found in the sources, not compiled: `src/**/*.rs` is read for
-//! `#[frus::env]` (or `#[env]`), and each field's key, type, `#[default]` and `Option` taken as
-//! the macro takes them. A struct with a `prefix` of its own reads other variables than the
-//! defines, and is left out.
+//! The structs are found in the sources, not compiled: `src/**/*.rs` (and the crate `frus env
+//! build` wrote) is read for `#[frus::env]` (or `#[env]`), and each field's key, type,
+//! `#[default]` and `Option` taken as the macro takes them. A struct with a `prefix` of its own
+//! reads other variables than the defines, and is left out.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use crate::cargo::Mode;
+use crate::env_crypto;
 use crate::project::Project;
 use crate::variant::Variant;
+
+pub(crate) use crate::env_package::{check_package_name, PACKAGE};
 
 /// The prefix of the defines, which a struct without `prefix = "…"` reads.
 const DEFINE_PREFIX: &str = "FRUS_DEFINE_";
@@ -57,39 +65,276 @@ impl EnvField {
 pub(crate) enum Action {
     Init,
     Check(Variant),
+    /// `frus env build [--output-dir <name>]` (milestone 1005): the crate's name.
+    Build(String),
+    /// `frus env encrypt` (milestone 1004).
+    Encrypt(CryptoArgs),
+    /// `frus env decrypt` (milestone 1004).
+    Decrypt(CryptoArgs),
+}
+
+/// What `frus env encrypt` and `frus env decrypt` were given (milestone 1004).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CryptoArgs {
+    /// The files named, relative to the directory `frus` runs in; none: the project's own.
+    pub files: Vec<PathBuf>,
+    /// `--password`.
+    pub password: Option<String>,
+    /// `--output`, for one file.
+    pub output: Option<PathBuf>,
+    /// `--force`: `decrypt` replaces a plain file that is there.
+    pub force: bool,
 }
 
 pub(crate) fn command(action: Action) -> Result<std::process::ExitCode, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let project = Project::find(&here)?;
-    let structs = scan(&project.root)?;
-    match action {
+    let said = match action {
         Action::Init => {
-            let said = init(&project.root, &structs)?;
-            for line in said {
-                println!("{line}");
-            }
-            Ok(std::process::ExitCode::SUCCESS)
+            let structs = scan(&project.root)?;
+            init(&project.root, &structs)?
         }
         Action::Check(variant) => {
+            let structs = scan(&project.root)?;
             let report = check(&project, &here, &structs, &variant)?;
             print!("{}", report.text);
-            if report.ok {
+            return if report.ok {
                 Ok(std::process::ExitCode::SUCCESS)
             } else {
                 Err(report.summary)
-            }
+            };
         }
+        Action::Build(name) => crate::env_package::build(&project, &here, &name)?,
+        Action::Encrypt(args) => encrypt(&project.root, &here, &args)?,
+        Action::Decrypt(args) => decrypt(&project.root, &here, &args)?,
+    };
+    for line in said {
+        println!("{line}");
     }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+// --- frus env encrypt, frus env decrypt -------------------------------------------------------
+
+/// The words a `.env.<…>` file's name holds when it is no file a build reads: a template, or a
+/// copy written by another tool.
+const NOT_READ: [&str; 5] = ["example", "sample", "template", "decrypted", "encrypted"];
+
+/// The project's plain `.env` files, by name: `.env` and every `.env.<name>`, templates left
+/// out, in name order.
+pub(crate) fn plain_env_files(root: &Path) -> Vec<String> {
+    env_files_where(root, |name| {
+        name == ".env"
+            || name.strip_prefix(".env.").is_some_and(|rest| {
+                !rest.is_empty() && !rest.split('.').any(|word| NOT_READ.contains(&word))
+            })
+    })
+}
+
+/// The project's encrypted `.env` files, by name, in name order.
+pub(crate) fn encrypted_env_files(root: &Path) -> Vec<String> {
+    env_files_where(root, |name| {
+        name.strip_suffix(env_crypto::SUFFIX).is_some_and(|plain| {
+            plain == ".env"
+                || plain
+                    .strip_prefix(".env.")
+                    .is_some_and(|rest| !rest.is_empty())
+        })
+    })
+}
+
+fn env_files_where(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| keep(name))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The password a command encrypts or decrypts with: `--password`, `FRUS_ENV_PASSWORD`, or asked
+/// at the terminal (twice to encrypt, so a typing mistake does not lock the files away). Only a
+/// new password must be long enough: a file written with a shorter one still opens.
+fn command_password(given: Option<&str>, encrypting: bool) -> Result<String, String> {
+    let password = match given {
+        Some(password) => password.to_string(),
+        None => match std::env::var(env_crypto::PASSWORD_VARIABLE) {
+            Ok(password) if !password.is_empty() => password,
+            _ if std::io::stdin().is_terminal() => {
+                let first = env_crypto::ask("Password: ")?;
+                if encrypting {
+                    env_crypto::check_password(&first)?;
+                    if env_crypto::ask("The same password again: ")? != first {
+                        return Err("the two passwords differ: nothing was written".to_string());
+                    }
+                }
+                first
+            }
+            _ => {
+                return Err(format!(
+                    "give the password with --password or {}: the input is not a terminal to \
+                     ask it on",
+                    env_crypto::PASSWORD_VARIABLE
+                ))
+            }
+        },
+    };
+    if encrypting {
+        env_crypto::check_password(&password)?;
+    } else if password.is_empty() {
+        return Err("the password is empty".to_string());
+    }
+    Ok(password)
+}
+
+/// The files a command works on: those named (relative to `here`), else the project's own.
+fn chosen(named: &[PathBuf], here: &Path, root: &Path, own: Vec<String>) -> Vec<PathBuf> {
+    if named.is_empty() {
+        own.into_iter().map(|name| root.join(name)).collect()
+    } else {
+        named
+            .iter()
+            .map(|path| {
+                if path.is_absolute() {
+                    path.clone()
+                } else {
+                    here.join(path)
+                }
+            })
+            .collect()
+    }
+}
+
+/// A path as a person reads it: relative to the project when it is inside.
+fn shown(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `frus env encrypt`: `<file>.encrypted` for each file, all or none written.
+pub(crate) fn encrypt(root: &Path, here: &Path, args: &CryptoArgs) -> Result<Vec<String>, String> {
+    let inputs = chosen(&args.files, here, root, plain_env_files(root));
+    if inputs.is_empty() {
+        return Err(
+            "no .env file to encrypt: name one, or write .env or .env.<flavor> first".to_string(),
+        );
+    }
+    let mut plain = Vec::with_capacity(inputs.len());
+    for input in &inputs {
+        if env_crypto::is_encrypted(input) {
+            return Err(format!("{} is encrypted already", shown(input, root)));
+        }
+        plain.push(std::fs::read(input).map_err(|e| format!("{}: {e}", shown(input, root)))?);
+    }
+    let password = command_password(args.password.as_deref(), true)?;
+    // Every file encrypted in memory before the first is written.
+    let encrypted = env_crypto::encrypt_all(&plain, &password, env_crypto::ITERATIONS)?;
+    let mut said = Vec::new();
+    for (input, text) in inputs.iter().zip(encrypted) {
+        let output = match &args.output {
+            Some(output) if output.is_absolute() => output.clone(),
+            Some(output) => here.join(output),
+            None => {
+                let mut name = input.as_os_str().to_owned();
+                name.push(env_crypto::SUFFIX);
+                PathBuf::from(name)
+            }
+        };
+        std::fs::write(&output, text).map_err(|e| format!("{}: {e}", shown(&output, root)))?;
+        said.push(format!(
+            "Wrote {} (from {}).",
+            shown(&output, root),
+            shown(input, root)
+        ));
+    }
+    said.push(
+        "The plain files stay: a build reads a plain file before its encrypted copy. Commit the \
+         .encrypted files; keep the password in your vault and in the CI's secrets \
+         (FRUS_ENV_PASSWORD)."
+            .to_string(),
+    );
+    said.extend(ensure_ignored(root)?);
+    Ok(said)
+}
+
+/// `frus env decrypt`: each encrypted file written back, all or none.
+pub(crate) fn decrypt(root: &Path, here: &Path, args: &CryptoArgs) -> Result<Vec<String>, String> {
+    let inputs = chosen(&args.files, here, root, encrypted_env_files(root));
+    if inputs.is_empty() {
+        return Err("no encrypted .env file (.env*.encrypted) to decrypt".to_string());
+    }
+    let mut outputs = Vec::with_capacity(inputs.len());
+    for input in &inputs {
+        let output = match &args.output {
+            Some(output) if output.is_absolute() => output.clone(),
+            Some(output) => here.join(output),
+            None => {
+                let name = input.to_string_lossy();
+                match name.strip_suffix(env_crypto::SUFFIX) {
+                    Some(plain) => PathBuf::from(plain),
+                    None => {
+                        return Err(format!(
+                            "{} does not end with {}: say where its text goes with --output",
+                            shown(input, root),
+                            env_crypto::SUFFIX
+                        ))
+                    }
+                }
+            }
+        };
+        if output.exists() && !args.force {
+            return Err(format!(
+                "{} is there already: --force replaces it",
+                shown(&output, root)
+            ));
+        }
+        outputs.push(output);
+    }
+    let password = command_password(args.password.as_deref(), false)?;
+    // Every file decrypted in memory before the first is written.
+    let mut plain = Vec::with_capacity(inputs.len());
+    for input in &inputs {
+        let text =
+            std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", shown(input, root)))?;
+        plain.push(
+            env_crypto::decrypt(&text, &password)
+                .map_err(|e| format!("{}: {e}", shown(input, root)))?,
+        );
+    }
+    let mut said = Vec::new();
+    for ((input, output), bytes) in inputs.iter().zip(&outputs).zip(plain) {
+        std::fs::write(output, bytes).map_err(|e| format!("{}: {e}", shown(output, root)))?;
+        said.push(format!(
+            "Wrote {} (from {}).",
+            shown(output, root),
+            shown(input, root)
+        ));
+    }
+    // The plain text must not reach the repository.
+    said.extend(ensure_ignored(root)?);
+    Ok(said)
 }
 
 // --- Reading the sources -----------------------------------------------------------------
 
-/// Every `#[frus::env]` struct under `root/src`, in file order.
+/// Every `#[frus::env]` struct under `root/src`, then in the crates `frus env build` wrote
+/// (`packages/<name>/src`), in file order.
 pub(crate) fn scan(root: &Path) -> Result<Vec<EnvStruct>, String> {
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
     files.sort();
+    for package in generated_packages(root) {
+        let mut own = Vec::new();
+        rust_files(&root.join(&package).join("src"), &mut own);
+        own.sort();
+        files.extend(own);
+    }
     let mut structs = Vec::new();
     for path in files {
         let text =
@@ -108,6 +353,23 @@ pub(crate) fn scan(root: &Path) -> Result<Vec<EnvStruct>, String> {
         }
     }
     Ok(structs)
+}
+
+/// The crates `frus env build` wrote, as paths relative to the project (`packages/env`), in
+/// name order.
+pub(crate) fn generated_packages(root: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(root.join("packages"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("Cargo.toml"))
+                .is_ok_and(|text| crate::env_package::is_generated(&text))
+        })
+        .map(|entry| format!("packages/{}", entry.file_name().to_string_lossy()))
+        .collect();
+    found.sort();
+    found
 }
 
 fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
@@ -218,7 +480,7 @@ fn without_comments(text: &str) -> String {
 }
 
 /// The `#[frus::env]` structs of one file's text: their names and fields.
-fn structs_in(text: &str) -> Vec<(String, Vec<EnvField>)> {
+pub(crate) fn structs_in(text: &str) -> Vec<(String, Vec<EnvField>)> {
     let text = without_comments(text);
     let mut found = Vec::new();
     let mut from = 0;
@@ -445,11 +707,15 @@ fn refusal(ty: &str, value: &str) -> Option<String> {
         "u8" => (0, u8::MAX.into()),
         "u16" => (0, u16::MAX.into()),
         "u32" => (0, u32::MAX.into()),
-        "u64" | "usize" => (0, u64::MAX.into()),
+        "u64" => (0, u64::MAX.into()),
         "i8" => (i8::MIN.into(), i8::MAX.into()),
         "i16" => (i16::MIN.into(), i16::MAX.into()),
         "i32" => (i32::MIN.into(), i32::MAX.into()),
-        "i64" | "isize" => (i64::MIN.into(), i64::MAX.into()),
+        "i64" => (i64::MIN.into(), i64::MAX.into()),
+        // A pointer-sized number is 32 bits on the web and on 32-bit Android (milestone 1003):
+        // a value only a 64-bit build takes fails there.
+        "usize" => (0, u32::MAX.into()),
+        "isize" => (i32::MIN.into(), i32::MAX.into()),
         _ => return None,
     };
     let digits = value.strip_prefix('-').unwrap_or(value);
@@ -458,7 +724,12 @@ fn refusal(ty: &str, value: &str) -> Option<String> {
         && value
             .parse::<i128>()
             .is_ok_and(|n| (min..=max).contains(&n));
-    (!fits).then(|| format!("a whole number that fits a `{ty}`"))
+    (!fits).then(|| match ty {
+        "usize" | "isize" => format!(
+            "a whole number that fits a `{ty}` on a 32-bit target (the web, 32-bit Android)"
+        ),
+        _ => format!("a whole number that fits a `{ty}`"),
+    })
 }
 
 /// The float grammar the macro accepts: a sign, digits with an optional point, an exponent.
@@ -480,45 +751,90 @@ fn is_float(value: &str) -> bool {
 
 // --- frus env init -----------------------------------------------------------------------
 
-/// The lines `.gitignore` gets: every `.env` file but the example.
-const IGNORED: [&str; 3] = [".env", ".env.*", "!.env.example"];
+/// The lines `.gitignore` gets: every `.env` file but the example, and their encrypted copies,
+/// which are committed (milestone 1004).
+const IGNORED: [&str; 5] = [
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "!.env.encrypted",
+    "!.env.*.encrypted",
+];
 
 /// Writes `.env.example` and completes `.gitignore`; what was done, said for a person.
 pub(crate) fn init(root: &Path, structs: &[EnvStruct]) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
+    // The keys the `.env` files hold that no struct reads, and the files that could not be read.
+    let read: Vec<String> = structs
+        .iter()
+        .flat_map(|s| s.fields.iter().map(|f| f.key.clone()))
+        .collect();
+    let mut loose: Vec<(String, Vec<String>)> = Vec::new();
+    for name in plain_env_files(root) {
+        let text = std::fs::read_to_string(root.join(&name)).unwrap_or_default();
+        match crate::variant::defines_from_env(&text) {
+            Ok(pairs) => {
+                for (key, _) in pairs {
+                    if read.contains(&key) {
+                        continue;
+                    }
+                    match loose.iter_mut().find(|(k, _)| *k == key) {
+                        Some((_, files)) => files.push(name.clone()),
+                        None => loose.push((key, vec![name.clone()])),
+                    }
+                }
+            }
+            Err(e) => said.push(format!("{name} is not read for its keys: {e}.")),
+        }
+    }
     let example = root.join(".env.example");
     let had = example.is_file();
-    std::fs::write(&example, example_text(structs))
+    std::fs::write(&example, example_text(structs, &loose))
         .map_err(|e| format!("{}: {e}", example.display()))?;
-    let keys: usize = structs.iter().map(|s| s.fields.len()).sum();
-    said.push(format!(
-        "{} .env.example: {}.",
-        if had { "Rewrote" } else { "Wrote" },
-        match keys {
-            0 => "no #[frus::env] struct found in src/, so no key yet".to_string(),
-            1 => "1 key".to_string(),
-            n => format!("{n} keys"),
-        }
-    ));
-    let gitignore = root.join(".gitignore");
-    let text = std::fs::read_to_string(&gitignore).unwrap_or_default();
-    let added = ignore_lines(&text);
-    if !added.is_empty() {
-        let mut text = text;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(
-            "# Values for the build stay out of the repository; .env.example lists the keys.\n",
-        );
-        for line in &added {
-            text.push_str(line);
-            text.push('\n');
-        }
-        std::fs::write(&gitignore, text).map_err(|e| format!("{}: {e}", gitignore.display()))?;
-        said.push(format!(".gitignore: added {}.", added.join(", ")));
-    }
+    let keys = read.len() + loose.len();
+    said.insert(
+        0,
+        format!(
+            "{} .env.example: {}.",
+            if had { "Rewrote" } else { "Wrote" },
+            match keys {
+                0 => "no key in a #[frus::env] struct or a .env file yet, so examples to replace"
+                    .to_string(),
+                1 => "1 key".to_string(),
+                n => format!("{n} keys"),
+            }
+        ),
+    );
+    said.extend(ensure_ignored(root)?);
     Ok(said)
+}
+
+/// Adds to `.gitignore` the lines of [`IGNORED`] it lacks; what was done, said for a person.
+pub(crate) fn ensure_ignored(root: &Path) -> Result<Vec<String>, String> {
+    let gitignore = root.join(".gitignore");
+    let mut text = std::fs::read_to_string(&gitignore).unwrap_or_default();
+    let added = ignore_lines(&text);
+    if added.is_empty() {
+        return Ok(Vec::new());
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(newline);
+    }
+    let comment = if added.iter().all(|line| line.ends_with(".encrypted")) {
+        "# The encrypted copies of the .env files are committed (frus env encrypt)."
+    } else {
+        "# Values for the build stay out of the repository; .env.example lists the keys, and the \
+         encrypted copies are committed."
+    };
+    text.push_str(comment);
+    text.push_str(newline);
+    for line in &added {
+        text.push_str(line);
+        text.push_str(newline);
+    }
+    std::fs::write(&gitignore, text).map_err(|e| format!("{}: {e}", gitignore.display()))?;
+    Ok(vec![format!(".gitignore: added {}.", added.join(", "))])
 }
 
 /// The lines of [`IGNORED`] a `.gitignore` lacks.
@@ -531,13 +847,28 @@ pub(crate) fn ignore_lines(gitignore: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// `.env.example`: every key, with no value, the struct and the field's type in a comment.
-pub(crate) fn example_text(structs: &[EnvStruct]) -> String {
+/// What `.env.example` says of the syntax, as the build reads it (milestone 1003).
+const SYNTAX: &str = "\
+# How a line reads:
+#   KEY=value                  spaces around the value are dropped
+#   KEY=value # a comment      a `#` after a space starts a comment
+#   KEY='single $quoted'       the text as written, `#` and `$` included
+#   KEY=\"double\\nquoted\"       \\n, \\\" and \\$ read, and the value may run on several lines
+#   URL=${API_URL}/v2          $NAME and ${NAME} read a key given before
+#   export KEY=value           `export ` is dropped, for a shell that reads the file too
+";
+
+/// `.env.example`: every key, with no value, the struct and the field's type in a comment; the
+/// keys only the `.env` files hold, with the files; examples when there is no key at all.
+pub(crate) fn example_text(structs: &[EnvStruct], loose: &[(String, Vec<String>)]) -> String {
     let mut text = String::from(
-        "# The keys of the application's #[frus::env] structs, written by `frus env init`.\n\
+        "# The keys of the application, written by `frus env init`.\n\
          # Copy this file to .env (every build) or .env.<flavor> (one flavor) and fill it in;\n\
-         # those files stay out of the repository. A key left commented out takes its default.\n",
+         # those files stay out of the repository. A key left commented out takes its default.\n\
+         # `frus env build` writes a crate that reads every key; `frus env encrypt` writes the\n\
+         # copies to commit.\n#\n",
     );
+    text.push_str(SYNTAX);
     for s in structs {
         text.push_str(&format!("\n# {} ({})\n", s.name, s.file));
         for field in &s.fields {
@@ -553,6 +884,23 @@ pub(crate) fn example_text(structs: &[EnvStruct]) -> String {
             let off = if field.required() { "" } else { "# " };
             text.push_str(&format!("# {}{note}\n{off}{}=\n", field.ty, field.key));
         }
+    }
+    if !loose.is_empty() {
+        text.push_str("\n# In the .env files, read by no #[frus::env] struct\n");
+        for (key, files) in loose {
+            text.push_str(&format!("# {}\n{key}=\n", files.join(", ")));
+        }
+    }
+    if structs.iter().all(|s| s.fields.is_empty()) && loose.is_empty() {
+        text.push_str(
+            "\n# Examples, to replace with the application's own keys.\n\
+             # The server the application talks to.\n\
+             API_URL=https://api.example.com\n\
+             # A key of a service; empty here, given in .env.<flavor>.\n\
+             API_KEY=\n\
+             # A switch: true, false, 1 or 0 for a `bool` field.\n\
+             DEBUG=false\n",
+        );
     }
     text
 }
@@ -587,6 +935,19 @@ pub(crate) fn check(
             .collect(),
     };
     let fields: Vec<&EnvField> = structs.iter().flat_map(|s| &s.fields).collect();
+    // The keys of the crate `frus env build` wrote, if it did (milestone 1005): one the builds
+    // give that it lacks is a key the code cannot read yet.
+    let packages = generated_packages(&project.root);
+    let package_keys: Vec<&str> = structs
+        .iter()
+        .filter(|s| {
+            packages
+                .iter()
+                .any(|p| s.file.starts_with(&format!("{p}/")))
+        })
+        .flat_map(|s| s.fields.iter().map(|f| f.key.as_str()))
+        .collect();
+    let mut stale: Vec<String> = Vec::new();
     let mut text = String::new();
     let mut problems = 0;
     if fields.is_empty() {
@@ -619,6 +980,13 @@ pub(crate) fn check(
                 }
             }
         }
+        if !packages.is_empty() {
+            for (key, _) in given {
+                if !package_keys.contains(&key.as_str()) && !stale.contains(key) {
+                    stale.push(key.clone());
+                }
+            }
+        }
         let from = if project.variant.env_files.is_empty() {
             String::new()
         } else {
@@ -634,6 +1002,14 @@ pub(crate) fn check(
                 text.push('\n');
             }
         }
+    }
+    if !stale.is_empty() {
+        text.push_str(&format!(
+            "note  {} not in {}: run `frus env build` to read {} from the code\n",
+            stale.join(", "),
+            packages.join(", "),
+            if stale.len() == 1 { "it" } else { "them" }
+        ));
     }
     let summary = format!(
         "{} the build would stop on: give the keys in .env, .env.<flavor>, a flavor's defines, \
@@ -736,6 +1112,12 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         assert_eq!(refusal("i8", "-128"), None);
         assert_eq!(refusal("u64", "18446744073709551615"), None);
         assert!(refusal("i64", "9223372036854775808").is_some());
+        // A pointer-sized number is checked against the 32-bit targets (milestone 1003).
+        assert_eq!(refusal("usize", "4294967295"), None);
+        let wide = refusal("usize", "4294967296").expect("too wide for wasm32");
+        assert!(wide.contains("32-bit target"), "{wide}");
+        assert_eq!(refusal("isize", "-2147483648"), None);
+        assert!(refusal("isize", "2147483648").is_some());
         assert_eq!(refusal("f64", "-1.5e3"), None);
         assert_eq!(refusal("f32", ".5"), None);
         assert!(refusal("f64", "inf").is_some());
@@ -767,7 +1149,10 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         assert_eq!(structs[0].file, "src/config/env.rs");
         let said = init(&dir, &structs).unwrap();
         assert_eq!(said[0], "Wrote .env.example: 8 keys.");
-        assert_eq!(said[1], ".gitignore: added .env.*, !.env.example.");
+        assert_eq!(
+            said[1],
+            ".gitignore: added .env.*, !.env.example, !.env.encrypted, !.env.*.encrypted."
+        );
         let example = std::fs::read_to_string(dir.join(".env.example")).unwrap();
         assert!(example.contains("\n# Env (src/config/env.rs)\n# &'static str\nAPI_URL=\n"));
         assert!(example.contains("# bool, has a default\n# DEBUG=\n"));
@@ -784,7 +1169,7 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         );
         let gitignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert!(gitignore.starts_with("/target\n.env\n# Values"));
-        assert!(gitignore.ends_with(".env.*\n!.env.example\n"));
+        assert!(gitignore.ends_with(".env.*\n!.env.example\n!.env.encrypted\n!.env.*.encrypted\n"));
 
         // Again: the example is rewritten, the .gitignore left as it is.
         let said = init(&dir, &structs).unwrap();
@@ -840,5 +1225,280 @@ const RAW: &str = r#"#[frus::env] struct InRaw { x: u8 }"#;
         assert!(report.summary.starts_with("2 keys"));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    /// A project with no `#[frus::env]` struct.
+    fn bare_app(name: &str, manifest_extra: &str) -> (PathBuf, Project) {
+        let dir = std::env::temp_dir().join(format!("frus-env-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn run() {}\n").unwrap();
+        let manifest = format!(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\n\
+             frus = {{ path = \"../frus\" }}\n{manifest_extra}"
+        );
+        std::fs::write(dir.join("Cargo.toml"), &manifest).unwrap();
+        let project = Project::from_manifest(&dir, &manifest).unwrap();
+        (dir, project)
+    }
+
+    #[test]
+    fn init_gives_examples_and_the_files_keys() {
+        // Nothing yet: examples to replace, which read as the build reads them.
+        let (dir, _) = bare_app("init-examples", "");
+        let said = init(&dir, &scan(&dir).unwrap()).unwrap();
+        assert!(said[0].contains("so examples to replace"), "{said:?}");
+        let example = std::fs::read_to_string(dir.join(".env.example")).unwrap();
+        assert!(example.contains("#   KEY='single $quoted'"), "{example}");
+        let given = crate::variant::defines_from_env(&example).unwrap();
+        assert_eq!(
+            given,
+            [
+                ("API_URL".to_string(), "https://api.example.com".to_string()),
+                ("API_KEY".to_string(), String::new()),
+                ("DEBUG".to_string(), "false".to_string()),
+            ]
+        );
+
+        // Keys only the files hold are listed with them; a broken file is said, not fatal.
+        std::fs::write(dir.join(".env"), "API_URL=https://a\nTOKEN=x\n").unwrap();
+        std::fs::write(dir.join(".env.dev"), "TOKEN=y\nexport CDN='z'\n").unwrap();
+        std::fs::write(dir.join(".env.prod"), "BROKEN\n").unwrap();
+        std::fs::write(dir.join(".env.sample"), "SAMPLE=1\n").unwrap();
+        let said = init(&dir, &scan(&dir).unwrap()).unwrap();
+        assert_eq!(said[0], "Rewrote .env.example: 3 keys.");
+        assert_eq!(
+            said[1],
+            ".env.prod is not read for its keys: line 1: KEY=VALUE expected."
+        );
+        let example = std::fs::read_to_string(dir.join(".env.example")).unwrap();
+        assert!(example.ends_with(
+            "\n# In the .env files, read by no #[frus::env] struct\n# .env\nAPI_URL=\n\
+             # .env, .env.dev\nTOKEN=\n# .env.dev\nCDN=\n"
+        ));
+        assert!(!example.contains("SAMPLE"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_env_files_are_told_apart() {
+        let (dir, _) = bare_app("files", "");
+        for name in [
+            ".env",
+            ".env.dev",
+            ".env.prod.encrypted",
+            ".env.encrypted",
+            ".env.example",
+            ".env.sample",
+            ".env.dev.template",
+            ".env.decrypted",
+            ".envrc",
+            ".env.",
+        ] {
+            std::fs::write(dir.join(name), "A=1\n").unwrap();
+        }
+        assert_eq!(plain_env_files(&dir), [".env", ".env.dev"]);
+        assert_eq!(
+            encrypted_env_files(&dir),
+            [".env.encrypted", ".env.prod.encrypted"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const PASSWORD: &str = "correct horse battery";
+
+    #[test]
+    fn encrypted_copies_are_written_and_read_back() {
+        let (dir, project) = bare_app("crypto", "\n[package.metadata.frus.flavors.prod]\n");
+        std::fs::write(dir.join(".env"), "API_URL=https://shared\n").unwrap();
+        std::fs::write(dir.join(".env.production"), "TOKEN=\"s3cr\\\"et\"\n").unwrap();
+        std::fs::write(dir.join(".env.example"), "API_URL=\n").unwrap();
+        let args = CryptoArgs {
+            password: Some(PASSWORD.to_string()),
+            ..CryptoArgs::default()
+        };
+        let said = encrypt(&dir, &dir, &args).unwrap();
+        assert_eq!(said[0], "Wrote .env.encrypted (from .env).");
+        assert_eq!(
+            said[1],
+            "Wrote .env.production.encrypted (from .env.production)."
+        );
+        assert!(said.iter().any(|l| l.starts_with(".gitignore: added")));
+        assert!(!dir.join(".env.example.encrypted").exists());
+        assert!(dir.join(".env").is_file(), "the plain file stays");
+        let sealed = std::fs::read_to_string(dir.join(".env.production.encrypted")).unwrap();
+        assert!(sealed.starts_with("{\"version\":\"2\",\"kdf\":\"pbkdf2-hmac-sha256\""));
+        assert!(!sealed.contains("s3cr"));
+
+        // Encrypted again: the file is encrypted already.
+        let again = CryptoArgs {
+            files: vec![PathBuf::from(".env.encrypted")],
+            ..args.clone()
+        };
+        assert!(encrypt(&dir, &dir, &again)
+            .unwrap_err()
+            .contains("encrypted already"));
+
+        // A build reads the encrypted copy when the plain file is gone.
+        std::fs::remove_file(dir.join(".env.production")).unwrap();
+        crate::env_crypto::set_build_password(PASSWORD);
+        let mut built = project.clone();
+        let prod = Variant {
+            flavor: Some("prod".into()),
+            ..Variant::default()
+        };
+        prod.apply(Mode::Release, &mut built, &dir).unwrap();
+        assert_eq!(
+            built.variant.env_files,
+            [".env", ".env.production.encrypted"]
+        );
+        assert_eq!(built.variant.env_files_aside, [".env.encrypted"]);
+        assert!(built
+            .variant
+            .defines
+            .contains(&("TOKEN".to_string(), "s3cr\"et".to_string())));
+
+        // Decrypted: the plain file is back; one that is there needs --force.
+        let refused = decrypt(&dir, &dir, &args).unwrap_err();
+        assert_eq!(refused, ".env is there already: --force replaces it");
+        let wrong = CryptoArgs {
+            password: Some("not the password".to_string()),
+            force: true,
+            ..CryptoArgs::default()
+        };
+        let error = decrypt(&dir, &dir, &wrong).unwrap_err();
+        assert!(error.contains("the password is wrong"), "{error}");
+        assert!(
+            !dir.join(".env.production").exists(),
+            "nothing written when one file fails"
+        );
+        let forced = CryptoArgs {
+            force: true,
+            ..args.clone()
+        };
+        let said = decrypt(&dir, &dir, &forced).unwrap();
+        assert_eq!(
+            said,
+            [
+                "Wrote .env (from .env.encrypted).",
+                "Wrote .env.production (from .env.production.encrypted)."
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".env.production")).unwrap(),
+            "TOKEN=\"s3cr\\\"et\"\n"
+        );
+
+        // One file to another name.
+        let one = CryptoArgs {
+            files: vec![PathBuf::from(".env.production.encrypted")],
+            output: Some(PathBuf::from("copy.env")),
+            ..args.clone()
+        };
+        decrypt(&dir, &dir, &one).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("copy.env")).unwrap(),
+            "TOKEN=\"s3cr\\\"et\"\n"
+        );
+        let short = CryptoArgs {
+            password: Some("short".to_string()),
+            ..CryptoArgs::default()
+        };
+        assert!(encrypt(&dir, &dir, &short)
+            .unwrap_err()
+            .contains("at least 8 characters"));
+        // A short password still opens a file: an older one may have been written with it.
+        let short = CryptoArgs {
+            force: true,
+            ..short
+        };
+        let error = decrypt(&dir, &dir, &short).unwrap_err();
+        assert!(error.contains("the password is wrong"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn build_writes_a_crate_of_every_key() {
+        let (dir, project) = bare_app(
+            "package",
+            "\n[package.metadata.frus.flavors.dev]\n\n[package.metadata.frus.flavors.prod]\n\n\
+             [package.metadata.frus.flavors.prod.defines]\nRELEASE = \"1\"\n",
+        );
+        std::fs::write(dir.join(".gitignore"), "/target\n").unwrap();
+        // No key: nothing to build.
+        let (empty, bare) = bare_app("package-empty", "");
+        let error = crate::env_package::build(&bare, &empty, PACKAGE).unwrap_err();
+        assert!(error.starts_with("no key to build from"), "{error}");
+        assert!(!empty.join("packages").exists());
+        std::fs::remove_dir_all(&empty).unwrap();
+
+        std::fs::write(dir.join(".env"), "API_URL=https://shared\n").unwrap();
+        std::fs::write(dir.join(".env.development"), "apiKey=dev\n").unwrap();
+        std::fs::write(dir.join(".env.staging"), "X=1\n").unwrap();
+        let said = crate::env_package::build(&project, &dir, PACKAGE).unwrap();
+        assert_eq!(
+            said[0],
+            "Wrote packages/env: 3 keys (1 in every build, 2 not), read from dev, prod."
+        );
+        assert_eq!(
+            said[1],
+            "Cargo.toml: added `env = { path = \"packages/env\" }` to [dependencies]."
+        );
+        assert!(said.contains(
+            &".env.staging is read by no build: Cargo.toml declares no flavor `staging` \
+              ([package.metadata.frus.flavors.staging])."
+                .to_string()
+        ));
+        assert!(said.iter().any(|l| l.starts_with(".gitignore: added")));
+        let manifest = std::fs::read_to_string(dir.join("packages/env/Cargo.toml")).unwrap();
+        assert!(manifest.contains("name = \"env\"\nversion = \"1.0.0\"\n"));
+        assert!(manifest.contains(
+            "[dependencies]\nfrus = { path = \"../../../frus\", default-features = false }\n"
+        ));
+        let lib = std::fs::read_to_string(dir.join("packages/env/src/lib.rs")).unwrap();
+        assert!(lib.contains("    pub api_url: &'static str,\n"));
+        assert!(lib.contains("    pub api_key: Option<&'static str>,\n"));
+        assert!(lib.contains("    pub release: Option<&'static str>,\n"));
+        assert!(!lib.contains("https://shared"), "no value in the crate");
+        let app = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(app.contains("frus = { path = \"../frus\" }\nenv = { path = \"packages/env\" }\n"));
+
+        // The crate is the application's part: the project found from inside it is the
+        // application, and `frus env` reads its struct.
+        let found = Project::find(&dir.join("packages/env/src")).unwrap();
+        assert_eq!(found.root, dir);
+        let structs = scan(&dir).unwrap();
+        assert_eq!(structs.len(), 1);
+        assert_eq!(structs[0].file, "packages/env/src/lib.rs");
+
+        // Again: written again, the dependency not added twice.
+        let said = crate::env_package::build(&project, &dir, PACKAGE).unwrap();
+        assert!(!said.iter().any(|l| l.starts_with("Cargo.toml: added")));
+
+        // A key the files gain is one the crate does not read yet: check says so.
+        std::fs::write(dir.join(".env"), "API_URL=https://shared\nNEW_KEY=1\n").unwrap();
+        let report = check(&project, &dir, &scan(&dir).unwrap(), &Variant::default()).unwrap();
+        assert!(report.ok, "{}", report.text);
+        assert!(
+            report.text.ends_with(
+                "note  NEW_KEY not in packages/env: run `frus env build` to read it from the \
+                 code\n"
+            ),
+            "{}",
+            report.text
+        );
+
+        // A folder of the user's own is never written over, nor the application's name taken.
+        std::fs::create_dir_all(dir.join("packages/mine")).unwrap();
+        std::fs::write(
+            dir.join("packages/mine/Cargo.toml"),
+            "[package]\nname = \"mine\"\n",
+        )
+        .unwrap();
+        let error = crate::env_package::build(&project, &dir, "mine").unwrap_err();
+        assert!(error.contains("did not write it"), "{error}");
+        let error = crate::env_package::build(&project, &dir, "app").unwrap_err();
+        assert!(error.contains("the application's own name"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

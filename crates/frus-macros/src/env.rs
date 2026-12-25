@@ -128,10 +128,19 @@ struct Field {
 
 impl Field {
     /// Whether the field is an associated constant: one that is obfuscated is not, since a
-    /// constant is written out as plain bytes wherever it is used.
+    /// constant is written out as plain bytes wherever it is used, and neither is one whose key
+    /// is no constant's name (milestone 1005: `#[key("apiUrl")]`).
     fn constant(&self) -> bool {
-        self.kind.constant() && !self.obfuscate
+        self.kind.constant() && !self.obfuscate && constant_name(&self.key)
     }
+}
+
+/// Whether a key names a constant: capitals, digits and `_`, a capital among them.
+fn constant_name(key: &str) -> bool {
+    key.bytes().any(|b| b.is_ascii_uppercase())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// The kind of a type the macro reads, and whether it was an `Option` of it.
@@ -321,21 +330,38 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         let ident = field.ident.clone().expect("named field");
         let default = take(&mut field.attrs, "default")?;
         let marked = take_flag(&mut field.attrs, "obfuscate")?;
-        let key = match take(&mut field.attrs, "key")? {
-            Some(key) => key.value(),
-            None => ident.to_string().trim_start_matches("r#").to_uppercase(),
+        // A key written out may hold small letters too, as a `.env` file's may (milestone 1005);
+        // the field's name in capitals is the key otherwise.
+        let (key, written) = match take(&mut field.attrs, "key")? {
+            Some(key) => (key.value(), true),
+            None => (
+                ident.to_string().trim_start_matches("r#").to_uppercase(),
+                false,
+            ),
         };
         if key.is_empty()
             || key.as_bytes()[0].is_ascii_digit()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            || !key.bytes().all(|b| {
+                (if written {
+                    b.is_ascii_alphabetic()
+                } else {
+                    b.is_ascii_uppercase()
+                }) || b.is_ascii_digit()
+                    || b == b'_'
+            })
         {
             return Err(syn::Error::new(
                 ident.span(),
-                format!(
-                    "the key `{key}` is not capitals, digits and `_`, not starting with a digit"
-                ),
+                if written {
+                    format!(
+                        "the key `{key}` is not letters, digits and `_`, not starting with a digit"
+                    )
+                } else {
+                    format!(
+                        "the key `{key}` is not capitals, digits and `_`, not starting with a \
+                         digit: name it with `#[key(\"…\")]`"
+                    )
+                },
             ));
         }
         let Some((kind, optional)) = kind_of(&field.ty) else {
@@ -390,7 +416,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
         .map(|f| constant(f, prefix, &helpers));
     let values = fields.iter().map(|f| {
         let ident = &f.ident;
-        let value = runtime(f, prefix);
+        let value = runtime(f, prefix, &helpers);
         quote! { #ident: #value }
     });
 
@@ -636,7 +662,7 @@ fn constant(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
 }
 
 /// The field's value at run time, for `get`.
-fn runtime(field: &Field, prefix: &str) -> TokenStream {
+fn runtime(field: &Field, prefix: &str, helpers: &syn::Ident) -> TokenStream {
     if field.obfuscate {
         return obfuscated(field, prefix);
     }
@@ -652,7 +678,8 @@ fn runtime(field: &Field, prefix: &str) -> TokenStream {
             // The compile-time check took only what this parse takes.
             quote! { s.parse::<#ty>().unwrap_or_default() }
         }
-        _ => unreachable!("a constant"),
+        // A key that names no constant: the constant's conversion, at run time.
+        Kind::Str | Kind::Bool | Kind::Int(_) => convert_const(field, helpers),
     };
     if field.optional {
         quote! { #read.map(|s| #convert) }
@@ -771,6 +798,45 @@ mod tests {
         )
         .to_string();
         assert!(error.contains("write it `#[obfuscate]`"), "{error}");
+    }
+
+    #[test]
+    fn a_written_key_may_hold_small_letters() {
+        // A `.env` file's `apiUrl` (milestone 1005): read, and no constant named by it.
+        let out = env(
+            TokenStream::new(),
+            quote! {
+                struct Env {
+                    #[key("apiUrl")]
+                    api_url: &'static str,
+                    #[key("retryCount")]
+                    retries: Option<u16>,
+                    #[key("TIMEOUT")]
+                    timeout: u32,
+                }
+            },
+        )
+        .to_string();
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(out.contains("\"FRUS_DEFINE_apiUrl\""), "{out}");
+        assert!(out.contains("\"FRUS_DEFINE_retryCount\""), "{out}");
+        assert!(!out.contains("const apiUrl") && !out.contains("const retryCount"));
+        assert!(out.contains("const TIMEOUT"));
+        assert!(!constant_name("_") && !constant_name("__1"));
+
+        // The field's own name stays capitals only, and a written key is still a name.
+        let error = env(
+            TokenStream::new(),
+            quote! { struct Env { #[key("api-url")] api_url: &'static str } },
+        )
+        .to_string();
+        assert!(error.contains("not letters, digits and `_`"), "{error}");
+        let error = env(
+            TokenStream::new(),
+            quote! { struct Env { #[key("1st")] first: &'static str } },
+        )
+        .to_string();
+        assert!(error.contains("not starting with a digit"), "{error}");
     }
 
     #[test]

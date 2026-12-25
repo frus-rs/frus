@@ -94,6 +94,12 @@ impl Project {
         while let Some(here) = dir {
             let manifest = here.join("Cargo.toml");
             if let Ok(text) = std::fs::read_to_string(&manifest) {
+                // The crate `frus env build` wrote is the application's part, not one of its own
+                // (milestone 1005).
+                if crate::env_package::is_generated(&text) {
+                    dir = here.parent();
+                    continue;
+                }
                 if let Some(project) = Self::from_manifest(here, &text) {
                     return Ok(project);
                 }
@@ -448,7 +454,9 @@ fn is_frus_application(root: &Path, text: &str) -> bool {
         let line = line.trim_start();
         line.starts_with("frus =") || line.starts_with("frus.") || line.starts_with("frus=")
     });
-    depends && Project::from_manifest(root, text).is_some()
+    depends
+        && !crate::env_package::is_generated(text)
+        && Project::from_manifest(root, text).is_some()
 }
 
 /// `"value"` → `value`; anything else (a table, a number) is not a string.
