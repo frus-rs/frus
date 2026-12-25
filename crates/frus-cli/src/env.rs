@@ -158,39 +158,40 @@ fn env_files_where(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<String> {
     names
 }
 
-/// The password a command encrypts or decrypts with: `--password`, `FRUS_ENV_PASSWORD`, or asked
-/// at the terminal (twice to encrypt, so a typing mistake does not lock the files away). Only a
-/// new password must be long enough: a file written with a shorter one still opens.
-fn command_password(given: Option<&str>, encrypting: bool) -> Result<String, String> {
-    let password = match given {
-        Some(password) => password.to_string(),
-        None => match std::env::var(env_crypto::PASSWORD_VARIABLE) {
-            Ok(password) if !password.is_empty() => password,
-            _ if std::io::stdin().is_terminal() => {
-                let first = env_crypto::ask("Password: ")?;
-                if encrypting {
-                    env_crypto::check_password(&first)?;
-                    if env_crypto::ask("The same password again: ")? != first {
-                        return Err("the two passwords differ: nothing was written".to_string());
-                    }
-                }
-                first
-            }
-            _ => {
-                return Err(format!(
-                    "give the password with --password or {}: the input is not a terminal to \
-                     ask it on",
-                    env_crypto::PASSWORD_VARIABLE
-                ))
-            }
-        },
-    };
-    if encrypting {
-        env_crypto::check_password(&password)?;
-    } else if password.is_empty() {
-        return Err("the password is empty".to_string());
+/// The password a command was given: `--password`, else `FRUS_ENV_PASSWORD`; `None` when it is
+/// to be asked at the terminal, an error when there is none to ask it on.
+fn given_password(given: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(password) = given {
+        return Ok(Some(password.to_string()));
     }
-    Ok(password)
+    match std::env::var(env_crypto::PASSWORD_VARIABLE) {
+        Ok(password) if !password.is_empty() => Ok(Some(password)),
+        _ if std::io::stdin().is_terminal() => Ok(None),
+        _ => Err(format!(
+            "give the password with --password or {}: the input is not a terminal to ask it on",
+            env_crypto::PASSWORD_VARIABLE
+        )),
+    }
+}
+
+/// The password a command encrypts with: given, or typed twice at the terminal, so a typing
+/// mistake does not lock the files away; a short one, or two that differ, are asked again
+/// (milestone 1014).
+fn encrypting_password(given: Option<&str>) -> Result<String, String> {
+    if let Some(password) = given_password(given)? {
+        env_crypto::check_password(&password)?;
+        return Ok(password);
+    }
+    env_crypto::ask_until("Password: ", |first| {
+        if let Err(why) = env_crypto::check_password(first) {
+            return Ok(Err(why));
+        }
+        if env_crypto::ask("The same password again: ")? != first {
+            return Ok(Err("the two passwords differ".to_string()));
+        }
+        Ok(Ok(first.to_string()))
+    })
+    .map_err(|why| format!("{why}: nothing was written"))
 }
 
 /// The files a command works on: those named (relative to `here`), else the project's own.
@@ -234,7 +235,7 @@ pub(crate) fn encrypt(root: &Path, here: &Path, args: &CryptoArgs) -> Result<Vec
         }
         plain.push(std::fs::read(input).map_err(|e| format!("{}: {e}", shown(input, root)))?);
     }
-    let password = command_password(args.password.as_deref(), true)?;
+    let password = encrypting_password(args.password.as_deref())?;
     // Every file encrypted in memory before the first is written.
     let encrypted = env_crypto::encrypt_all(&plain, &password, env_crypto::ITERATIONS)?;
     let mut said = Vec::new();
@@ -298,17 +299,34 @@ pub(crate) fn decrypt(root: &Path, here: &Path, args: &CryptoArgs) -> Result<Vec
         }
         outputs.push(output);
     }
-    let password = command_password(args.password.as_deref(), false)?;
-    // Every file decrypted in memory before the first is written.
-    let mut plain = Vec::with_capacity(inputs.len());
+    let mut texts = Vec::with_capacity(inputs.len());
     for input in &inputs {
-        let text =
-            std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", shown(input, root)))?;
-        plain.push(
-            env_crypto::decrypt(&text, &password)
-                .map_err(|e| format!("{}: {e}", shown(input, root)))?,
+        texts.push(
+            std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", shown(input, root)))?,
         );
     }
+    // Every file decrypted in memory before the first is written. Only a password may be the
+    // reason to ask again: a file that is not encrypted ends the command.
+    let decrypt_all = |password: &str| -> Result<Result<Vec<Vec<u8>>, String>, String> {
+        if password.is_empty() {
+            return Ok(Err("the password is empty".to_string()));
+        }
+        let mut plain = Vec::with_capacity(texts.len());
+        for (input, text) in inputs.iter().zip(&texts) {
+            match env_crypto::decrypt(text, password) {
+                Ok(bytes) => plain.push(bytes),
+                Err(why) if why == env_crypto::WRONG => {
+                    return Ok(Err(format!("{}: {why}", shown(input, root))))
+                }
+                Err(why) => return Err(format!("{}: {why}", shown(input, root))),
+            }
+        }
+        Ok(Ok(plain))
+    };
+    let plain = match given_password(args.password.as_deref())? {
+        Some(password) => decrypt_all(&password)??,
+        None => env_crypto::ask_until("Password: ", decrypt_all)?,
+    };
     let mut said = Vec::new();
     for ((input, output), bytes) in inputs.iter().zip(&outputs).zip(plain) {
         std::fs::write(output, bytes).map_err(|e| format!("{}: {e}", shown(output, root)))?;

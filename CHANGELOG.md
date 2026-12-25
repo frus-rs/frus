@@ -13,11 +13,12 @@ any release may break.
 
 ## [Unreleased]
 
-- **`TableLayout`** (J1006, #603). Widgets in rows and columns. Each column can be fixed,
-  a fraction of the table, a share of the room left (`Flex`), or as wide as its widest
-  cell (`Intrinsic`). Each `TableCell` sits at the top, middle or bottom of its row, or
-  fills it. Under it, frus-layout grids can now have typed column tracks
-  (`Style::grid_tracks`).
+- **A mistyped `.env` password is asked again** (J1014). A password typed at the terminal that
+  is wrong (a build reading `.env.prod.encrypted`, `frus env decrypt`), too short, or not the
+  same twice (`frus env encrypt`) is said and asked again, three times in all, where one
+  typing mistake ended the command. A build also asks when the password of
+  `FRUS_ENV_PASSWORD`, or of an earlier file, does not open a file, rather than stop. Without a
+  terminal nothing is asked, as before.
 
 - **`.env` values in every build, and every flavor in one binary** (J1013). A build cargo
   starts on its own (an editor's test button, rust-analyzer, a plain `cargo test`) failed on
@@ -57,6 +58,12 @@ any release may break.
   before; `export ` is dropped. A mistyped line stops the build with the file and the line.
   `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
   passed a `usize` or `isize` value that does not fit the 32-bit targets.
+
+- **`TableLayout`** (J1006, #603). Widgets in rows and columns. Each column can be fixed,
+  a fraction of the table, a share of the room left (`Flex`), or as wide as its widest
+  cell (`Intrinsic`). Each `TableCell` sits at the top, middle or bottom of its row, or
+  fills it. Under it, frus-layout grids can now have typed column tracks
+  (`Style::grid_tracks`).
 
 - **`TextHeightBehavior`** (J1005, #603). A text can drop the line height's extra room
   above its first line, below its last, or both. A heading with an open line height then
