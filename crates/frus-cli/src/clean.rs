@@ -55,7 +55,25 @@ pub(crate) fn clean() -> Result<ExitCode, String> {
         );
     }
     remove(&project.root.join("web").join("pkg"), &project.root);
-    println!("Done: the next build starts from nothing.");
+    crate::shared_build::forget(&project);
+    println!(
+        "Done: the next build starts from nothing but the dependencies hot reload shares between \
+         applications (`frus clean --shared` deletes those)."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `frus clean --shared`: the dependencies compiled for every application (milestone 1016).
+pub(crate) fn shared() -> Result<ExitCode, String> {
+    let dir = crate::shared_build::root();
+    if !dir.exists() {
+        println!("Nothing is shared yet: {} is not there.", dir.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("Deleting {}…", dir.display());
+    std::fs::remove_dir_all(&dir)
+        .map_err(|e| format!("could not delete {}: {e}", dir.display()))?;
+    println!("Done: the next hot-reload run compiles its dependencies again.");
     Ok(ExitCode::SUCCESS)
 }
 

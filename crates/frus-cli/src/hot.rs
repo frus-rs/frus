@@ -378,7 +378,10 @@ pub(crate) fn shadow(project: &Project) -> Result<PathBuf, String> {
         .map_err(|e| format!("Cargo.toml: {e}"))?;
     write_if_changed(
         &dir.join("Cargo.toml"),
-        &shadow_manifest(&manifest, &project.root, &project.lib),
+        &with_feature(
+            &shadow_manifest(&manifest, &project.root, &project.lib),
+            &own_feature(project),
+        ),
     )?;
     if let Ok(lock) = std::fs::read(project.root.join("Cargo.lock")) {
         let _ = std::fs::write(dir.join("Cargo.lock"), lock);
@@ -504,7 +507,7 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
 
 /// A link to the directory `target` at `link`: a junction on Windows, which needs no privilege,
 /// a symbolic link elsewhere.
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(crate) fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // `cmd` reads `D:/a/src` as `D:` and an option `/src`: backslashes only.
@@ -692,6 +695,37 @@ fn android_manifest(config_changes: &str, deeplink: Option<&crate::platforms::De
 </manifest>
 "#
     )
+}
+
+/// The empty feature that tells the shadow package from any other of the same name, on in every
+/// hot-reload build (milestone 1016).
+///
+/// Cargo names what it compiles after the package's name, version and features, and after its
+/// path **from its workspace's root**: the same for every shadow package. In the folder the
+/// applications share (`shared_build`), two called `my_app`, or one running on two simulated
+/// devices, would write the same files. The feature carries the path, and the run's session.
+pub(crate) fn own_feature(project: &Project) -> String {
+    let session = std::env::var(crate::sessions::SESSION_ENV).unwrap_or_default();
+    let place = format!("{}\n{session}", project.root.display());
+    let digest = crate::setup::hex(&crate::setup::sha256(place.as_bytes()));
+    format!("frus-app-{}", &digest[..12])
+}
+
+/// `manifest` with the empty feature `name` declared.
+fn with_feature(manifest: &str, name: &str) -> String {
+    let is_table = |line: &str| line.trim_start().starts_with("[features]");
+    if !manifest.lines().any(is_table) {
+        return format!("{manifest}\n[features]\n{name} = []\n");
+    }
+    let mut out = String::with_capacity(manifest.len() + name.len() + 8);
+    for line in manifest.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if is_table(line) {
+            out.push_str(&format!("{name} = []\n"));
+        }
+    }
+    out
 }
 
 /// The shadow package's manifest, from the application's: its `[lib]` and binaries replaced by one
@@ -1403,6 +1437,18 @@ resources = "res"
 
     /// **A new application's hot web build** (milestone 791): its `wasm-bindgen = "0.2"` resolves
     /// to the newest, whose output the engine cannot read; the shadow pins the engine's.
+    #[test]
+    fn the_shadow_declares_its_own_feature() {
+        assert_eq!(
+            with_feature("[package]\nname = \"a\"\n", "frus-app-1"),
+            "[package]\nname = \"a\"\n\n[features]\nfrus-app-1 = []\n"
+        );
+        assert_eq!(
+            with_feature("[features] # ours\npro = []\n[workspace]\n", "frus-app-1"),
+            "[features] # ours\nfrus-app-1 = []\npro = []\n[workspace]\n"
+        );
+    }
+
     #[test]
     fn the_shadow_pins_the_wasm_bindgen_the_engine_reads() {
         let manifest = "[package]\nname = \"a\"\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nwasm-bindgen = \"0.2\"\n";

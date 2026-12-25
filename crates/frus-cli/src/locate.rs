@@ -222,8 +222,8 @@ pub(crate) struct CheckPlan {
     pub root: PathBuf,
     /// The shadow package the engine builds.
     pub shadow: PathBuf,
-    /// The engine's target directory.
-    pub target: PathBuf,
+    /// Where the engine builds.
+    pub build: crate::shared_build::BuildDirs,
     /// The program the engine builds (the library's name).
     pub bin: String,
     /// The engine's profile (see [`engine_profile`]).
@@ -261,9 +261,9 @@ pub(crate) fn runner(plan: CheckPlan) -> Runner {
 
 /// The compiler run again as the engine ran it (see the module's documentation).
 fn warm_command(plan: &CheckPlan) -> Option<Command> {
-    let note = captured_command(&plan.target, &plan.profile, &plan.bin)?;
+    let note = captured_command(&plan.build.target, &plan.profile, &plan.bin)?;
     let captured = crate::json::parse(&std::fs::read_to_string(note).ok()?).ok()?;
-    let out_dir = plan.target.join("frus-check");
+    let out_dir = plan.build.target.join("frus-check");
     std::fs::create_dir_all(&out_dir).ok()?;
     let (program, args) = check_arguments(&captured, &out_dir)?;
     let mut command = Command::new(program);
@@ -287,8 +287,8 @@ fn cold_command(plan: &CheckPlan) -> Command {
             "--features",
             &plan.features,
         ])
-        .current_dir(&plan.shadow)
-        .env("CARGO_TARGET_DIR", &plan.target);
+        .current_dir(&plan.shadow);
+    plan.build.set(&mut command);
     command
 }
 

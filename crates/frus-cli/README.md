@@ -300,6 +300,10 @@ all of it; when the folder is shared with other projects (`CARGO_TARGET_DIR`, a 
 this application's builds, for each platform, and the other projects' are left alone. The web
 build's generated `web/pkg` and hot reload's shadow package go too.
 
+Hot-reload runs compile the dependencies once for every application, in `~/.frus/build/` (cargo
+1.91 and later; a `build-dir` of your own is respected). `frus clean` leaves them, since they
+serve the others; `frus clean --shared` deletes them.
+
 ## Tests and lints: `frus test`, `frus analyze`
 
 ```text

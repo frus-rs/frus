@@ -56,6 +56,7 @@ mod run;
 mod serve;
 mod sessions;
 mod setup;
+mod shared_build;
 mod size;
 mod socket;
 mod template;
@@ -83,7 +84,8 @@ Usage:
   frus precache                       install the hot-reload engine now, not at the first run
   frus doctor [-v] [--fix]            what this machine has for frus, and what it lacks
   frus emulators [--launch <id>|--create]  the emulators: list, start, make
-  frus clean                          delete the application's builds
+  frus clean [--shared]               delete the application's builds; --shared, the
+                                      compiled dependencies all applications share
   frus test [<filter>] [-v] [--flavor <name>]  the tests, said briefly: a summary, each failure at its place
   frus analyze [--fix]                clippy and rustfmt, everything to fix listed together
   frus size <target|file>             what the shipped binary is made of, crate by crate
@@ -445,6 +447,8 @@ enum Command {
     Daemon,
     Mcp,
     McpHelp,
+    /// `frus clean --shared`: the dependencies compiled for every application.
+    CleanShared,
     /// `frus precache`: the hot-reload engine, installed ahead of the first run.
     Precache,
     Doctor(doctor::Options),
@@ -539,6 +543,7 @@ fn main() -> ExitCode {
         Ok(Command::Doctor(options)) => doctor::doctor(options),
         Ok(Command::Emulators(action)) => outcome(emulators::emulators(action)),
         Ok(Command::Clean) => outcome(clean::clean()),
+        Ok(Command::CleanShared) => outcome(clean::shared()),
         Ok(Command::Test {
             filter,
             verbose,
@@ -725,6 +730,7 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
         },
         Some("clean") => match args.next().as_ref().and_then(|a| a.to_str()) {
             None => Ok(Command::Clean),
+            Some("--shared") => Ok(Command::CleanShared),
             Some(other) => Err(format!("frus clean takes no `{other}`")),
         },
         Some("build") => parse_build(args),
@@ -1742,6 +1748,7 @@ mod tests {
         assert_eq!(parse(args("emulators --help")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("help emulators")), Ok(Command::EmulatorsHelp));
         assert_eq!(parse(args("clean")), Ok(Command::Clean));
+        assert_eq!(parse(args("clean --shared")), Ok(Command::CleanShared));
         assert_eq!(parse(args("precache")), Ok(Command::Precache));
         assert!(parse(args("precache web")).is_err());
         assert!(!create_options("create app --no-fetch").fetch);

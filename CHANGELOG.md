@@ -13,6 +13,13 @@ any release may break.
 
 ## [Unreleased]
 
+- **Applications share their compiled dependencies** (J1016). Hot-reload runs compile them in
+  `~/.frus/build/`, common to every application: the second application of a machine starts in
+  about a minute instead of a quarter of an hour. It takes cargo 1.91; a `build-dir` you have
+  configured is left alone. `frus clean` deletes the application's own part, `frus clean
+  --shared` all of it. An application built before keeps an unused `target/frus-hot/target`,
+  which `frus clean` deletes.
+
 - **A first run that only compiles** (J1015). `frus create` ends by downloading the new
   application's dependencies and the hot-reload engine; `--no-fetch` leaves them to the first
   run. The engine is downloaded ready-made, its SHA-256 checked, on Windows, Linux and macOS,
