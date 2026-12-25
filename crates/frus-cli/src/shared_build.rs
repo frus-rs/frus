@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! The compiled dependencies, shared by the applications of this machine (milestone 1015).
+//! The compiled dependencies, shared by the applications of this machine (milestone 1016).
 //!
 //! A hot-reload build compiles some three hundred crates, optimised, before the application's
 //! own: a quarter of an hour, which every new application paid again for the same crates. Cargo

@@ -698,7 +698,7 @@ fn android_manifest(config_changes: &str, deeplink: Option<&crate::platforms::De
 }
 
 /// The empty feature that tells the shadow package from any other of the same name, on in every
-/// hot-reload build (milestone 1015).
+/// hot-reload build (milestone 1016).
 ///
 /// Cargo names what it compiles after the package's name, version and features, and after its
 /// path **from its workspace's root**: the same for every shadow package. In the folder the

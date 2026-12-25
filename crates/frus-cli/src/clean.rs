@@ -63,7 +63,7 @@ pub(crate) fn clean() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `frus clean --shared`: the dependencies compiled for every application (milestone 1015).
+/// `frus clean --shared`: the dependencies compiled for every application (milestone 1016).
 pub(crate) fn shared() -> Result<ExitCode, String> {
     let dir = crate::shared_build::root();
     if !dir.exists() {
