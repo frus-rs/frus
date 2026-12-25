@@ -384,7 +384,7 @@ pub(crate) fn frus_dependency(manifest: &str) -> Option<String> {
             }
             "path" => {
                 let path = toml_string(&value)?;
-                let absolute = Path::new(&path).is_absolute() || path.starts_with('/');
+                let absolute = is_absolute(&path);
                 let path = if absolute {
                     path
                 } else {
@@ -406,6 +406,17 @@ pub(crate) fn frus_dependency(manifest: &str) -> Option<String> {
     }
     kept.push("default-features = false".to_string());
     Some(format!("frus = {{ {} }}", kept.join(", ")))
+}
+
+/// Whether a manifest's path is absolute, on whatever system reads it: `/…`, a drive (`D:\…`,
+/// `D:/…`) or a share (`\\host\…`). None of them is made relative to the crate.
+fn is_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive || path.starts_with('/') || path.starts_with("\\\\") || Path::new(path).is_absolute()
 }
 
 /// The text of a TOML string as the manifest writes it: a basic string (`"D:\\apps"`, its
@@ -871,6 +882,21 @@ mod tests {
         ];
         for (manifest, expected) in cases {
             assert_eq!(frus_dependency(manifest).as_deref(), expected, "{manifest}");
+        }
+    }
+
+    #[test]
+    fn absolute_paths_are_told_on_every_system() {
+        for path in [
+            "/opt/frus",
+            "D:\\src\\frus",
+            "d:/src/frus",
+            "\\\\host\\frus",
+        ] {
+            assert!(is_absolute(path), "{path}");
+        }
+        for path in ["../frus", "..\\frus", "crates/frus", "D:frus", ""] {
+            assert!(!is_absolute(path), "{path}");
         }
     }
 
