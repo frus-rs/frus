@@ -9336,6 +9336,30 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             } else {
                 progress
             };
+            // **The sub-screen the overlay opens in** (milestone 1020): on a foldable with a
+            // hinge, or half opened, a dialog or a sheet goes in the top-start sub-screen
+            // and a menu at a point in the one nearest that point, never across the
+            // feature. Only a feature that obstructs the screen moves anything: on a screen
+            // in one piece, or one described with no size (a test's), it is the window.
+            let splits = full
+                .display_features
+                .iter()
+                .any(crate::DisplayFeature::obstructs);
+            let split = if splits {
+                crate::displayfeature::sub_screen(&full, None, self.rtl()).intersect(window)
+            } else {
+                window
+            };
+            let near = |point: Point| {
+                if !splits {
+                    return window;
+                }
+                let screens = crate::displayfeature::sub_screens_in_bounds(
+                    window,
+                    crate::displayfeature::avoid_bounds(&full),
+                );
+                crate::displayfeature::sub_screen_nearest_centre(&screens, point, window)
+            };
             // The content's natural size. A drawer (`Left`) is constrained in height to the
             // window (so its `Percent(1.0)` panel unfolds) with a free width; the other
             // overlays take their natural size.
@@ -9356,6 +9380,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     [false, true],
                     [true, false],
                 )
+            } else if placement == Placement::Bottom {
+                // A sheet is as wide as its sub-screen.
+                Constraints::scroll(split.width, self.available.height, free_x, free_y)
             } else {
                 Constraints::scroll(self.available.width, self.available.height, free_x, free_y)
             };
@@ -9392,7 +9419,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             // own would otherwise outrank the room and spill off both edges as before.
             let fills_window = is_window(Size::new(size.width, size.height), self.available);
             let bounds = if placement == Placement::Center && !fills_window {
-                crate::contextmenu::safe_window(window, full.safe())
+                crate::contextmenu::safe_window(window, full.safe()).intersect(split)
             } else {
                 window
             };
@@ -9497,7 +9524,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Placement::Right => (from_right, 0.0),
                 // The sheet slides up from the bottom: its bottom edge stays flush with the
                 // window, offset downwards by `(1-progress)·height`.
-                Placement::Bottom => (0.0, self.available.height - progress * size.height),
+                Placement::Bottom => (split.x, split.y + split.height - progress * size.height),
                 // Above the gesture bar and the navigation bar, whatever the page under it did
                 // with them.
                 // Its bottom-end corner on the anchor's: in RTL the end is the left.
@@ -9527,7 +9554,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Placement::Pointer => crate::contextmenu::place_at_point(
                     Point::new(anchor.x, anchor.y),
                     Size::new(size.width, size.height),
-                    crate::contextmenu::safe_window(window, full.safe()),
+                    crate::contextmenu::safe_window(window, full.safe())
+                        .intersect(near(Point::new(anchor.x, anchor.y))),
                     self.rtl(),
                 ),
                 // The Apple-style pull-down menu, where the reference puts it (milestone 995),
@@ -9535,7 +9563,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 Placement::PullDown => crate::cupertinomenu::place(
                     anchor,
                     Size::new(size.width, size.height),
-                    crate::contextmenu::safe_window(window, full.safe()),
+                    crate::contextmenu::safe_window(window, full.safe()).intersect(near(
+                        Point::new(
+                            anchor.x + anchor.width * 0.5,
+                            anchor.y + anchor.height * 0.5,
+                        ),
+                    )),
                 ),
             };
 

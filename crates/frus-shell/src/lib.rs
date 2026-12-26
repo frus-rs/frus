@@ -284,6 +284,8 @@ mod hot;
 mod dev;
 // What the keys of `frus run` ask a running application, on every platform.
 mod dev_commands;
+/// What splits the screen: a foldable's hinge or fold, and the cut-outs (milestone 1020).
+mod display_features;
 mod remote;
 /// The async runtime: one executor and a reactor, shared by every asynchronous
 /// effect. Native only — on the Web the browser is the runtime.

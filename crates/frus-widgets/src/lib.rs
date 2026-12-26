@@ -163,6 +163,7 @@ mod kbd;
 // Milestone 809: overlays and panels.
 mod commandpalette;
 mod contextmenu;
+mod displayfeature;
 mod hovercard;
 mod keepalive;
 mod keyboarddismiss;
@@ -594,6 +595,11 @@ macro_rules! plain {
 #[cfg(feature = "images")]
 pub use animated_image::AnimatedImage;
 pub use cornerbanner::{Banner, BannerLocation};
+pub use displayfeature::{
+    avoid_bounds, closest_sub_screen, sub_screen, sub_screens_in_bounds, DisplayFeature,
+    DisplayFeatureState, DisplayFeatureSubScreen, DisplayFeatureType, DisplayFeatures,
+    MAX_DISPLAY_FEATURES,
+};
 pub use expandicon::ExpandIcon;
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
@@ -663,8 +669,8 @@ pub use memory::{take_gpu_trim, trim_caches};
 pub use menu::{MenuItem, PopupMenuButton};
 pub use menubar::{MenuBar, MenuPath, SubmenuButton};
 pub use mnemonic::{
-    mnemonics_in_use, mnemonics_shown, set_mnemonics_shown, strip_mnemonic_markers,
-    MnemonicVisibility,
+    mnemonics_in_use, mnemonics_shown, set_mnemonics_apple_keyboard, set_mnemonics_shown,
+    strip_mnemonic_markers, MnemonicVisibility,
 };
 pub use motion::MotionTheme;
 pub use motionpatterns::{

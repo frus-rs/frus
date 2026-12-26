@@ -23,6 +23,27 @@ thread_local! {
     static SHOWN: Cell<bool> = const { Cell::new(false) };
     /// Whether a mnemonic was ever built: the shell only rebuilds on Alt when one was.
     static USED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the shell reads the keyboard as an Apple one, when it said so; the
+    /// machine's keyboard otherwise.
+    static APPLE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Tells the menus whether the shell reads the keyboard as an **Apple** one, which has no
+/// mnemonics. The machine's keyboard decides until this is called: the shell calls it when
+/// it is told otherwise, as a test's shell is, so that a test reads the same on every
+/// machine. An application has no reason to.
+#[inline(never)]
+pub fn set_mnemonics_apple_keyboard(apple: bool) {
+    APPLE.with(|cell| cell.set(Some(apple)));
+}
+
+/// Whether the keyboard is an Apple one, as [`set_mnemonics_apple_keyboard`] said or the
+/// machine's otherwise.
+#[inline(never)]
+fn apple_keyboard() -> bool {
+    APPLE
+        .with(Cell::get)
+        .unwrap_or_else(|| crate::keyboard_platform().is_apple())
 }
 
 /// Tells the menus whether **Alt is held**, so that their mnemonics are underlined. The shell
@@ -86,7 +107,7 @@ pub(crate) struct Mnemonic {
 pub(crate) fn parse(label: &str, visibility: MnemonicVisibility) -> (String, Option<Mnemonic>) {
     let (shown, found) = strip(label);
     let mnemonic = found
-        .filter(|_| !crate::keyboard_platform().is_apple())
+        .filter(|_| !apple_keyboard())
         .map(|(index, letter)| Mnemonic {
             index,
             letter,
