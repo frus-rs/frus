@@ -267,6 +267,7 @@ impl<Msg: Clone + 'static> ContextMenu<Msg> {
             &on_path,
             &across,
             &self.menus,
+            None,
             PanelKind::Context,
         );
         self.children.push(menu);

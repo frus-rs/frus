@@ -691,6 +691,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         &[]
     }
 
+    /// The **Alt+letter mnemonics** this widget answers wherever the focus is in its window
+    /// (milestone 1008): a menu bar's, Alt+F for `&File`. Asked after every other binding,
+    /// and never on an Apple keyboard, which has no mnemonics.
+    fn alt_mnemonics(&self) -> &[(char, Msg)] {
+        &[]
+    }
+
     /// Intents this subtree **watches** without answering — see
     /// [`crate::ActionListener`].
     fn action_listeners(&self) -> &[(crate::shortcuts::Intent, Msg)] {
@@ -2639,6 +2646,10 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
 
     fn shortcut_callbacks(&self) -> &[(crate::shortcuts::KeyStroke, Msg)] {
         (**self).shortcut_callbacks()
+    }
+
+    fn alt_mnemonics(&self) -> &[(char, Msg)] {
+        (**self).alt_mnemonics()
     }
 
     fn action_bindings(&self) -> &[(crate::shortcuts::Intent, Msg)] {

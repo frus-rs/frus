@@ -22,6 +22,7 @@ use frus_layout::{Align, Dimension, FlexDirection, Style};
 
 use crate::interaction::Status;
 use crate::menu::{menu_panel, MenuItem, PanelKind, PanelStyle, RowKeys, RowLook};
+use crate::mnemonic::{Mnemonic, MnemonicVisibility};
 use crate::portal::{OverlayPortal, Placement};
 use crate::theme::Theme;
 use crate::widget::Widget;
@@ -265,6 +266,10 @@ pub struct MenuBar<Msg = crate::callback::Callback> {
     menus: Vec<SubmenuButton<Msg>>,
     style: BarStyle,
     children: Vec<Box<dyn Widget<Msg>>>,
+    /// When the mnemonics are underlined (milestone 1008).
+    mnemonics: MnemonicVisibility,
+    /// Alt and each menu's letter, and the path that opens it.
+    alt: Vec<(char, Msg)>,
 }
 
 impl<Msg: Clone + 'static> MenuBar<Msg> {
@@ -280,13 +285,40 @@ impl<Msg: Clone + 'static> MenuBar<Msg> {
             menus: Vec::new(),
             style: BarStyle::default(),
             children: Vec::new(),
+            mnemonics: MnemonicVisibility::default(),
+            alt: Vec::new(),
         }
     }
 
     /// Builds the words again, so that a style said after the menus reaches them.
     fn rebuilt(mut self) -> Self {
         self.children = (0..self.menus.len()).map(|i| self.word(i)).collect();
+        self.alt = self.alt_letters();
         self
+    }
+
+    /// Each enabled menu's mnemonic, and the path that opens it.
+    fn alt_letters(&self) -> Vec<(char, Msg)> {
+        self.menus
+            .iter()
+            .enumerate()
+            .filter(|(_, menu)| menu.enabled)
+            .filter_map(|(i, menu)| {
+                let (_, mnemonic) = crate::mnemonic::parse(&menu.label, self.mnemonics);
+                mnemonic.map(|m| (m.letter, (self.on_path)(MenuPath::closed().opened(0, i))))
+            })
+            .collect()
+    }
+
+    /// **When the menus' mnemonics are underlined** (milestone 1008): while Alt is held by
+    /// default, or always, or never. A label marks its mnemonic with an `&` before the
+    /// letter, `"&File"`; Alt and the letter open the menu, and the letter alone chooses a
+    /// row of an open menu, with Alt or without. `&&` is an ampersand. An Apple keyboard has
+    /// no mnemonics: the markers are taken out, and nothing is underlined or bound.
+    #[must_use]
+    pub fn mnemonics(mut self, visibility: MnemonicVisibility) -> Self {
+        self.mnemonics = visibility;
+        self.rebuilt()
     }
 
     /// The height the caller gave the bar, if any.
@@ -373,8 +405,7 @@ impl<Msg: Clone + 'static> MenuBar<Msg> {
         self.menus.push(menu);
         // Built again whole: the arrows on each word and row name the menus beside it, and
         // a menu added last is beside the first.
-        self.children = (0..self.menus.len()).map(|i| self.word(i)).collect();
-        self
+        self.rebuilt()
     }
 
     /// The enabled menu `step` places along from `index`, round the ends; `None` when
@@ -405,9 +436,11 @@ impl<Msg: Clone + 'static> MenuBar<Msg> {
                 .flatten()
                 .map(|i| on_path(self.path.opened(0, i)))
         };
+        let (label, mnemonic) = crate::mnemonic::parse(&menu.label, self.mnemonics);
         let word = on_enter(
             Box::new(BarButton {
-                label: menu.label.clone(),
+                label,
+                mnemonic,
                 style: self.style,
                 open,
                 enabled: menu.enabled,
@@ -440,6 +473,7 @@ impl<Msg: Clone + 'static> MenuBar<Msg> {
             on_path,
             &across,
             &self.style.menus,
+            Some(self.mnemonics),
             PanelKind::Bar,
         );
         Box::new(
@@ -457,6 +491,7 @@ pub(crate) struct Across<Msg> {
 }
 
 /// The panel of the menu open at `level`, with the submenu open in it, if any.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn panel<Msg: Clone + 'static>(
     entries: &[Entry<Msg>],
     level: usize,
@@ -464,6 +499,7 @@ pub(crate) fn panel<Msg: Clone + 'static>(
     on_path: &OnPath<Msg>,
     across: &Across<Msg>,
     menus: &crate::MenuTheme,
+    mnemonics: Option<MnemonicVisibility>,
     kind: PanelKind,
 ) -> Box<dyn Widget<Msg>> {
     // The first row that can be used takes the focus when the menu opens, so the arrows
@@ -480,7 +516,7 @@ pub(crate) fn panel<Msg: Clone + 'static>(
         across.previous.clone()
     };
     // The rows as the popup menu builds them: a submenu's is a row that opens it.
-    let items: Vec<MenuItem<Msg>> = entries
+    let mut items: Vec<MenuItem<Msg>> = entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
@@ -507,10 +543,27 @@ pub(crate) fn panel<Msg: Clone + 'static>(
                 // Escape closes this menu, and the ones open from it, and no more.
                 escape: Some(on_path(path.truncated(level - 1))),
                 autofocus: Some(index) == first,
+                // A menu bar's rows take their mnemonics out of their labels
+                // (milestone 1008); the menu's letters are handed to them below.
+                mnemonic: mnemonics.and_then(|visibility| row.take_mnemonic(visibility)),
+                letters: None,
             };
             row
         })
         .collect();
+    // Every row's letter, and what it sends: a letter typed on any row of the menu chooses
+    // the row it marks.
+    let letters: Vec<(char, Msg)> = items
+        .iter()
+        .filter(|row| row.is_action())
+        .filter_map(|row| Some((row.keys.mnemonic?.letter, row.action_message()?)))
+        .collect();
+    if !letters.is_empty() {
+        let letters = Rc::new(letters);
+        for row in &mut items {
+            row.keys.letters = Some(letters.clone());
+        }
+    }
     let decorate = |index: usize, row: Box<dyn Widget<Msg>>| -> Box<dyn Widget<Msg>> {
         match &entries[index] {
             Entry::Submenu(sub) if sub.enabled => {
@@ -519,7 +572,16 @@ pub(crate) fn panel<Msg: Clone + 'static>(
                 // In a portal open or shut, as the word on the bar is.
                 let portal = OverlayPortal::new_boxed(on_enter(row, hover));
                 if open {
-                    let inner = panel(&sub.entries, level + 1, path, on_path, across, menus, kind);
+                    let inner = panel(
+                        &sub.entries,
+                        level + 1,
+                        path,
+                        on_path,
+                        across,
+                        menus,
+                        mnemonics,
+                        kind,
+                    );
                     Box::new(portal.overlay_boxed(inner, Placement::Beside))
                 } else {
                     Box::new(portal)
@@ -577,6 +639,8 @@ fn on_enter<Msg: Clone + 'static>(
 /// A menu's word on the bar.
 struct BarButton<Msg> {
     label: String,
+    /// The label's mnemonic, underlined (milestone 1008).
+    mnemonic: Option<Mnemonic>,
     style: BarStyle,
     open: bool,
     enabled: bool,
@@ -655,12 +719,9 @@ impl<Msg: Clone> Widget<Msg> for BarButton<Msg> {
             crate::disabled::disabled_content(theme)
         };
         let y = bounds.y + (bounds.height - style.line_height()) * 0.5;
-        scene.text(
-            Point::new(bounds.x + look.item_padding.left, y),
-            self.label.clone(),
-            &style,
-            ink.fade(o),
-        );
+        let x = bounds.x + look.item_padding.left;
+        scene.text(Point::new(x, y), self.label.clone(), &style, ink.fade(o));
+        crate::mnemonic::underline(scene, &self.label, self.mnemonic, x, y, &style, ink.fade(o));
     }
 
     fn on_click(&self) -> Option<Msg> {
@@ -754,6 +815,10 @@ impl<Msg: Clone> Widget<Msg> for MenuBar<Msg> {
             horizontal: true,
             vertical: false,
         }
+    }
+
+    fn alt_mnemonics(&self) -> &[(char, Msg)] {
+        &self.alt
     }
 
     fn debug_name(&self) -> &'static str {

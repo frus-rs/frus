@@ -3583,6 +3583,20 @@ impl<A: Application> App<A> {
     /// new `MediaQuery::platform_brightness`, which moves the theme of an application
     /// that follows the system, and the application hears of it once per change: not for
     /// the first reading, which is where it started rather than a switch.
+    /// The modifier keys held now. Alt alone shows the menus' mnemonics (milestone 1008):
+    /// the interface is built again when it is pressed or let go, if a menu has one.
+    fn modifiers_changed(&mut self, ctrl: bool, shift: bool, alt: bool, meta: bool) {
+        (self.ctrl, self.shift, self.alt, self.meta) = (ctrl, shift, alt, meta);
+        let shown = alt && !ctrl && !meta && !self.keyboard().is_apple();
+        if shown != frus_widgets::mnemonics_shown() {
+            frus_widgets::set_mnemonics_shown(shown);
+            if frus_widgets::mnemonics_in_use() {
+                self.win.build_dirty = true;
+                self.request_redraw();
+            }
+        }
+    }
+
     fn platform_brightness_changed(&mut self, brightness: frus_widgets::Brightness) {
         let heard = self.heard_brightness.replace(brightness);
         if heard.is_some_and(|was| was != brightness) {
@@ -4326,10 +4340,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
 
             WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();
-                self.shift = state.shift_key();
-                self.ctrl = state.control_key();
-                self.alt = state.alt_key();
-                self.meta = state.super_key();
+                self.modifiers_changed(
+                    state.control_key(),
+                    state.shift_key(),
+                    state.alt_key(),
+                    state.super_key(),
+                );
             }
 
             WindowEvent::MouseInput {
@@ -16139,6 +16155,27 @@ pub mod testing {
             true
         }
 
+        /// The rectangles the last frame drew, into the layers.
+        #[cfg(test)]
+        pub(crate) fn rects(&self) -> Vec<Rect> {
+            fn collect(primitives: &[frus_widgets::Primitive], out: &mut Vec<Rect>) {
+                for p in primitives {
+                    match p {
+                        frus_widgets::Primitive::Rect { rect, .. } => out.push(*rect),
+                        frus_widgets::Primitive::Layer { primitives, .. } => {
+                            collect(primitives, out)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            if let Some(ui) = self.shell.win.ui.as_ref() {
+                collect(ui.scene().primitives(), &mut out);
+            }
+            out
+        }
+
         /// The application, as the shell holds it.
         pub fn app(&self) -> &A {
             &self.shell.app
@@ -16410,8 +16447,7 @@ pub mod testing {
         /// Holds the modifier keys — or lets them go — for the presses and clicks that follow
         /// (milestone 855): a click with Shift or Ctrl held.
         pub fn hold_modifiers(&mut self, ctrl: bool, shift: bool, alt: bool, meta: bool) {
-            let s = &mut self.shell;
-            (s.ctrl, s.shift, s.alt, s.meta) = (ctrl, shift, alt, meta);
+            self.shell.modifiers_changed(ctrl, shift, alt, meta);
         }
 
         /// Escape, as the keyboard delivers it.
@@ -24313,5 +24349,222 @@ mod debug_layer_asks_tests {
         performance.set(false);
         shell.follow_app_debug_asks();
         assert!(!shell.debug.performance && !shell.frame_stats.enabled());
+    }
+}
+
+#[cfg(test)]
+mod mnemonic_tests {
+    use super::testing::Driver;
+    use crate::{Application, Command};
+    use frus_widgets::{
+        Button, Column, KeyStroke, MenuBar, MenuItem, MenuPath, MnemonicVisibility, ShortcutKey,
+        SubmenuButton, Theme, Widget, WindowMenuBar,
+    };
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Msg {
+        Menu(MenuPath),
+        Picked(&'static str),
+    }
+
+    /// &File: &New, Open &recent ▸ (&notes.txt, todo.md), &Quit; &Edit: Undo; a button
+    /// under the bar holding the focus.
+    #[derive(Default)]
+    struct Editor {
+        menu: MenuPath,
+        picked: Option<&'static str>,
+        always: bool,
+        /// In a window's menu bar rather than a column.
+        window: bool,
+    }
+
+    impl Application for Editor {
+        type Message = Msg;
+
+        fn update(&mut self, message: Msg) -> Command<Msg> {
+            match message {
+                Msg::Menu(path) => self.menu = path,
+                Msg::Picked(what) => {
+                    self.picked = Some(what);
+                    self.menu = MenuPath::closed();
+                }
+            }
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<Msg>> {
+            let bar = MenuBar::new(&self.menu, Msg::Menu)
+                .menu(
+                    SubmenuButton::new("&File")
+                        .item(MenuItem::new("&New", Msg::Picked("new")))
+                        .submenu(
+                            SubmenuButton::new("Open &recent")
+                                .item(MenuItem::new("&notes.txt", Msg::Picked("notes")))
+                                .item(MenuItem::new("todo.md", Msg::Picked("todo"))),
+                        )
+                        .item(MenuItem::new("&Quit", Msg::Picked("quit"))),
+                )
+                .menu(SubmenuButton::new("&Edit").item(MenuItem::new("Undo", Msg::Picked("undo"))))
+                .mnemonics(if self.always {
+                    MnemonicVisibility::Always
+                } else {
+                    MnemonicVisibility::WhileAlt
+                });
+            let body = Button::new("Body").on_press(Msg::Picked("body"));
+            if self.window {
+                return Box::new(WindowMenuBar::new(bar, body));
+            }
+            Box::new(Column::new().child(bar).child(body))
+        }
+    }
+
+    fn alt(letter: char) -> KeyStroke {
+        KeyStroke {
+            alt: true,
+            ..KeyStroke::new(ShortcutKey::Char(letter))
+        }
+    }
+
+    fn editor(always: bool) -> Driver<Editor> {
+        let mut d = Driver::new(
+            Editor {
+                always,
+                ..Editor::default()
+            },
+            600.0,
+            400.0,
+        );
+        d.run(0.1);
+        d
+    }
+
+    /// **Alt and a menu's letter open it from anywhere**, a letter then chooses a row of the
+    /// open menu, with Alt or without, and a submenu's letter opens it.
+    #[test]
+    fn alt_and_a_letter_open_a_menu_and_a_letter_chooses_a_row() {
+        let mut d = editor(false);
+        // The focus on the body, past the bar's two words.
+        for _ in 0..3 {
+            d.key(KeyStroke::new(ShortcutKey::Tab));
+            d.run(0.1);
+        }
+        assert!(d.focused().is_some());
+
+        d.key(alt('f'));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![0]),
+            "Alt+F opens File"
+        );
+
+        d.key(KeyStroke::new(ShortcutKey::Char('r')));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![0, 1]),
+            "R opens Open recent"
+        );
+        d.key(alt('n'));
+        d.run(0.1);
+        assert_eq!(d.app().picked, Some("notes"), "Alt+N picks notes.txt in it");
+
+        d.key(alt('E'));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![1]),
+            "Alt+E opens Edit"
+        );
+        d.key(KeyStroke::new(ShortcutKey::Char('q')));
+        d.run(0.1);
+        assert_eq!(d.app().picked, Some("notes"), "Edit has no Q");
+    }
+
+    /// **The same in a window's menu bar**: Alt and the letter open the menu, from the
+    /// page under the bar.
+    #[test]
+    fn a_window_menu_bar_answers_its_mnemonics_too() {
+        let mut d = Driver::new(
+            Editor {
+                window: true,
+                ..Editor::default()
+            },
+            600.0,
+            400.0,
+        );
+        d.run(0.1);
+        assert!(d.texts().iter().any(|(text, _)| text == "File"));
+        d.key(alt('e'));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![1]),
+            "Alt+E opens Edit"
+        );
+        d.key(KeyStroke::new(ShortcutKey::Char('f')));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![1]),
+            "Edit has no F row"
+        );
+        d.key(alt('f'));
+        d.run(0.1);
+        assert_eq!(
+            d.app().menu,
+            MenuPath::from_indices(vec![0]),
+            "Alt+F moves to File"
+        );
+    }
+
+    /// A letter no menu marks opens nothing, and Ctrl+Alt is not Alt: it is AltGr on Windows.
+    #[test]
+    fn only_alt_and_a_marked_letter_open_a_menu() {
+        let mut d = editor(false);
+        d.key(alt('x'));
+        d.run(0.1);
+        assert!(!d.app().menu.is_open());
+        d.key(KeyStroke {
+            ctrl: true,
+            ..alt('f')
+        });
+        d.run(0.1);
+        assert!(!d.app().menu.is_open());
+    }
+
+    /// **The markers are not drawn, and the letter is underlined while Alt is held**, or
+    /// always when the bar says so.
+    #[test]
+    fn the_letter_is_underlined_while_alt_is_held() {
+        let underlined = |d: &Driver<Editor>| {
+            let (_, word) = d
+                .texts()
+                .into_iter()
+                .find(|(text, _)| text == "File")
+                .expect("the word, without its marker");
+            // A text's box is its position here: the line sits under the first letter, the
+            // F, narrower than a letter is high.
+            d.rects().into_iter().any(|r| {
+                r.height <= 2.0
+                    && r.width > 0.0
+                    && r.width < 13.0
+                    && (r.x - word.x).abs() < 1.0
+                    && r.y > word.y
+                    && r.y < word.y + 20.0
+            })
+        };
+        let mut d = editor(false);
+        assert!(!d.texts().iter().any(|(text, _)| text.contains('&')));
+        assert!(!underlined(&d));
+        d.hold_modifiers(false, false, true, false);
+        d.run(0.1);
+        assert!(underlined(&d), "Alt held: {:?} {:?}", d.texts(), d.rects());
+        d.hold_modifiers(false, false, false, false);
+        d.run(0.1);
+        assert!(!underlined(&d), "Alt let go");
+
+        let d = editor(true);
+        assert!(underlined(&d), "always");
     }
 }

@@ -13,6 +13,11 @@ any release may break.
 
 ## [Unreleased]
 
+- **Alt-key mnemonics in a menu bar** (J1008, #602). A `MenuBar` label marks its letter with
+  `&` (`"&File"`): Alt and the letter open the menu from anywhere in the window, a letter
+  chooses a row of an open menu, and the letter is underlined while Alt is held, or always
+  or never (`MenuBar::mnemonics`). An Apple keyboard has none.
+
 ## [0.9.0] - 2026-12-25
 
 A quicker first start, an application's settings read from `.env` files with nothing to write by

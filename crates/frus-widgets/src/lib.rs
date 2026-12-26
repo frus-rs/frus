@@ -190,7 +190,9 @@ mod mediascope;
 mod memory;
 mod menu;
 mod menubar;
+// Alt+letter menu mnemonics (milestone 1008).
 mod messenger;
+mod mnemonic;
 #[cfg(test)]
 mod modal_cover_tests;
 mod navbar;
@@ -660,6 +662,10 @@ pub use mediascope::MediaScope;
 pub use memory::{take_gpu_trim, trim_caches};
 pub use menu::{MenuItem, PopupMenuButton};
 pub use menubar::{MenuBar, MenuPath, SubmenuButton};
+pub use mnemonic::{
+    mnemonics_in_use, mnemonics_shown, set_mnemonics_shown, strip_mnemonic_markers,
+    MnemonicVisibility,
+};
 pub use motion::MotionTheme;
 pub use motionpatterns::{
     container_transform, ContainerColors, ContainerFrame, ContainerTransitionType, MotionPattern,

@@ -252,6 +252,11 @@ pub(crate) struct RowKeys<Msg> {
     /// What Escape sends from the row: a menu bar's closes the row's own menu and no more.
     pub(crate) escape: Option<Msg>,
     pub(crate) autofocus: bool,
+    /// The row's own mnemonic, underlined in its label (milestone 1008).
+    pub(crate) mnemonic: Option<crate::mnemonic::Mnemonic>,
+    /// Every mnemonic of the row's menu and what it sends: a letter typed on any row of
+    /// the menu, with Alt or without, chooses the row it marks.
+    pub(crate) letters: Option<Rc<Vec<(char, Msg)>>>,
 }
 
 impl<Msg> Default for RowKeys<Msg> {
@@ -261,6 +266,8 @@ impl<Msg> Default for RowKeys<Msg> {
             right: None,
             escape: None,
             autofocus: false,
+            mnemonic: None,
+            letters: None,
         }
     }
 }
@@ -419,7 +426,7 @@ impl<Msg> Item<Msg> {
     }
 }
 
-impl<Msg: Clone> Widget<Msg> for Item<Msg> {
+impl<Msg: Clone + 'static> Widget<Msg> for Item<Msg> {
     fn style(&self) -> Style {
         self.sizing(None)
     }
@@ -505,9 +512,14 @@ impl<Msg: Clone> Widget<Msg> for Item<Msg> {
             } else {
                 0.0
             };
-            scene.text(
-                Point::new(at(bounds.x + pad.left + self.lead_room(), width), ty),
-                label.clone(),
+            let x = at(bounds.x + pad.left + self.lead_room(), width);
+            scene.text(Point::new(x, ty), label.clone(), &style, ink.fade(o));
+            crate::mnemonic::underline(
+                scene,
+                label,
+                self.keys.mnemonic,
+                x,
+                ty,
                 &style,
                 ink.fade(o),
             );
@@ -558,6 +570,24 @@ impl<Msg: Clone> Widget<Msg> for Item<Msg> {
 
     fn autofocus(&self) -> bool {
         self.enabled && self.keys.autofocus
+    }
+
+    /// A letter typed on a row of a menu bar's menu chooses the row it marks, with Alt or
+    /// without (milestone 1008).
+    fn on_row_key(&self) -> Option<crate::rowkeys::RowKeyHandler<Msg>> {
+        let letters = self.keys.letters.clone()?;
+        Some(Rc::new(move |key: crate::rowkeys::RowKey| {
+            let crate::ShortcutKey::Char(typed) = key.stroke.key else {
+                return None;
+            };
+            if key.stroke.ctrl || key.stroke.meta || key.keyboard.is_apple() {
+                return None;
+            }
+            letters
+                .iter()
+                .find(|(c, _)| c.to_lowercase().eq(typed.to_lowercase()))
+                .map(|(_, msg)| crate::rowkeys::RowKeyAnswer::taken().send(Some(msg.clone())))
+        }))
     }
 
     fn on_key(&self, key: &crate::interaction::Key) -> crate::interaction::KeyResponse<Msg> {
@@ -1002,6 +1032,26 @@ impl<Msg> MenuItem<Msg> {
     /// Whether the row is an action that can be used: not a rule, not disabled.
     pub(crate) fn is_action(&self) -> bool {
         self.message.is_some() && self.enabled
+    }
+
+    /// What pressing the row sends, if anything.
+    pub(crate) fn action_message(&self) -> Option<Msg>
+    where
+        Msg: Clone,
+    {
+        self.message.clone()
+    }
+
+    /// Takes the mnemonic marker out of the row's label, and gives its mnemonic
+    /// (milestone 1008).
+    pub(crate) fn take_mnemonic(
+        &mut self,
+        visibility: crate::mnemonic::MnemonicVisibility,
+    ) -> Option<crate::mnemonic::Mnemonic> {
+        let label = self.label.as_mut()?;
+        let (shown, mnemonic) = crate::mnemonic::parse(label, visibility);
+        *label = shown;
+        mnemonic
     }
 
     /// The same row again, for a menu built twice (milestone 603).
