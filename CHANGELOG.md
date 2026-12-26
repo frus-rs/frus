@@ -73,6 +73,11 @@ any release may break.
   `.env.stage` and `.env.stg` are read for a flavor `staging`. Fixed: `frus env check`
   passed a `usize` or `isize` value that does not fit the 32-bit targets.
 
+- **Alt-key mnemonics in a menu bar** (J1008, #602). A `MenuBar` label marks its letter with
+  `&` (`"&File"`): Alt and the letter open the menu from anywhere in the window, a letter
+  chooses a row of an open menu, and the letter is underlined while Alt is held, or always
+  or never (`MenuBar::mnemonics`). An Apple keyboard has none.
+
 - **The performance panel and a semantics view, from the application** (J1007, #603).
   `Application::show_performance_overlay()` shows the performance panel without `frus run`.
   `Application::show_semantics_debugger()`, `A` in `frus run` and DevTools' `semanticsDebugger`

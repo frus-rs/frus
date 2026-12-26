@@ -1061,6 +1061,8 @@ struct Scope<Msg> {
     callbacks: Vec<(KeyStroke, Msg)>,
     actions: Vec<(Intent, Msg)>,
     listeners: Vec<(Intent, Msg)>,
+    /// The Alt+letter mnemonics this subtree answers wherever the focus is (milestone 1008).
+    mnemonics: Vec<(char, Msg)>,
     /// The focus stops this subtree contains, as indices into `focusables`.
     range: std::ops::Range<usize>,
 }
@@ -2312,6 +2314,22 @@ impl<Msg: Clone> Ui<Msg> {
                 }
             }
             return (out, Some(*intent));
+        }
+        // The Alt+letter mnemonics last, wherever the focus is: a binding of the
+        // application's own on the same keys wins (milestone 1008).
+        if let crate::ShortcutKey::Char(letter) = stroke.key {
+            let alt_only = stroke.alt && !stroke.ctrl && !stroke.meta && !stroke.primary;
+            if alt_only && !keyboard.is_apple() {
+                let same = |c: &char| c.to_lowercase().eq(letter.to_lowercase());
+                if let Some(msg) = self
+                    .scopes
+                    .iter()
+                    .find_map(|s| s.mnemonics.iter().find(|(c, _)| same(c)))
+                    .map(|(_, m)| m.clone())
+                {
+                    out.push(msg);
+                }
+            }
         }
         (out, None)
     }
@@ -5541,7 +5559,12 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         let (strokes, callbacks) = (widget.shortcut_bindings(), widget.shortcut_callbacks());
         let (actions, listeners) = (widget.action_bindings(), widget.action_listeners());
-        if strokes.is_empty() && callbacks.is_empty() && actions.is_empty() && listeners.is_empty()
+        let mnemonics = widget.alt_mnemonics();
+        if strokes.is_empty()
+            && callbacks.is_empty()
+            && actions.is_empty()
+            && listeners.is_empty()
+            && mnemonics.is_empty()
         {
             return;
         }
@@ -5550,6 +5573,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             callbacks: callbacks.to_vec(),
             actions: actions.to_vec(),
             listeners: listeners.to_vec(),
+            mnemonics: mnemonics.to_vec(),
             range,
         });
     }

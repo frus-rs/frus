@@ -471,6 +471,10 @@ macro_rules! forward_transparent {
                 self.inner.shortcut_callbacks()
             }
 
+            fn alt_mnemonics(&self) -> &[(char, Msg)] {
+                self.inner.alt_mnemonics()
+            }
+
             fn action_bindings(&self) -> &[($crate::shortcuts::Intent, Msg)] {
                 self.inner.action_bindings()
             }
