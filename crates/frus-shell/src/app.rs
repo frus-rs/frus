@@ -1763,6 +1763,7 @@ impl<A: Application> App<A> {
         // does not let several threads touch at once (a test run aborted on it).
         shell.clipboard = clip::Clipboard::in_memory();
         shell.apple_keys = false;
+        frus_widgets::set_mnemonics_apple_keyboard(false);
         shell
     }
 
@@ -16436,6 +16437,7 @@ pub mod testing {
         /// running it, so that a test reads the same on each.
         pub fn set_apple_keyboard(&mut self, apple: bool) {
             self.shell.apple_keys = apple;
+            frus_widgets::set_mnemonics_apple_keyboard(apple);
         }
 
         /// What the shell's clipboard holds as text — a driver's own, in memory.

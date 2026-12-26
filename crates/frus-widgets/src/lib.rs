@@ -663,8 +663,8 @@ pub use memory::{take_gpu_trim, trim_caches};
 pub use menu::{MenuItem, PopupMenuButton};
 pub use menubar::{MenuBar, MenuPath, SubmenuButton};
 pub use mnemonic::{
-    mnemonics_in_use, mnemonics_shown, set_mnemonics_shown, strip_mnemonic_markers,
-    MnemonicVisibility,
+    mnemonics_in_use, mnemonics_shown, set_mnemonics_apple_keyboard, set_mnemonics_shown,
+    strip_mnemonic_markers, MnemonicVisibility,
 };
 pub use motion::MotionTheme;
 pub use motionpatterns::{
