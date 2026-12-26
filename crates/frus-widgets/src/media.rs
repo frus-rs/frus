@@ -39,7 +39,7 @@
 
 use std::cell::Cell;
 
-use frus_core::{Insets, Orientation, Size, SizeClass, WindowInsets};
+use frus_core::{Insets, Orientation, Rect, Size, SizeClass, WindowInsets};
 
 /// A set of edges, as four independent flags — which sides of a box an operation
 /// applies to. Used by [`crate::SafeArea`] to pick the edges it insets, and by
@@ -390,6 +390,14 @@ pub struct MediaQuery {
     /// [`WindowMenuBar`](crate::WindowMenuBar) has a bar. Below the bar it is `None` again:
     /// the line is the bar's.
     pub title_bar: Option<crate::TitleBar>,
+    /// **What splits the screen** (milestone 1020): a foldable's hinge, its fold, and the
+    /// cut-outs, in the window's logical pixels — the reference's `displayFeatures`. Empty
+    /// on a screen in one piece, and on every platform that reports none.
+    ///
+    /// Dialogs and the other panels centred in the window open clear of a feature that
+    /// splits it, and [`TwoPane`](crate::TwoPane) splits on it; see
+    /// [`DisplayFeatureSubScreen`](crate::DisplayFeatureSubScreen) for content of one's own.
+    pub display_features: crate::DisplayFeatures,
 }
 
 impl MediaQuery {
@@ -406,6 +414,7 @@ impl MediaQuery {
         view_insets: Insets::ZERO,
         view_padding: Insets::ZERO,
         title_bar: None,
+        display_features: crate::DisplayFeatures::NONE,
         text_scaler: 1.0,
         platform_brightness: Brightness::Light,
         accessibility: Accessibility::NONE,
@@ -475,6 +484,44 @@ impl MediaQuery {
         self
     }
 
+    /// Sets what splits the screen (milestone 1020).
+    pub fn with_display_features(mut self, features: crate::DisplayFeatures) -> Self {
+        self.display_features = features;
+        self
+    }
+
+    /// **The description as content inside `sub_screen` sees it** — the reference's
+    /// `removeDisplayFeatures`: the features that do not overlap the sub-screen are dropped,
+    /// and the padding, the view padding and the view insets are taken off on the sides the
+    /// sub-screen does not reach. The size stays the window's. The whole window changes
+    /// nothing.
+    pub fn remove_display_features(mut self, sub_screen: Rect) -> Self {
+        if sub_screen == Rect::new(0.0, 0.0, self.size.width, self.size.height) {
+            return self;
+        }
+        let right = self.size.width - (sub_screen.x + sub_screen.width);
+        let bottom = self.size.height - (sub_screen.y + sub_screen.height);
+        let trim = |i: Insets| {
+            Insets::new(
+                (i.top - sub_screen.y).max(0.0),
+                (i.right - right).max(0.0),
+                (i.bottom - bottom).max(0.0),
+                (i.left - sub_screen.x).max(0.0),
+            )
+        };
+        self.padding = trim(self.padding);
+        self.view_padding = trim(self.view_padding);
+        self.view_insets = trim(self.view_insets);
+        let overlaps = |r: Rect| {
+            r.x < sub_screen.x + sub_screen.width
+                && sub_screen.x < r.x + r.width
+                && r.y < sub_screen.y + sub_screen.height
+                && sub_screen.y < r.y + r.height
+        };
+        self.display_features = self.display_features.filtered(|f| overlaps(f.bounds));
+        self
+    }
+
     /// Sets both kinds of inset at once, from what the shell reports.
     pub fn with_insets(mut self, insets: WindowInsets) -> Self {
         self.padding = insets.padding;
@@ -536,6 +583,14 @@ impl MediaQuery {
             for n in [insets.top, insets.right, insets.bottom, insets.left] {
                 n.to_bits().hash(hasher);
             }
+        }
+        // What splits the screen moves dialogs and panes (milestone 1020).
+        for f in &self.display_features {
+            for n in [f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height] {
+                n.to_bits().hash(hasher);
+            }
+            f.kind.hash(hasher);
+            f.state.hash(hasher);
         }
     }
 

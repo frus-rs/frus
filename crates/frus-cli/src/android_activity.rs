@@ -18,6 +18,10 @@
 //! the SDK's tools). An application whose manifest names an activity of its own
 //! (`[package.metadata.android.application.activity] name`) is left as it is; one built by hand
 //! with `cargo apk` runs in the native activity, as before.
+//!
+//! The manifest also declares the window manager's extensions as an optional library
+//! (milestone 1020): the system library a foldable's hinge and fold are read from. A device
+//! without it runs the application all the same.
 
 /// The class of frus's activity.
 pub(crate) const ACTIVITY: &str = "dev.frus.FrusActivity";
@@ -48,12 +52,38 @@ pub(crate) fn use_frus_activity(manifest: &str) -> Option<String> {
         new_tag = format!("{body} android:launchMode=\"singleTop\"{closing}");
     }
     let xml = format!("{}{new_tag}{}", &manifest[..start], &manifest[end..]);
-    Some(crate::android_pack::set_attribute(
+    Some(with_window_extensions(&crate::android_pack::set_attribute(
         &xml,
         "<application",
         "android:hasCode",
         "true",
-    ))
+    )))
+}
+
+/// The optional system library a foldable's hinge and fold are read from (milestone 1020).
+pub(crate) const WINDOW_EXTENSIONS: &str = "androidx.window.extensions";
+
+/// `manifest` declaring [`WINDOW_EXTENSIONS`] as an optional library, first in its
+/// application, unless it already names it.
+pub(crate) fn with_window_extensions(manifest: &str) -> String {
+    let named = format!("android:name=\"{WINDOW_EXTENSIONS}\"");
+    if manifest.contains(&named) {
+        return manifest.to_string();
+    }
+    let Some(start) = manifest.find("<application") else {
+        return manifest.to_string();
+    };
+    let Some(close) = manifest[start..].find('>').map(|i| start + i) else {
+        return manifest.to_string();
+    };
+    if manifest[..close].ends_with('/') {
+        return manifest.to_string();
+    }
+    format!(
+        "{}<uses-library {named} android:required=\"false\"/>{}",
+        &manifest[..=close],
+        &manifest[close + 1..]
+    )
 }
 
 /// Whether a manifest names frus's activity: its package must carry [`DEX`].
@@ -84,6 +114,9 @@ mod tests {
         assert!(patched.contains("android:configChanges=\"orientation|keyboardHidden\""));
         assert!(uses_frus_activity(&patched));
         assert!(!uses_frus_activity(WRITTEN));
+        // The window manager's extensions, optional, first in the application (milestone 1020).
+        assert!(patched.contains("android:label=\"app\"><uses-library android:name=\"androidx.window.extensions\" android:required=\"false\"/><activity"), "{patched}");
+        assert_eq!(with_window_extensions(&patched), patched);
         // Done once: asked again, nothing to change.
         assert_eq!(use_frus_activity(&patched), None);
     }

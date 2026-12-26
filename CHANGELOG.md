@@ -17,6 +17,12 @@ any release may break.
   `&` (`"&File"`): Alt and the letter open the menu from anywhere in the window, a letter
   chooses a row of an open menu, and the letter is underlined while Alt is held, or always
   or never (`MenuBar::mnemonics`). An Apple keyboard has none.
+- **A foldable's hinge and fold** (J1020, #594). `MediaQuery::display_features` carries what
+  splits the screen: the hinge, the fold and its posture, and the cut-outs, read on Android
+  from the window manager's extensions. A dialog, a bottom sheet or another centred panel
+  opens in one half, never across the hinge or a half-opened fold; a menu at a point opens
+  in the half nearest it; `TwoPane` puts one pane on each side. `DisplayFeatureSubScreen`
+  does the same for any content.
 
 ## [0.9.0] - 2026-12-25
 

@@ -4566,6 +4566,11 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         self.win.keyboard_settle = None;
                     }
                 }
+                // A hinge, a fold or a cut-out the platform reported since: built again for it
+                // (milestone 1020).
+                if crate::display_features::take_changed() {
+                    self.win.build_dirty = true;
+                }
                 if self.win.last_insets != insets {
                     if insets.view_insets.bottom > self.win.last_insets.view_insets.bottom {
                         self.win.reveal_after_keyboard = true;
@@ -6534,6 +6539,12 @@ impl<A: Application> App<A> {
             )
             .with_insets(self.win.last_insets)
             .with_title_bar(self.win.title_bar)
+            // A simulated device is in one piece; a real one may fold (milestone 1020).
+            .with_display_features(if self.win.simulated.is_some() {
+                frus_widgets::DisplayFeatures::NONE
+            } else {
+                crate::display_features::current(self.total_scale())
+            })
     }
 
     /// **Makes the window's caption light or dark as the top of the content is** (milestone

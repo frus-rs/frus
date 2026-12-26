@@ -41,7 +41,7 @@ use crate::widget::Widget;
 /// Where a [`MediaScope`]'s description comes from.
 enum Source {
     /// A description entire, ignoring what it inherits.
-    Data(MediaQuery),
+    Data(Box<MediaQuery>),
     /// A change applied to the description inherited from above.
     Tweak(Box<dyn Fn(&mut MediaQuery)>),
 }
@@ -60,7 +60,7 @@ impl<Msg> MediaScope<Msg> {
     /// of a page. Everything else wants [`tweak`](Self::tweak).
     pub fn new(media: MediaQuery, child: impl Widget<Msg> + 'static) -> Self {
         Self {
-            source: Source::Data(media),
+            source: Source::Data(Box::new(media)),
             inner: Box::new(child),
         }
     }
@@ -118,7 +118,7 @@ crate::transparent::forward_transparent!(MediaScope {
     /// nesting means when it is written out.
     fn media_override(&self, inherited: MediaQuery) -> Option<MediaQuery> {
         let mine = match &self.source {
-            Source::Data(media) => *media,
+            Source::Data(media) => **media,
             Source::Tweak(change) => {
                 let mut media = inherited;
                 change(&mut media);

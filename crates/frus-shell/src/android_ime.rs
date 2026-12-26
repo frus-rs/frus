@@ -160,6 +160,8 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     crate::ble_android::install(&mut env, &loader, &activity);
     // And NFC tags (milestone 934).
     crate::android_nfc::install(&mut env, &loader, &activity);
+    // And what splits the screen: a foldable's hinge or fold, the cut-outs (milestone 1020).
+    crate::display_features::install(&mut env, &loader, &activity);
     // And the system's memory signals (milestone 840).
     crate::memory_pressure::install(&mut env, &loader, &activity);
     // And the screen reader's view of the window (milestone 782).

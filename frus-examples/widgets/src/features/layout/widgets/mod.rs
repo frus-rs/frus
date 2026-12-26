@@ -8,6 +8,7 @@ pub mod baseline;
 pub mod constrained_box;
 pub mod container;
 pub mod custom_multi_child_layout;
+pub mod display_features;
 pub mod expanded;
 pub mod fitted_box;
 pub mod flex;
@@ -181,6 +182,13 @@ pub fn demos() -> Vec<Demo> {
             "A list and its detail side by side when wide, one at a time when narrow.",
             include_str!("two_pane.rs"),
             two_pane::example,
+        ),
+        Demo::new(
+            "display-features",
+            "Display features",
+            "A foldable's hinge and fold: dialogs open in one half, panes split on it.",
+            include_str!("display_features.rs"),
+            display_features::example,
         ),
         Demo::new(
             "placeholder",
