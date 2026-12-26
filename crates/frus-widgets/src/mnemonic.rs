@@ -27,17 +27,20 @@ thread_local! {
 
 /// Tells the menus whether **Alt is held**, so that their mnemonics are underlined. The shell
 /// calls it when the modifiers change; an application has no reason to.
+#[inline(never)]
 pub fn set_mnemonics_shown(shown: bool) {
     SHOWN.with(|cell| cell.set(shown));
 }
 
 /// Whether Alt is held, as [`set_mnemonics_shown`] last said.
+#[inline(never)]
 pub fn mnemonics_shown() -> bool {
     SHOWN.with(Cell::get)
 }
 
 /// Whether a menu with a mnemonic has been built: the shell builds the interface again when
 /// Alt is pressed or let go only then, so an application without them pays nothing.
+#[inline(never)]
 pub fn mnemonics_in_use() -> bool {
     USED.with(Cell::get)
 }
@@ -79,6 +82,7 @@ pub(crate) struct Mnemonic {
 
 /// `label` with its markers taken out, and its mnemonic, if it has one and the keyboard
 /// uses them. Marks the mnemonics as in use.
+#[inline(never)]
 pub(crate) fn parse(label: &str, visibility: MnemonicVisibility) -> (String, Option<Mnemonic>) {
     let (shown, found) = strip(label);
     let mnemonic = found
