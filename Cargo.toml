@@ -11,7 +11,7 @@ edition = "2021"
 # `url` ask for 1.88, and 1.87 refuses the lockfile before compiling anything. Raising
 # it is a decision, made here and in that job together.
 rust-version = "1.90"
-version = "0.8.0"
+version = "0.9.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/frus-rs/frus"
 homepage = "https://frus.dev"
@@ -22,11 +22,11 @@ winit = "0.30"
 taffy = "0.7"
 # frus's copy of glyphon 0.12, its shader made to build on OpenGL ES (the Android emulator,
 # devices without Vulkan): see crates/frus-glyphon/README.md. Imported as `glyphon`.
-glyphon = { package = "frus-glyphon", path = "crates/frus-glyphon", version = "0.8" }
+glyphon = { package = "frus-glyphon", path = "crates/frus-glyphon", version = "0.9" }
 # frus's copy of cosmic-text 0.19, with variable font axes, a language per span, per-span
 # script fallback and dictionary line breaking: see crates/frus-cosmic-text/README.md.
 # Imported as `cosmic_text`.
-cosmic-text = { package = "frus-cosmic-text", path = "crates/frus-cosmic-text", version = "0.8" }
+cosmic-text = { package = "frus-cosmic-text", path = "crates/frus-cosmic-text", version = "0.9" }
 lyon = "1"
 # Image decoding (PNG/JPEG; GIF and WebP are frus-image features). The format list is kept
 # short to lighten the dependency tree.
@@ -41,7 +41,7 @@ usvg = { version = "0.49", default-features = false }
 # through a trait frus implements over its own scene. It draws fill rules, mask modes and a
 # gradient's opacity, and leaves out velato's vello backend: see crates/frus-velato/README.md.
 # Imported as `velato`.
-velato = { package = "frus-velato", path = "crates/frus-velato", version = "0.8" }
+velato = { package = "frus-velato", path = "crates/frus-velato", version = "0.9" }
 # velato's geometry and paint types, at the versions it uses.
 kurbo = "0.13"
 peniko = "0.6"

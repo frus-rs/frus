@@ -52,12 +52,12 @@ frus run                        # on this computer; `frus run -d android`, `-d w
 
 While it runs, the application's log is in the terminal on every platform, and each change you
 save is patched into the running application — on the desktop, the web and Android — with every
-state where it was; `R` restarts it afresh. The first run installs the patch engine (about twenty
-minutes, once). `frus run --no-hot` restarts to reload instead: `r` rebuilds and brings the
+state where it was; `R` restarts it afresh. The first run compiles the dependencies, once for every
+application of the machine; `frus precache` does it ahead. `frus run --no-hot` restarts to reload instead: `r` rebuilds and brings the
 application back with the state of every component that keeps one. Whatever a command needs and
 the machine lacks — a Rust target, the Android SDK, wasm-bindgen — it installs first.
 
-The generated project depends on the published [`frus`](https://crates.io/crates/frus) crate (`frus = "0.8"`). `frus create my_app --frus-path <checkout>` builds it against a checkout of this repository instead; [`docs/getting-started.md`](docs/getting-started.md) has the options.
+The generated project depends on the published [`frus`](https://crates.io/crates/frus) crate (`frus = "0.9"`). `frus create my_app --frus-path <checkout>` builds it against a checkout of this repository instead; [`docs/getting-started.md`](docs/getting-started.md) has the options.
 
 ### Try the samples in this repository
 

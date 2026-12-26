@@ -13,10 +13,10 @@ keywords = ["svg", "vector", "gui"]
 categories = ["graphics", "gui"]
 
 [dependencies]
-frus-core = { path = "../frus-core", version = "0.8" }
-frus-image = { path = "../frus-image", version = "0.8" }
+frus-core = { path = "../frus-core", version = "0.9" }
+frus-image = { path = "../frus-image", version = "0.9" }
 # `<text>` is laid out and outlined by frus's own text stack (text.rs).
-frus-text = { path = "../frus-text", version = "0.8" }
+frus-text = { path = "../frus-text", version = "0.9" }
 usvg.workspace = true
 # A filtered group whose primitives no layer draws is drawn as a bitmap by the parser's own
 # reference renderer (raster.rs); without its text, fonts or image decoders.

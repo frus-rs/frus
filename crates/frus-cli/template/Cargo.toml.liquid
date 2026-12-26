@@ -17,7 +17,7 @@ crate-type = ["rlib", "cdylib"]
 # **A single dependency**: the `frus` facade re-exports shell + widgets + `main!` (and
 # anyhow/log). To build against a checkout of frus instead of the published crates, see
 # "Building against a checkout" in the README.
-frus = "0.8"
+frus = "0.9"
 
 # --- Web ---
 #
@@ -170,7 +170,8 @@ platforms = ["android", "web", "windows", "macos", "linux"]
 # text shaper and frus itself without any optimisation: frames cost several times their
 # budget and every page change stutters. Optimising the dependencies, and only them,
 # keeps `frus run` smooth; your own crate stays quick to rebuild and to hot-reload. The
-# dependencies take longer to build the first time, then they are cached.
+# dependencies take longer to build the first time, then they are cached. A hot-reload run
+# weighs them one by one, to build sooner; a level you set here yourself is kept as it is.
 [profile.dev.package."*"]
 opt-level = 3
 

@@ -1831,7 +1831,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "frus"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-l10n",
  "frus-macros",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "frus-background-example"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "wasm-bindgen",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "frus-bench"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "criterion",
  "frus-core",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "frus-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1883,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "frus-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "frus-cosmic-text"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bitflags 2.13.2",
  "core_maths",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "frus-data-example"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "wasm-bindgen",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "frus-demo"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "frus-image",
@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "frus-fetch-example"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "wasm-bindgen",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "frus-glyphon"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "etagere",
  "frus-cosmic-text",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "frus-gpu"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -1985,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "frus-hello"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "wasm-bindgen",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "frus-image"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "image",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "frus-l10n"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fluent-bundle",
  "frus-macros",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "frus-layout"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "taffy",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "frus-lottie"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "frus-image",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "frus-macros"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fluent-syntax",
  "proc-macro2",
@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "frus-platform-example"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "wasm-bindgen",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "frus-shaders"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus",
  "frus-test",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "frus-shell"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "frus-svg"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "frus-image",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "frus-test"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "frus-gpu",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "frus-text"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "frus-cosmic-text",
@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "frus-transforms"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "frus-core",
@@ -2183,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "frus-tui"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ratatui",
  "unicode-width",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "frus-velato"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "kurbo",
  "peniko",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "frus-widgets"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "frus-core",
  "frus-image",

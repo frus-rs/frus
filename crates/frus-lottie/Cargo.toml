@@ -13,10 +13,10 @@ keywords = ["lottie", "animation", "vector", "gui"]
 categories = ["graphics", "gui"]
 
 [dependencies]
-frus-core = { path = "../frus-core", version = "0.8" }
-frus-image = { path = "../frus-image", version = "0.8" }
+frus-core = { path = "../frus-core", version = "0.9" }
+frus-image = { path = "../frus-image", version = "0.9" }
 # Text layers are laid out and outlined by frus's own text stack (text.rs).
-frus-text = { path = "../frus-text", version = "0.8" }
+frus-text = { path = "../frus-text", version = "0.9" }
 velato.workspace = true
 kurbo.workspace = true
 peniko.workspace = true

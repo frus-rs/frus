@@ -4,15 +4,17 @@ The `frus` command runs a frus application from start to finish: `frus create` w
 `frus run` starts it on this computer, a phone or a browser, `frus build` makes what you ship,
 `frus test` runs its tests, and whatever a command needs and the machine lacks is installed on
 the way. Install it once with `cargo install frus-cli`, then `frus precache`, which
-downloads the hot-reload engine; one line does both:
+downloads the hot-reload engine and compiles what every application shares (several minutes,
+once); one line does both:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/frus-rs/frus/master/scripts/install.sh | sh   # macOS, Linux
 irm https://raw.githubusercontent.com/frus-rs/frus/master/scripts/install.ps1 | iex        # Windows
 ```
 
-`frus create` downloads the new application's dependencies too, so that the first `frus run`
-only compiles.
+`frus create` downloads the new application's dependencies too, and compiles them in the
+background when no application of this machine has yet. `frus precache web` compiles them for the
+web ahead of the first `frus run -d web`.
 
 Underneath, an application stays an ordinary crate: `frus` drives cargo, cargo-apk and
 wasm-bindgen and adds no build system of its own, so `cargo build` and `cargo test` still work.
@@ -348,7 +350,7 @@ letter. The directory is made if it is not there; `frus create` never writes ove
 | `--frus-path <dir>` | builds against a checkout of frus rather than the published crates (see below) |
 | `--no-git` | no `git init` (it is skipped anyway inside an existing repository) |
 
-The generated `Cargo.toml` has one dependency, the published `frus = "0.8"`. The project
+The generated `Cargo.toml` has one dependency, the published `frus = "0.9"`. The project
 also has:
 
 - a `README.md` with each platform's commands, for running and for shipping;
@@ -688,7 +690,7 @@ What makes an application smaller, largest first:
   text in those scripts breaks only at spaces and punctuation.
 
 ```toml
-frus = { version = "0.8", default-features = false, features = ["bundled-sans", "images"] }
+frus = { version = "0.9", default-features = false, features = ["bundled-sans", "images"] }
 ```
 
 - **Leave out the optional features you do not use**: `svg`, `net`, `json`, the desktop ones.
@@ -800,7 +802,7 @@ Each group is a feature, all on by default. An application that ships its own fa
 or simply never draws italics or Arabic, can turn off what it does not need:
 
 ```toml
-frus = { version = "0.8", default-features = false, features = ["bundled-sans", "images"] }
+frus = { version = "0.9", default-features = false, features = ["bundled-sans", "images"] }
 ```
 
 `default-features = false` turns off **everything** on by default, and that is not only the
