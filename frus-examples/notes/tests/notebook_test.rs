@@ -116,3 +116,54 @@ fn ids_are_never_reused() {
         "a window must not start showing another note"
     );
 }
+
+#[test]
+fn the_find_dialog_the_menu_and_the_modal_dialog_are_owned_windows() {
+    use frus::WindowKind;
+    use notes::common::notebook::{CONFIRM_WINDOW, FIND_WINDOW, MENU_WINDOW};
+    let notebook = Notebook::with_windows(true);
+    notebook.add_note("Groceries", "Rice");
+    notebook.add_note("Ideas", "Ginger tea");
+
+    notebook.open_find();
+    notebook.set_query("ginger");
+    assert_eq!(
+        notebook.shown_notes().len(),
+        1,
+        "the list shows what Find finds"
+    );
+    notebook.open_menu(300.0, 52.0);
+    let windows = notebook.windows();
+    let find = windows
+        .iter()
+        .find(|w| w.id() == FIND_WINDOW)
+        .expect("find");
+    assert_eq!(find.window_kind(), WindowKind::Dialog);
+    assert!(!find.is_modal());
+    let menu = windows
+        .iter()
+        .find(|w| w.id() == MENU_WINDOW)
+        .expect("menu");
+    assert_eq!(menu.window_kind(), WindowKind::Popup);
+    assert_eq!(menu.opening_position(), Some((300.0, 52.0)));
+
+    // The menu's row asks: the menu goes, the modal dialog comes.
+    notebook.ask_delete_all();
+    let windows = notebook.windows();
+    assert!(windows.iter().all(|w| w.id() != MENU_WINDOW));
+    let confirm = windows
+        .iter()
+        .find(|w| w.id() == CONFIRM_WINDOW)
+        .expect("confirm");
+    assert!(confirm.is_modal());
+
+    notebook.delete_all();
+    assert!(notebook.notes().is_empty());
+    assert!(notebook.windows().iter().all(|w| w.id() != CONFIRM_WINDOW));
+
+    // Closing Find shows every note again.
+    notebook.add_note("Reading", "");
+    notebook.close_find();
+    assert_eq!(notebook.shown_notes().len(), 1);
+    assert!(notebook.windows().is_empty());
+}

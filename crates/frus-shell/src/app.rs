@@ -1345,6 +1345,18 @@ struct WindowState<A: Application> {
     title: String,
     /// The message its close button sends; the main window's ends the application instead.
     on_close: Option<A::Message>,
+    /// What it is to the others (milestone 1021): `Regular` for the main one.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    kind: crate::WindowKind,
+    /// The window that owns it, for an owned kind.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    owner: Option<WindowId>,
+    /// Whether it is a modal dialog now: its owner takes no input while it is open.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    modal: bool,
+    /// Whether it has had the focus since it opened: a popup closes on losing it only then.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    had_focus: bool,
     /// This window's surface, drawn by the main window's renderer: `None` for the main one,
     /// which the renderer draws itself.
     surface: Option<frus_gpu::WindowSurface>,
@@ -1627,6 +1639,10 @@ impl<A: Application> WindowState<A> {
             id,
             title: String::new(),
             on_close: None,
+            kind: crate::WindowKind::Regular,
+            owner: None,
+            modal: false,
+            had_focus: false,
             surface: None,
             intervals: Vec::new(),
             window: None,
@@ -1974,6 +1990,19 @@ impl<A: Application> App<A> {
             Some(a11y) => a11y.take_actions(),
             None => return,
         };
+        // An owner under a modal dialog takes no input from an assistive technology either
+        // (milestone 1021): the actions are dropped, and the dialog comes forward.
+        if let Some(dialog) = self
+            .win
+            .window
+            .as_ref()
+            .and_then(|window| self.modal_over(window.id()))
+        {
+            if !actions.is_empty() {
+                dialog.focus_window();
+            }
+            return;
+        }
         for action in actions {
             match action {
                 A11yAction::Click(id) => self.activate_for_assistive_tech(id),
@@ -4134,6 +4163,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         #[cfg(desktop)]
         if let (Some(a11y), Some(window)) = (self.win.a11y.as_mut(), self.win.window.as_ref()) {
             a11y.process_event(window, &event);
+        }
+        // An owned window's business (milestone 1021): an owner under a modal dialog takes no
+        // input, and a popup closes lightly.
+        #[cfg(desktop)]
+        if self.owned_window_event(window_id, &event) {
+            return;
         }
 
         match event {

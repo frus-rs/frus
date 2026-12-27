@@ -217,10 +217,11 @@ impl<A: Application> App<A> {
         for at in changes.open {
             self.open_window(event_loop, &wanted[at]);
         }
-        // What the close button sends follows the state too.
+        // What the close button sends follows the state too, and so does being modal.
         for listed in &wanted {
             if let Some(state) = self.window_state(listed.id()) {
                 state.on_close = Some(listed.close_message().clone());
+                state.modal = listed.is_modal();
             }
         }
     }
@@ -241,6 +242,15 @@ impl<A: Application> App<A> {
     /// the main window, then shown and asked for its first frame.
     #[cfg(desktop)]
     fn open_window(&mut self, event_loop: &ActiveEventLoop, listed: &crate::Window<A::Message>) {
+        let kind = listed.window_kind();
+        let owner = if kind.is_owned() {
+            listed
+                .owner_id()
+                .and_then(|id| self.window_state(id).and_then(|w| w.window.clone()))
+                .or_else(|| self.main_window())
+        } else {
+            None
+        };
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
@@ -248,11 +258,18 @@ impl<A: Application> App<A> {
             .title_text()
             .map(str::to_string)
             .unwrap_or_else(|| self.app.title());
-        let (min_w, min_h) = listed.smallest_size().unwrap_or(MIN_WINDOW);
         let mut attributes = Window::default_attributes()
             .with_title(&title)
-            .with_visible(false)
-            .with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
+            .with_visible(false);
+        // An owned window is as small as it asks: a menu or a tooltip is smaller than any
+        // window of its own.
+        let smallest = match kind.is_owned() {
+            true => listed.smallest_size(),
+            false => Some(listed.smallest_size().unwrap_or(MIN_WINDOW)),
+        };
+        if let Some((min_w, min_h)) = smallest {
+            attributes = attributes.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
+        }
         if let Some((w, h)) = listed.opening_size() {
             attributes = attributes.with_inner_size(winit::dpi::LogicalSize::new(w, h));
         }
@@ -263,6 +280,9 @@ impl<A: Application> App<A> {
             attributes = attributes.with_taskbar_icon(icon.clone());
         }
         attributes = attributes.with_window_icon(icon);
+        if kind.is_owned() {
+            attributes = owned_attributes(attributes, listed, owner.as_deref());
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(err) => {
@@ -270,6 +290,14 @@ impl<A: Application> App<A> {
                 return;
             }
         };
+        // Placed now that its frame is known, and told its owner, before it is shown.
+        if kind.is_owned() {
+            if let Some(owner) = owner.as_deref() {
+                place_owned(&window, owner, listed.opening_position());
+                #[cfg(target_os = "linux")]
+                x11_transient_for(&window, owner);
+            }
+        }
         let size = window.inner_size();
         let surface =
             match renderer.add_surface(window.clone(), size.width.max(1), size.height.max(1)) {
@@ -285,6 +313,9 @@ impl<A: Application> App<A> {
         let mut state = Box::new(WindowState::new(Some(listed.id().to_string())));
         state.title = title;
         state.on_close = Some(listed.close_message().clone());
+        state.kind = kind;
+        state.owner = owner.as_ref().map(|w| w.id());
+        state.modal = listed.is_modal();
         state.scale = window.scale_factor() as f32;
         state.surface = Some(surface);
         state.a11y = Some(crate::a11y::A11y::new(event_loop, &window));
@@ -298,6 +329,73 @@ impl<A: Application> App<A> {
         }
         self.parked.push((window.id(), state));
         log::info!("window \"{}\" opened", listed.id());
+    }
+
+    /// What an event means to an owned window's world (milestone 1021), the window it is for
+    /// in front: whether it is spent here. Input for an owner under a modal dialog is
+    /// dropped, and a press brings the dialog forward; a popup that loses the focus it had,
+    /// or hears Escape, sends its close message.
+    #[cfg(desktop)]
+    pub(super) fn owned_window_event(&mut self, id: WindowId, event: &WindowEvent) -> bool {
+        if let Some(dialog) = self.modal_over(id) {
+            match event {
+                WindowEvent::MouseInput { state, .. } => {
+                    if *state == ElementState::Pressed {
+                        dialog.focus_window();
+                    }
+                    return true;
+                }
+                WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Ime(_)
+                | WindowEvent::Touch(_)
+                | WindowEvent::PinchGesture { .. }
+                | WindowEvent::PanGesture { .. }
+                | WindowEvent::RotationGesture { .. }
+                | WindowEvent::DoubleTapGesture { .. }
+                | WindowEvent::DroppedFile(_)
+                | WindowEvent::HoveredFile(_) => return true,
+                // The owner's own focus: the dialog keeps it.
+                WindowEvent::Focused(true) => dialog.focus_window(),
+                _ => {}
+            }
+        }
+        if !self.win.kind.closes_lightly() {
+            return false;
+        }
+        let close = match event {
+            WindowEvent::Focused(true) => {
+                self.win.had_focus = true;
+                false
+            }
+            WindowEvent::Focused(false) => self.win.had_focus,
+            WindowEvent::KeyboardInput { event, .. } => {
+                event.state == ElementState::Pressed
+                    && event.logical_key
+                        == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+            }
+            _ => false,
+        };
+        if !close {
+            return false;
+        }
+        // Once: the state takes the popup out, and a later event finds it gone.
+        self.win.had_focus = false;
+        if let Some(message) = self.win.on_close.clone() {
+            self.dispatch(message);
+            self.request_redraw();
+        }
+        true
+    }
+
+    /// The modal dialog open over the window `owner`, if there is one.
+    #[cfg(desktop)]
+    pub(super) fn modal_over(&self, owner: WindowId) -> Option<Arc<Window>> {
+        std::iter::once(&*self.win)
+            .chain(self.parked.iter().map(|(_, w)| &**w))
+            .find(|w| w.modal && w.owner == Some(owner))
+            .and_then(|w| w.window.clone())
     }
 
     /// Closes the window the application calls `id`: its surface, its interface and what its
@@ -365,6 +463,166 @@ fn window_id_of<A: Application>(state: &WindowState<A>) -> WindowId {
         .window
         .as_ref()
         .map_or(WindowId::dummy(), |window| window.id())
+}
+
+/// The size an owned window opens at when it asks for none, in logical pixels.
+#[cfg(desktop)]
+const OWNED_SIZE: (f32, f32) = (480.0, 320.0);
+
+/// What an owned window (milestone 1021) is made with besides a window of its own: its size,
+/// its frame or none, whether it takes the focus, and its owner and its kind as the platform
+/// says them. Where it goes is decided once it is made ([`place_owned`]).
+#[cfg(desktop)]
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn owned_attributes<M>(
+    attributes: winit::window::WindowAttributes,
+    listed: &crate::Window<M>,
+    owner: Option<&Window>,
+) -> winit::window::WindowAttributes {
+    let kind = listed.window_kind();
+    let (w, h) = listed.opening_size().unwrap_or(OWNED_SIZE);
+    let mut attributes = attributes
+        .with_inner_size(winit::dpi::LogicalSize::new(w, h))
+        .with_decorations(kind.is_framed())
+        .with_active(kind.takes_focus());
+    if !kind.is_framed() {
+        attributes = attributes.with_resizable(false);
+    }
+    // A dialog closes, as the system's own do: it is neither minimised nor maximised.
+    if kind == crate::WindowKind::Dialog {
+        attributes = attributes.with_enabled_buttons(winit::window::WindowButtons::CLOSE);
+    }
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        attributes = attributes.with_skip_taskbar(true);
+        if let Some(hwnd) = owner.and_then(win32_handle) {
+            attributes = attributes.with_owner_window(hwnd);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+        let kind_type = match kind {
+            crate::WindowKind::Dialog => WindowType::Dialog,
+            crate::WindowKind::Popup => WindowType::PopupMenu,
+            _ => WindowType::Tooltip,
+        };
+        // Read by an X11 window manager only; Wayland ignores both.
+        attributes = attributes
+            .with_x11_window_type(vec![kind_type])
+            .with_override_redirect(kind == crate::WindowKind::Tooltip);
+    }
+    attributes
+}
+
+/// Moves an owned window where it goes (milestone 1021): from its owner's content corner when
+/// it asked for a position, centred over the owner's content otherwise, and on the owner's
+/// screen. Its outer size counts, frame included. Nothing on Wayland, which places windows
+/// itself.
+#[cfg(desktop)]
+fn place_owned(window: &Window, owner: &Window, position: Option<(f32, f32)>) {
+    let Ok(corner) = owner.inner_position() else {
+        return;
+    };
+    let content = owner.inner_size();
+    let size = window.outer_size();
+    // Where windows may go: the screen less its taskbar where the system says so.
+    #[cfg(windows)]
+    let work = work_area(owner);
+    #[cfg(not(windows))]
+    let work = None;
+    let screen = work.or_else(|| {
+        owner.current_monitor().map(|monitor| {
+            let (at, size) = (monitor.position(), monitor.size());
+            (at.x, at.y, size.width, size.height)
+        })
+    });
+    let (x, y) = crate::window::owned_placement(
+        (corner.x, corner.y, content.width, content.height),
+        owner.scale_factor(),
+        position,
+        (size.width, size.height),
+        screen,
+    );
+    window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+}
+
+/// The work area of the screen `window` is on, in physical pixels: the screen less its
+/// taskbar and the bars docked to it.
+#[cfg(windows)]
+fn work_area(window: &Window) -> Option<crate::window::PixelRect> {
+    use ::windows::Win32::Foundation::HWND;
+    use ::windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let hwnd = HWND(win32_handle(window)? as *mut std::ffi::c_void);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a live window's handle, and a MONITORINFO whose size is set.
+    let ok = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+    };
+    let r = info.rcWork;
+    (ok && r.right > r.left && r.bottom > r.top).then(|| {
+        (
+            r.left,
+            r.top,
+            (r.right - r.left) as u32,
+            (r.bottom - r.top) as u32,
+        )
+    })
+}
+
+/// Tells an X11 window manager that `window` belongs to `owner` (`WM_TRANSIENT_FOR`): it
+/// keeps it above its owner and places a popup by it. Set before the window is shown, as the
+/// window manager reads it then; nothing on Wayland.
+#[cfg(target_os = "linux")]
+fn x11_transient_for(window: &Window, owner: &Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::protocol::xproto::{AtomEnum, PropMode};
+    use x11rb::wrapper::ConnectionExt;
+    let x11_id = |w: &Window| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    };
+    let (Some(child), Some(parent)) = (x11_id(window), x11_id(owner)) else {
+        return;
+    };
+    // A connection of its own: a property may be set on any client's window.
+    let Ok((connection, _)) = x11rb::connect(None) else {
+        log::warn!("no X11 connection to say who owns a window");
+        return;
+    };
+    let set = connection.change_property32(
+        PropMode::REPLACE,
+        child,
+        AtomEnum::WM_TRANSIENT_FOR,
+        AtomEnum::WINDOW,
+        &[parent],
+    );
+    // A round trip: the property is on the window before winit, on its own connection, shows
+    // it, which is when the window manager reads it.
+    let synced = set
+        .map_err(|_| ())
+        .and_then(|cookie| cookie.check().map_err(|_| ()));
+    if synced.is_err() {
+        log::warn!("an owned window's owner could not be told to the X11 window manager");
+    }
+}
+
+/// A window's Win32 handle, which an owned window names as its owner.
+#[cfg(windows)]
+fn win32_handle(window: &Window) -> Option<winit::platform::windows::HWND> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
