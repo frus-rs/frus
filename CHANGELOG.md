@@ -23,6 +23,12 @@ any release may break.
   opens in one half, never across the hinge or a half-opened fold; a menu at a point opens
   in the half nearest it; `TwoPane` puts one pane on each side. `DisplayFeatureSubScreen`
   does the same for any content.
+- **Dialogs, popups and tooltips in windows of their own** (J1021, #593). A listed `Window`
+  says its kind (`WindowKind::Dialog`, `Popup`, `Tooltip`) and its owner: it stays above the
+  owner, has no taskbar entry, and a popup or a tooltip opens where the owner places it
+  (`Window::position`), kept on the screen. A popup closes when it loses the focus, on Escape
+  or by a click elsewhere; a dialog made `modal(true)` keeps its owner from taking any input
+  while it is open. The `notes` example opens a Find dialog, a menu and a modal dialog.
 
 ## [0.9.0] - 2026-12-25
 

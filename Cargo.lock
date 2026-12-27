@@ -2126,6 +2126,7 @@ dependencies = [
  "windows-future 0.101.0",
  "windows-sys 0.61.2",
  "winit",
+ "x11rb",
  "zbus 6.5.0",
 ]
 

@@ -11,6 +11,10 @@
 //! no longer listed is closed, and a title that changed is set. Closing a window by its close
 //! button only asks: its [`on_close`](Window::new) message is sent, and the window goes when
 //! the state stops listing it.
+//!
+//! A window may be **owned** by another one (milestone 1021, #593): a dialog, a popup or a
+//! tooltip ([`WindowKind`]) stays above its owner, has no taskbar entry of its own, and a popup
+//! or a tooltip is placed where its owner says, past the owner's edges if need be.
 
 /// **A window the application wants open**, besides its main one (milestone 827).
 ///
@@ -36,7 +40,68 @@ pub struct Window<Msg> {
     title: Option<String>,
     size: Option<(f32, f32)>,
     min_size: Option<(f32, f32)>,
+    kind: WindowKind,
+    owner: Option<String>,
+    position: Option<(f32, f32)>,
+    modal: bool,
     on_close: Msg,
+}
+
+/// **What a window is to the others** (milestone 1021): a window of its own, or one owned by
+/// another window, its [owner](Window::owner).
+///
+/// An owned window stays above its owner, is hidden and shown with it, and has no taskbar
+/// entry of its own.
+///
+/// | Kind | Frame | Takes the focus | Closes |
+/// |---|---|---|---|
+/// | `Regular` | the system's | yes | by its close button |
+/// | `Dialog` | the system's | yes | by its close button; [modal](Window::modal) or not |
+/// | `Popup` | none | yes | when it loses the focus, on Escape, or by a click elsewhere |
+/// | `Tooltip` | none | no | when the state stops listing it |
+///
+/// "Closes" means its [`on_close`](Window::new) message is sent: the window goes when the
+/// state stops listing it, as every window does.
+///
+/// On Windows the owner is the system's owner window. On X11 the window says its type to
+/// the window manager, and a tooltip is placed without it. Wayland has no way to say either
+/// in the toolkit frus uses: there a popup or a tooltip is a frameless window of its own,
+/// placed by the compositor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowKind {
+    /// A window of its own, with its taskbar entry. The default.
+    #[default]
+    Regular,
+    /// A dialog: framed and titled with only a close button, above its owner, centred over it
+    /// unless it is [placed](Window::position). Modeless unless made [modal](Window::modal).
+    Dialog,
+    /// A popup, a menu that may leave its owner's edges: frameless, placed by its owner, and
+    /// closed lightly.
+    Popup,
+    /// A tooltip: frameless, placed by its owner, never taking the focus.
+    Tooltip,
+}
+
+impl WindowKind {
+    /// Whether a window of this kind belongs to an owner.
+    pub fn is_owned(self) -> bool {
+        self != Self::Regular
+    }
+
+    /// Whether it has the system's frame and title bar.
+    pub fn is_framed(self) -> bool {
+        matches!(self, Self::Regular | Self::Dialog)
+    }
+
+    /// Whether it takes the focus when it opens and when it is clicked.
+    pub fn takes_focus(self) -> bool {
+        self != Self::Tooltip
+    }
+
+    /// Whether losing the focus or Escape closes it.
+    pub fn closes_lightly(self) -> bool {
+        self == Self::Popup
+    }
 }
 
 impl<Msg> Window<Msg> {
@@ -52,8 +117,36 @@ impl<Msg> Window<Msg> {
             title: None,
             size: None,
             min_size: None,
+            kind: WindowKind::Regular,
+            owner: None,
+            position: None,
+            modal: false,
             on_close: on_close.into(),
         }
+    }
+
+    /// What the window is to the others: a window of its own (the default), a dialog, a popup
+    /// or a tooltip (milestone 1021). Read when the window opens.
+    pub fn kind(mut self, kind: WindowKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The window that owns this one, by its id: the main window when none is given, or when
+    /// no window listed is called so. Only an owned [kind](WindowKind::is_owned) reads it.
+    /// Read when the window opens.
+    pub fn owner(mut self, id: impl Into<String>) -> Self {
+        self.owner = Some(id.into());
+        self
+    }
+
+    /// Where an owned window opens: its top-left corner, in logical pixels from its owner's
+    /// top-left content corner, past the owner's edges if need be, kept on the owner's
+    /// screen. A dialog with no position is centred over its owner. Read when the window
+    /// opens.
+    pub fn position(mut self, x: f32, y: f32) -> Self {
+        self.position = Some((x, y));
+        self
     }
 
     /// The window's title: the application's own when none is given. A title that changes in
@@ -97,6 +190,35 @@ impl<Msg> Window<Msg> {
         self.min_size
     }
 
+    /// Makes a [dialog](WindowKind::Dialog) **modal** (milestone 1021): while it is open its
+    /// owner takes no pointer, wheel, touch or key input, and a click on the owner brings the
+    /// dialog to the front. Other kinds are never modal. Read while the window is open: a
+    /// dialog may stop being modal without closing.
+    pub fn modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
+    }
+
+    /// Whether it blocks its owner: a dialog made [modal](Self::modal).
+    pub fn is_modal(&self) -> bool {
+        self.modal && self.kind == WindowKind::Dialog
+    }
+
+    /// What it is to the others.
+    pub fn window_kind(&self) -> WindowKind {
+        self.kind
+    }
+
+    /// The id of the window it asks to be owned by, if it named one.
+    pub fn owner_id(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// Where it asks to open, from its owner's content corner, if it said.
+    pub fn opening_position(&self) -> Option<(f32, f32)> {
+        self.position
+    }
+
     /// The message its close button sends.
     pub fn close_message(&self) -> &Msg {
         &self.on_close
@@ -110,6 +232,10 @@ impl<Msg> Window<Msg> {
             title: self.title,
             size: self.size,
             min_size: self.min_size,
+            kind: self.kind,
+            owner: self.owner,
+            position: self.position,
+            modal: self.modal,
             on_close: f(self.on_close),
         }
     }
@@ -161,9 +287,114 @@ pub(crate) fn window_changes<Msg>(
     changes
 }
 
+/// A rectangle in physical pixels: `(x, y, width, height)`.
+pub(crate) type PixelRect = (i32, i32, u32, u32);
+
+/// Where an owned window's outer top-left corner goes, in physical pixels on the desktop
+/// (milestone 1021): `position` (logical, from the owner's content corner) when it has one,
+/// centred over the owner's content otherwise; then moved, without resizing, so that `size`
+/// fits on `screen` as far as it can.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) fn owned_placement(
+    owner_content: PixelRect,
+    scale: f64,
+    position: Option<(f32, f32)>,
+    size: (u32, u32),
+    screen: Option<PixelRect>,
+) -> (i32, i32) {
+    let (ox, oy, ow, oh) = owner_content;
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let (mut x, mut y) = match position {
+        Some((px, py)) => (
+            ox + (f64::from(px) * scale).round() as i32,
+            oy + (f64::from(py) * scale).round() as i32,
+        ),
+        None => (ox + (ow as i32 - w) / 2, oy + (oh as i32 - h) / 2),
+    };
+    if let Some((sx, sy, sw, sh)) = screen {
+        let (right, bottom) = (sx + sw as i32, sy + sh as i32);
+        x = x.min(right - w).max(sx);
+        y = y.min(bottom - h).max(sy);
+    }
+    (x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_window_opens_from_its_owners_content_corner_in_physical_pixels() {
+        let at = owned_placement(
+            (100, 50, 800, 600),
+            1.5,
+            Some((40.0, 20.0)),
+            (300, 200),
+            None,
+        );
+        assert_eq!(at, (160, 80));
+    }
+
+    #[test]
+    fn a_window_may_leave_its_owner_but_not_its_screen() {
+        let screen = Some((0, 0, 1920, 1080));
+        // Past the owner's right edge, still on the screen: kept there.
+        let past = owned_placement(
+            (100, 100, 400, 300),
+            1.0,
+            Some((380.0, 10.0)),
+            (200, 150),
+            screen,
+        );
+        assert_eq!(past, (480, 110));
+        // Past the screen's right and bottom edges: moved back on, whole.
+        let off = owned_placement(
+            (1700, 1000, 200, 80),
+            1.0,
+            Some((150.0, 60.0)),
+            (300, 200),
+            screen,
+        );
+        assert_eq!(off, (1620, 880));
+        // Above and left of the screen: moved back on too.
+        let before = owned_placement(
+            (10, 10, 200, 80),
+            1.0,
+            Some((-50.0, -40.0)),
+            (100, 100),
+            screen,
+        );
+        assert_eq!(before, (0, 0));
+    }
+
+    #[test]
+    fn a_dialog_with_no_position_is_centred_over_its_owner() {
+        let at = owned_placement((100, 100, 800, 600), 1.0, None, (400, 200), None);
+        assert_eq!(at, (300, 300));
+    }
+
+    #[test]
+    fn the_kinds_say_frame_focus_and_light_closing() {
+        assert!(!WindowKind::Regular.is_owned());
+        assert!(WindowKind::Dialog.is_owned() && WindowKind::Dialog.is_framed());
+        assert!(!WindowKind::Popup.is_framed() && WindowKind::Popup.closes_lightly());
+        assert!(!WindowKind::Tooltip.takes_focus() && !WindowKind::Tooltip.closes_lightly());
+        let popup: Window<()> = Window::new("menu", ())
+            .kind(WindowKind::Popup)
+            .owner("doc")
+            .position(4.0, 8.0);
+        let mapped = popup.map(|()| 1);
+        assert_eq!(mapped.window_kind(), WindowKind::Popup);
+        assert_eq!(mapped.owner_id(), Some("doc"));
+        assert_eq!(mapped.opening_position(), Some((4.0, 8.0)));
+        assert!(!mapped.is_modal());
+        let dialog: Window<()> = Window::new("find", ()).kind(WindowKind::Dialog).modal(true);
+        assert!(dialog.is_modal());
+        assert!(!Window::<()>::new("tip", ())
+            .kind(WindowKind::Tooltip)
+            .modal(true)
+            .is_modal());
+    }
 
     fn listed(ids: &[(&str, Option<&str>)]) -> Vec<Window<()>> {
         ids.iter()

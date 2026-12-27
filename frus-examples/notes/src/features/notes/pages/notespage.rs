@@ -1,12 +1,13 @@
 //! The main window: every note, a button to make one, and each note's way into its window.
+//! On a desktop its bar opens the Find dialog and a menu, owned windows (milestone 1021).
 
 use frus::{
     Align, AppBar, BuildContext, Button, Callback, Column, FloatingActionButton, IconButton, Icons,
-    ListTile, Padding, PopScope, Row, Scaffold, SingleChildScrollView, StatelessWidget, Text,
-    Variant, Widget,
+    ListTile, MediaQuery, Padding, PopScope, Row, Scaffold, SingleChildScrollView, StatelessWidget,
+    Text, Variant, Widget,
 };
 
-use crate::common::notebook::Notebook;
+use crate::common::notebook::{Notebook, MENU_WIDTH};
 use crate::features::notes::widgets::note_editor::NoteEditor;
 
 /// The page has no state of its own: what it shows is the notebook's, which the note windows
@@ -50,7 +51,7 @@ impl StatelessWidget for NotesPage {
                 8.0,
                 Text::new(hint).size(13.0).color(theme.muted).wrap(),
             ));
-        for note in self.notebook.notes() {
+        for note in self.notebook.shown_notes() {
             let open = self.notebook.is_open(note.id);
             let (opener, deleter, id) = (self.notebook.clone(), self.notebook.clone(), note.id);
             let label = match (open, self.notebook.separate_windows()) {
@@ -84,9 +85,36 @@ impl StatelessWidget for NotesPage {
             );
         }
 
+        let mut bar = AppBar::new().title(Text::new("Notes"));
+        if self.notebook.separate_windows() {
+            let (finder, menu) = (self.notebook.clone(), self.notebook.clone());
+            // The menu opens under its button, its right edge on the window's: inside the
+            // window, as long as the window is wider than the menu. A popup is a window of
+            // its own, so a narrower window does not cut it.
+            let width = MediaQuery::of().size.width;
+            let menu_at = ((width - MENU_WIDTH - 8.0).max(0.0), 52.0);
+            bar = bar
+                .action(
+                    IconButton::new(Icons::SEARCH)
+                        .label("Find")
+                        .on_press(Callback::new(move || finder.open_find())),
+                )
+                .action(
+                    IconButton::new(Icons::MORE_VERT)
+                        .label("More")
+                        .on_press(Callback::new(move || {
+                            if menu.is_menu_open() {
+                                menu.close_menu();
+                            } else {
+                                menu.open_menu(menu_at.0, menu_at.1);
+                            }
+                        })),
+                );
+        }
+
         Scaffold::new()
             .background(theme.background)
-            .app_bar(AppBar::new().title(Text::new("Notes")))
+            .app_bar(bar)
             .body(SingleChildScrollView::new().padding(8.0).child(list))
             .fab(
                 FloatingActionButton::extended("New note")

@@ -457,7 +457,7 @@ pub use view_host::{
     register_platform_view_factory, NativeView, PlatformViewChannel, PlatformViewContext,
 };
 pub use widget_app::FrusApp;
-pub use window::Window;
+pub use window::{Window, WindowKind};
 
 /// Cross-platform HTTP (`net` feature) — the [`fetch`] shorthand, the [`Request`]
 /// builder (method / headers / body / timeout) and the [`FetchError`] error type.
