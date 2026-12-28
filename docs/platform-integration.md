@@ -47,7 +47,8 @@ These need no JNI, no platform code and no setup; each is one call, re-exported 
   Android, the web).
 - **Sharing**: `frus::share("text")`, or `frus::Share::text(..).subject(..).url(..).file(path)`
   for more, shows the system's share sheet (Android, Windows, macOS, the web). Where a desktop
-  cannot show one, the text is copied to the clipboard and the call says so.
+  cannot show one, as on Linux, the files or else the text are copied to the clipboard and the
+  call says so.
 - **Receiving a share**: an application that declares an `ACTION_SEND` intent filter (commented
   out in the template's `Cargo.toml`) is listed in other applications' share sheets on Android;
   what they share — text, a subject, files copied into the cache folder — reaches

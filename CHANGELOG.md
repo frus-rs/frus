@@ -48,6 +48,9 @@ any release may break.
   `AudioRecorder` work there through GStreamer, which GNOME and KDE install. It is opened at run
   time: no package is needed to build, and without it the application still starts and the call
   says what is missing.
+- **Sharing on Linux** (J1026). `Share::show` copies to the clipboard there, as it does where
+  Windows or macOS cannot show their share sheet; and on the three, files are now copied too,
+  instead of being dropped.
 
 ## [0.9.0] - 2026-12-25
 
