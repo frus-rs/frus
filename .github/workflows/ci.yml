@@ -50,9 +50,15 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# A new push to a pull request cancels the run it replaces. On master a run is left to finish:
+# it is the only one that tests Windows and macOS, and merging every few hours cancelled it
+# each time. GitHub keeps one run waiting behind it, the newest, and drops the others.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The caches are saved by master only, and pull requests read them. A repository has 10 GB:
+# when each pull request saved its own copies, master's were evicted and nothing was cached.
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -68,6 +74,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # Logic tests — no GPU, no window. This is the bulk of the suite and the gate
   # that must stay green on every platform.
+  #
+  # The optional features and the benchmarks are the next job, beside this one: in one job
+  # they waited for each other, and it took two hours on Linux.
   # ---------------------------------------------------------------------------
   test:
     name: Test (${{ matrix.os }})
@@ -79,20 +88,11 @@ jobs:
         os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
-
-      # This job builds the workspace again under a dozen feature sets in one target
-      # directory, and on the ubuntu-26.04 image the disk ran out by the tray step: the
-      # linker died with a bus error writing its output. Toolchains nothing here uses go first.
-      - name: Free disk space on Linux
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
-          df -h /
-
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: ${{ hashFiles('ci/cargo.toml') }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -102,35 +102,71 @@ jobs:
             libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev
 
-      - name: Build
-        run: cargo build --workspace --all-targets
-
       - name: Test (headless — everything except the GPU-backed crates)
-        run: cargo test --workspace --exclude frus-gpu --exclude frus-test
+        run: cargo --config ci/cargo.toml test --workspace --exclude frus-gpu --exclude frus-test
 
-      # The step said "net + json" and ran only `json`, and on `frus` rather than on the
-      # crate that holds the code -- so the HTTP helper had **no** CI coverage at all
-      # until milestone 373 went looking for somewhere to put a byte-path test.
-      - name: Test with optional features (net + json, and the testing guide)
+  # ---------------------------------------------------------------------------
+  # What the job above does not build: the optional features, the benchmarks, and on Windows
+  # and macOS the GPU crates' own tests.
+  # ---------------------------------------------------------------------------
+  features:
+    name: Optional features (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Several feature sets in one target directory: on the ubuntu-26.04 image the disk once
+      # ran out, and the linker died with a bus error writing its output. Toolchains nothing
+      # here uses go first.
+      - name: Free disk space on Linux
+        if: runner.os == 'Linux'
         run: |
-          cargo test -p frus --features "net json testing"
-          cargo test -p frus-shell --features net
-          # The image disk cache, the database and the sign-in (milestone 795), and their guide.
-          cargo test -p frus-shell --features "net sqlite auth" --lib
-          cargo test -p frus --features "net sqlite auth" --doc
-          cargo test -p frus-shell --features testing --test animation_speed
-          # The camera and the code reader (milestone 798), and their guide.
-          cargo test -p frus-shell --features "camera scanner" --lib
-          cargo test -p frus --features "camera scanner" --doc
-          # Video playback (milestone 797): the controller and the widgets, and their guide.
-          cargo test -p frus-shell --features video --lib video::
-          cargo test -p frus --features video --doc
-          # In-app purchases (milestone 807): the controller, the test store, Google Play's
-          # answers, and their guide.
-          cargo test -p frus-shell --features purchases --lib purchases::
-          cargo test -p frus --features purchases --doc
-          # SVG pictures without the filters drawn as bitmaps (milestone 939): named, not drawn.
-          cargo test -p frus-svg --no-default-features --lib
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: ${{ hashFiles('ci/cargo.toml') }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+
+      # The HTTP client and JSON, the image disk cache, the database and the sign-in, the
+      # camera and the code reader, video, purchases, the code from an SMS and the testing
+      # driver: every test of both crates, and every page of the guide. All in one build: one
+      # build for each group compiled frus-shell eight times over to run the same tests.
+      - name: Test with the optional features
+        run: >
+          cargo --config ci/cargo.toml test -p frus -p frus-shell --features
+          "frus/net frus/json frus/testing frus/sqlite frus/auth frus/camera frus/scanner
+          frus/video frus/purchases frus/sms-code"
+
+      # Built together, a feature that forgot a dependency borrows it from another. So each
+      # is also compiled alone, without generating code.
+      - name: Each optional feature compiles alone
+        shell: bash
+        run: |
+          for feature in net json testing sqlite auth camera scanner video purchases sms-token sms-code; do
+            echo "::group::$feature"
+            cargo --config ci/cargo.toml check -p frus-shell --all-targets --features "$feature"
+            echo "::endgroup::"
+          done
+
+      # SVG pictures without the filters drawn as bitmaps (milestone 939): named, not drawn.
+      - name: SVG without the filters
+        run: cargo --config ci/cargo.toml test -p frus-svg --no-default-features --lib
 
       # The tray icon on Linux (milestone 706): its menus are made with GTK 3, which nothing
       # else here needs, so it is built on its own rather than through the demo, which leaves
@@ -140,17 +176,22 @@ jobs:
         run: |
           df -h /
           sudo apt-get install -y --no-install-recommends libgtk-3-dev
-          cargo build -p frus-shell --features tray
-          cargo test -p frus-shell --features tray --lib tray::
+          cargo --config ci/cargo.toml test -p frus-shell --features tray --lib tray::
           # The guide's platform page, whose examples need every platform feature (milestone 718).
           # Without `secure-store` it was compiled out; passkeys since milestone 938, ble since 940.
-          cargo test -p frus --features "file-dialogs notifications tray taskbar global-shortcuts secure-store passkeys ble attestation" --doc
+          cargo --config ci/cargo.toml test -p frus --features "file-dialogs notifications tray taskbar global-shortcuts secure-store passkeys ble attestation" --doc
+
+      # The clippy job compiles every target of the workspace on Linux, and the GPU job runs
+      # the GPU crates' tests there. Nothing else compiles them on these two.
+      - name: Every target of the workspace compiles
+        if: runner.os != 'Linux'
+        run: cargo --config ci/cargo.toml check --workspace --all-targets
 
       # One iteration of every benchmark, for compile rot rather than for numbers:
       # a bench suite nobody builds decays exactly like an advisory check nobody
       # reads (milestones 294, 298).
       - name: Benchmarks compile and run once
-        run: cargo bench -p frus-bench -- --test
+        run: cargo --config ci/cargo.toml bench -p frus-bench -- --test
 
   # ---------------------------------------------------------------------------
   # Golden / GPU tests — need a working Vulkan device. On CI that is lavapipe.
@@ -183,6 +224,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # Only mesa is pinned. Everything else comes from the live archive, which is what
       # the runner image was built from: pinning the whole archive to a snapshot asked for
@@ -394,6 +437,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build frus-hello for the web
         run: cargo build -p frus-hello --target wasm32-unknown-unknown
@@ -417,6 +462,8 @@ jobs:
   examples:
     name: Example app (${{ matrix.example.name }})
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/examples
     strategy:
       fail-fast: false
       matrix:
@@ -428,9 +475,10 @@ jobs:
           - { name: hello_world, dir: frus-examples/hello_world }
           - { name: http, dir: frus-examples/http }
           - { name: navigation, dir: frus-examples/navigation }
+          - { name: notes, dir: frus-examples/notes }
           - { name: websocket, dir: frus-examples/websocket }
           - { name: widgets, dir: frus-examples/widgets }
-          - { name: forge, dir: frus-examples/forge/frontend/forge }
+          - { name: forge, dir: frus-examples/forge/frontend/forge, up: ../../../.. }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -438,7 +486,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ matrix.example.dir }}
+          # One cache for them all, saved by the example with the most dependencies: one each
+          # was 5 GB of the 10.
+          shared-key: examples
+          save-if: ${{ github.ref == 'refs/heads/master' && matrix.example.name == 'widgets' }}
+          # The target is given from the example's directory: the action joins the two paths.
+          workspaces: ${{ matrix.example.dir }} -> ${{ matrix.example.up || '../..' }}/target/examples
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -473,6 +526,8 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -518,6 +573,8 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: nttld/setup-ndk@v1
         id: ndk
@@ -556,6 +613,8 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: nttld/setup-ndk@v1
         id: ndk
@@ -589,6 +648,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: The lockfile's wasm-bindgen version
         run: |
@@ -634,6 +695,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build frus-hello for ${{ matrix.target }}
         run: cargo build -p frus-hello --target ${{ matrix.target }}
@@ -657,6 +720,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -688,6 +753,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -715,6 +782,8 @@ jobs:
           components: clippy
           targets: aarch64-linux-android, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: nttld/setup-ndk@v1
         id: ndk
@@ -746,6 +815,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           sudo apt-get update

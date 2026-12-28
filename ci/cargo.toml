@@ -1,0 +1,17 @@
+# How CI builds what it only tests, passed to cargo as `--config ci/cargo.toml`. It is not in
+# `.cargo/`, so it changes nothing on a developer's machine.
+#
+# Compiling was nearly all of the Test job: two hours on Linux, more on Windows, for a few
+# minutes of tests. Backtraces keep the file and line of frus's own code; the rest of the debug
+# information was written, linked and cached for nobody.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# The slowest crate to generate code for, and its tests do not need the speed. The others stay
+# at the workspace's level: a test in frus-widgets lays a tree out on a one-megabyte stack, which
+# holds only when the code is optimised.
+[profile.dev.package.frus-shell]
+opt-level = 0
