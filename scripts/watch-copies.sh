@@ -47,19 +47,26 @@ hr()  { printf -- '----------------------------------------------------------\n'
 
 search_github() {
   local term="$1"
-  # URL-encode via gh's -f (it handles it); exclude our own repo.
-  local json count
+  local json count wait attempt=1
+  # URL-encode via gh's -f (it handles it); exclude our own repositories.
   # gh prints an API error on stdout and a line about it on stderr, so its exit status is what
-  # tells a failure from no hits. Both are shown: the reason was thrown away for two months.
-  if ! json=$(gh api -X GET search/code \
+  # tells a failure from no hits. Both are kept: the reason was thrown away for two months.
+  until json=$(gh api -X GET search/code \
            -f q="\"$term\" -org:$OWN_ORG" \
            --jq '{total: .total_count, hits: [.items[]? | .repository.full_name] | unique}' \
-           2>&1); then
-    say "  ! search failed for: $term"
-    printf '%s\n' "$json" | sed 's/^/       /'
-    alerts=$((alerts + 1))
-    return
-  fi
+           2>&1); do
+    # "try again in 87.003950621s": in Actions the first search of a run is answered so.
+    wait=$(printf '%s' "$json" | sed -n 's/.*try again in \([0-9][0-9]*\)[.0-9]*s.*/\1/p' | head -n 1)
+    if [ -z "$wait" ] || [ "$wait" -gt 600 ] || [ "$attempt" -ge 5 ]; then
+      say "  ! search failed for: $term"
+      printf '%s\n' "$json" | sed 's/^/       /'
+      alerts=$((alerts + 1))
+      return
+    fi
+    say "  ..  GitHub asks to wait ${wait} s for «$term» (attempt $attempt)"
+    sleep $((wait + 5))
+    attempt=$((attempt + 1))
+  done
   count=$(printf '%s' "$json" | grep -o '"total":[0-9]*' | grep -o '[0-9]*')
   if [ "${count:-0}" -gt 0 ]; then
     say "  ⚠  $count external hit(s) for «$term»:"
@@ -68,7 +75,7 @@ search_github() {
   else
     say "  ok  no external code hits for «$term»"
   fi
-  sleep 7   # GitHub search: 30 requests/min
+  sleep 7   # GitHub code search: 10 requests/min
 }
 
 check_crate() {
