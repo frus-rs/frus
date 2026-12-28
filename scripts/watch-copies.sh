@@ -11,13 +11,14 @@
 # Requires: gh (authenticated), curl. Run: bash scripts/watch-copies.sh
 set -u
 
-OWN_REPO="frus-rs/frus"
+# Every repository of the organisation is ours: the website names the crates too.
+OWN_ORG="frus-rs"
 
 # Identifiers distinctive enough that a hit almost certainly came from frus.
 # VERIFIED to return zero external hits on 2026-11-02 — a new hit is a signal.
 # Do NOT add common names here: `paint_elevation` and `takes_typing`, for
 # example, occur in hundreds of unrelated projects and only create noise.
-# To add a token, first run:  gh api -X GET search/code -f q='"TOKEN" -repo:frus-rs/frus' --jq .total_count
+# To add a token, first run:  gh api -X GET search/code -f q='"TOKEN" -org:frus-rs' --jq .total_count
 # and only keep it if that prints 0.
 TOKENS=(
   "QUICK_DECODE_PIXELS"
@@ -48,12 +49,14 @@ search_github() {
   local term="$1"
   # URL-encode via gh's -f (it handles it); exclude our own repo.
   local json count
-  # gh prints an API error on stdout, so its exit status is what tells a failure from no hits.
+  # gh prints an API error on stdout and a line about it on stderr, so its exit status is what
+  # tells a failure from no hits. Both are shown: the reason was thrown away for two months.
   if ! json=$(gh api -X GET search/code \
-           -f q="\"$term\" -repo:$OWN_REPO" \
+           -f q="\"$term\" -org:$OWN_ORG" \
            --jq '{total: .total_count, hits: [.items[]? | .repository.full_name] | unique}' \
-           2>/dev/null); then
-    say "  ! search failed or rate-limited for: $term"
+           2>&1); then
+    say "  ! search failed for: $term"
+    printf '%s\n' "$json" | sed 's/^/       /'
     alerts=$((alerts + 1))
     return
   fi
