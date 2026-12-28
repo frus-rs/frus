@@ -64,9 +64,7 @@ fn the_first_code_wins_over_later_numbers() {
 
 #[test]
 fn a_message_s_code_is_its_text_s() {
-    let message = SmsMessage {
-        text: "Your code is 7788".into(),
-    };
+    let message = SmsMessage::new("Your code is 7788");
     assert_eq!(message.code().as_deref(), Some("7788"));
 }
 
@@ -87,12 +85,7 @@ fn requests_are_answered_once_and_replaced_by_newer_ones() {
     }));
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(busy());
-    answered(
-        started.get(),
-        Ok(SmsMessage {
-            text: "code 1234".into(),
-        }),
-    );
+    answered(started.get(), Ok(SmsMessage::new("code 1234")));
     match first.as_mut().poll(&mut cx) {
         Poll::Ready(Ok(message)) => assert_eq!(message.code().as_deref(), Some("1234")),
         other => panic!("{other:?}"),
@@ -153,12 +146,7 @@ fn requests_are_answered_once_and_replaced_by_newer_ones() {
     assert_eq!(text, "a token");
     assert!(busy());
     let mut answer = pin!(made.answer());
-    answered(
-        token_request.get(),
-        Ok(SmsMessage {
-            text: "Code 5566".into(),
-        }),
-    );
+    answered(token_request.get(), Ok(SmsMessage::new("Code 5566")));
     match answer.as_mut().poll(&mut cx) {
         Poll::Ready(Ok(message)) => assert_eq!(message.code().as_deref(), Some("5566")),
         other => panic!("{other:?}"),
@@ -174,12 +162,7 @@ fn requests_are_answered_once_and_replaced_by_newer_ones() {
     // A field's request: its code goes to the field, which tests cannot see; it is gone after.
     let field = register(Waiter::Field(7));
     assert!(busy());
-    answered(
-        field,
-        Ok(SmsMessage {
-            text: "Your code 4455".into(),
-        }),
-    );
+    answered(field, Ok(SmsMessage::new("Your code 4455")));
     assert!(!busy());
 }
 
@@ -201,4 +184,38 @@ fn prefixes_are_joined_as_the_platform_splits_them() {
     );
     assert!(joined_prefixes(&["a,b"]).is_err());
     assert!(joined_prefixes(&["frus", ""]).is_err());
+}
+
+#[test]
+fn a_code_the_platform_found_is_kept_as_it_is() {
+    assert_eq!(
+        SmsMessage::holding("ab12cd".into()).code().as_deref(),
+        Some("ab12cd")
+    );
+    assert_eq!(SmsMessage::new("ab12cd").code(), None);
+}
+
+#[test]
+fn a_browser_s_refusals_are_told_apart() {
+    let error = |name: &str, message: &str| web_error(name, message.into());
+    assert_eq!(
+        error("AbortError", "OTP retrieval was cancelled."),
+        SmsCodeError::Declined
+    );
+    assert_eq!(
+        error("InvalidStateError", "OTP retrieval timed out."),
+        SmsCodeError::TimedOut
+    );
+    assert_eq!(
+        error("InvalidStateError", "OTP backend unavailable."),
+        SmsCodeError::Unavailable("OTP backend unavailable.".into())
+    );
+    assert_eq!(
+        error("NotAllowedError", "not enabled in this document"),
+        SmsCodeError::Unavailable("not enabled in this document".into())
+    );
+    assert_eq!(
+        error("TypeError", "no"),
+        SmsCodeError::Failed("TypeError: no".into())
+    );
 }

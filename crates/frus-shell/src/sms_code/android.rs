@@ -411,9 +411,7 @@ extern "system" fn native_answer(
     };
     clear_exception(&mut env);
     let answer = match code {
-        0 => Ok(SmsMessage {
-            text: text.unwrap_or_default(),
-        }),
+        0 => Ok(SmsMessage::new(text.unwrap_or_default())),
         1 => Err(SmsCodeError::Declined),
         2 => Err(SmsCodeError::TimedOut),
         3 => Err(SmsCodeError::Unavailable(text.unwrap_or_default())),

@@ -97,9 +97,17 @@ fn thread_locals_are_reached_through_functions_compiled_once() {
             .unwrap_or(lines.len());
         for (at, line) in lines[..end].iter().enumerate() {
             let touches = names.iter().any(|name| {
-                [".with(", ".set(", ".get(", ".take(", ".replace("]
-                    .iter()
-                    .any(|call| line.contains(&format!("{name}{call}")))
+                [
+                    ".with(",
+                    ".with_borrow(",
+                    ".with_borrow_mut(",
+                    ".set(",
+                    ".get(",
+                    ".take(",
+                    ".replace(",
+                ]
+                .iter()
+                .any(|call| line.contains(&format!("{name}{call}")))
             });
             if !touches {
                 continue;

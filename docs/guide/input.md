@@ -268,9 +268,22 @@ of the package, take the `sms-token` feature instead of `sms-code`: everything a
 
 `sms_code::code_in(text)` is how frus finds a code in a message: the first run of 4 to 8 digits
 on its own, or `123-456`. `frus build` and `frus run` put Google Play services' SMS library into
-the package of an application with the feature; no permission is needed. Elsewhere every call
-answers `SmsCodeError::Unsupported`, and the field keeps what the platform offers: the browser's
-`one-time-code` autofill, the iPhone's code above the keyboard.
+the package of an application with the feature; no permission is needed.
+
+On the Web, `consent` and the field use the browser's WebOTP: Chromium browsers on Android, on a
+page served over HTTPS. The last line of the SMS must name the site and the code:
+
+```text
+Your code is 123456.
+
+@example.com #123456
+```
+
+The browser asks the person and gives the code alone, letters included. A page in a frame needs
+the `otp-credentials` permission from the page around it.
+
+Elsewhere every call answers `SmsCodeError::Unsupported`, and the field keeps what the platform
+offers: another browser's `one-time-code` autofill, the iPhone's code above the keyboard.
 
 `Field` puts a label, a description, an error and a required marker around any
 control — a field, a dropdown, a group of radio buttons — and a screen reader reads its error out

@@ -471,6 +471,29 @@ mod web {
             )
         }
 
+        /// What puts a text into field `id` whenever it is called, as the browser filling the
+        /// field would: the code of an SMS (milestone 1024). The element itself is given the
+        /// text, then says so. A change told to the field alone would be undone by any
+        /// report of the element, still empty, made before the next frame.
+        #[cfg(feature = "sms-token")]
+        pub(crate) fn filler(&self, id: WidgetId) -> impl Fn(String) + 'static {
+            let document = self.document.clone();
+            move |text| {
+                let over = format!("[data-frus-field=\"{}\"]", id.as_u64());
+                let element = document.query_selector(&over).ok().flatten();
+                let Some(el) = element.and_then(|el| el.dyn_into::<HtmlElement>().ok()) else {
+                    log::debug!("web: no element over the field to fill");
+                    return;
+                };
+                set_value(&el, &text);
+                let end = text.encode_utf16().count() as u32;
+                set_selection(&el, end, end, false);
+                if let Ok(event) = Event::new("input") {
+                    let _ = el.dispatch_event(&event);
+                }
+            }
+        }
+
         /// The changes the browser made since the last call, oldest first.
         pub(crate) fn take_changes(&self) -> Vec<(WidgetId, Element)> {
             std::mem::take(&mut self.changes.borrow_mut())

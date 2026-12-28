@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! **Codes that arrive by SMS** (features `sms-code`, milestone 1022, and `sms-token`,
-//! milestone 1023): the message holding a one-time code, handed to the application by the
+//! **Codes that arrive by SMS** (features `sms-code`, milestones 1022 and 1024, and
+//! `sms-token`, milestone 1023): the message holding a one-time code, handed to the application by the
 //! platform, without the application ever reading the person's messages.
 //!
 //! A field whose autofill hint is [`AutofillHint::OneTimeCode`](frus_widgets::AutofillHint)
@@ -12,7 +12,7 @@
 //!
 //! | Way | What the person sees | What the SMS must hold | Android needs |
 //! | --- | --- | --- | --- |
-//! | [`consent`] | A prompt: *allow the application to read this message?* | A code, 4 to 10 characters with at least one digit. | Google Play services |
+//! | [`consent`] | A prompt: *allow the application to read this message?* | A code, 4 to 10 characters with at least one digit; on the Web, the site and the code as its last line. | Google Play services |
 //! | [`retrieve`] | Nothing. | The application's hash, [`app_hash`], at its end. | Google Play services, or Android 10 |
 //! | [`token`] | Nothing. | A token made for this one request. | Android 8 |
 //! | [`app_token`] | Nothing. | The application's hash, and a chosen start. | Android 10 |
@@ -23,7 +23,8 @@
 //! **Automatically**, a field with the one-time-code hint starts [`consent`] when it takes the
 //! focus, and the code in the message the person shares is put into it, as an autofill
 //! service's value would be. Where Google Play services are missing, it waits for a message
-//! holding the application's hash instead. [`set_automatic`] turns that off.
+//! holding the application's hash instead. The wait starts again when the platform's time is
+//! over. [`set_automatic`] turns that off.
 //!
 //! ```no_run
 //! use frus_shell::sms_code;
@@ -39,6 +40,7 @@
 //! | Platform | Source |
 //! | --- | --- |
 //! | Android | Google Play services' SMS User Consent and SMS Retriever APIs (`frus build` puts the libraries into the package of an application built with `sms-code`), and the system's `SmsManager`. |
+//! | Web | WebOTP, for [`consent`]: Chromium browsers on Android, over HTTPS. The SMS's last line names the site and the code, `@example.com #123456`. The browser gives the code alone, so [`SmsMessage::text`] is the code. |
 //! | Others | [`SmsCodeError::Unsupported`]. |
 
 use std::collections::HashMap;
@@ -53,17 +55,44 @@ mod android;
 #[cfg(android)]
 pub(crate) use android::remember;
 
+#[cfg(web)]
+mod web;
+
+#[cfg(web)]
+pub(crate) use web::field_focused;
+
 /// An SMS the platform handed over.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SmsMessage {
-    /// The whole message.
+    /// The whole message; on the Web, the code alone, which is all a browser gives.
     pub text: String,
+    /// The code, when the platform found it itself.
+    known: Option<String>,
 }
 
 impl SmsMessage {
-    /// The one-time code the message holds, if it holds one ([`code_in`]).
+    /// A message of this text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            known: None,
+        }
+    }
+
+    /// A message of which the platform gives the code alone.
+    #[cfg_attr(not(any(web, test)), allow(dead_code))]
+    fn holding(code: String) -> Self {
+        Self {
+            text: code.clone(),
+            known: Some(code),
+        }
+    }
+
+    /// The one-time code the message holds, if it holds one: the one the platform found,
+    /// letters included, or the one [`code_in`] finds.
     pub fn code(&self) -> Option<String> {
-        code_in(&self.text)
+        self.known.clone().or_else(|| code_in(&self.text))
     }
 }
 
@@ -210,14 +239,20 @@ impl Slot {
 }
 
 /// Who waits for a request's answer.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 enum Waiter {
     /// An application's `await`.
     Caller(Arc<Slot>),
-    /// A focused field with the one-time-code hint, by the id the autofill structure gives it:
-    /// the code goes into it.
-    Field(i32),
+    /// A focused field with the one-time-code hint: the code goes into it.
+    Field(FieldId),
 }
+
+/// How the platform knows a field: by the id the autofill structure gives it.
+#[cfg(not(web))]
+type FieldId = i32;
+/// How the platform knows a field: by its widget's id.
+#[cfg(web)]
+type FieldId = u64;
 
 static WAITING: Mutex<Option<HashMap<u64, Waiter>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -230,7 +265,7 @@ fn waiting() -> MutexGuard<'static, Option<HashMap<u64, Waiter>>> {
 /// Takes `waiter` in as a new request, and answers its number. Any request still waiting is
 /// told it was replaced, and the source it waited on stops: the platform waits for one message
 /// at a time.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 fn register(waiter: Waiter) -> u64 {
     let request = NEXT.fetch_add(1, Ordering::Relaxed);
     let replaced: Vec<(u64, Waiter)> = {
@@ -249,7 +284,7 @@ fn register(waiter: Waiter) -> u64 {
 
 /// The platform's answer to request `request`. An answer nobody waits for any more is
 /// dropped.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 pub(crate) fn answered(request: u64, answer: Answer) {
     let waiter = waiting().as_mut().and_then(|map| map.remove(&request));
     match waiter {
@@ -272,6 +307,9 @@ fn deliver(waiter: Waiter, answer: Answer) {
                 }
                 None => log::debug!("sms code: the message shared holds no code"),
             },
+            // The platform's wait is over and the field still wants its code: a slow SMS is
+            // waited for again. A field that no longer does has no waiter left to be told.
+            Err(SmsCodeError::TimedOut) => start_for_field(field),
             Err(err) => log::debug!("sms code: no code for the field ({err})"),
         },
     }
@@ -282,11 +320,30 @@ fn fill(field: i32, code: String) {
     crate::android_autofill::push_fill(field, code);
 }
 
-#[cfg(not(android))]
-fn fill(_field: i32, _code: String) {}
+#[cfg(web)]
+use web::fill;
+
+#[cfg(not(any(android, web)))]
+fn fill(_field: FieldId, _code: String) {}
+
+/// What a browser's refusal means, by the exception's name and message.
+#[cfg_attr(not(any(web, test)), allow(dead_code))]
+fn web_error(name: &str, message: String) -> SmsCodeError {
+    match name {
+        // The person closed the prompt; a wait frus stops itself answers nobody.
+        "AbortError" => SmsCodeError::Declined,
+        // Chromium has one name for three things, and only the message tells them apart.
+        "InvalidStateError" if message.contains("timed out") => SmsCodeError::TimedOut,
+        // No SMS source, or a page not allowed to ask: a frame without the permission.
+        "InvalidStateError" | "NotAllowedError" | "NotSupportedError" | "SecurityError" => {
+            SmsCodeError::Unavailable(message)
+        }
+        _ => SmsCodeError::Failed(format!("{name}: {message}")),
+    }
+}
 
 /// Whether a request is waiting.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 fn busy() -> bool {
     waiting().as_ref().is_some_and(|map| !map.is_empty())
 }
@@ -308,14 +365,14 @@ impl Drop for Forget {
 
 /// Starts a request with `start`, which hands its number to the platform, and waits for its
 /// answer.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 async fn wait(start: impl FnOnce(u64) -> Result<(), SmsCodeError>) -> Answer {
     let (waiting, ()) = begin(start)?;
     waiting.answer().await
 }
 
 /// Starts a request with `start`, and answers it with what `start` made.
-#[cfg_attr(not(any(android, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, web, test)), allow(dead_code))]
 fn begin<T>(
     start: impl FnOnce(u64) -> Result<T, SmsCodeError>,
 ) -> Result<(Waiting, T), SmsCodeError> {
@@ -383,6 +440,10 @@ pub fn is_supported() -> bool {
 /// With a `sender`, only that number's messages are offered; with none, those of any number
 /// not in the person's contacts. The platform waits up to five minutes; start the wait before
 /// asking the server to send the code. No permission is needed.
+///
+/// On the Web the browser matches the message by the site its last line names,
+/// `@example.com #123456`, and `sender` is not used. A page in a frame needs the
+/// `otp-credentials` permission from the page around it.
 pub async fn consent(sender: Option<&str>) -> Result<SmsMessage, SmsCodeError> {
     platform::consent(sender.map(str::to_owned)).await
 }
@@ -491,10 +552,16 @@ pub fn automatic() -> bool {
 }
 
 /// A field with the one-time-code hint took the focus, known to the autofill structure as
-/// `field`: unless the application turned it off or a request already waits, a wait starts for
-/// it.
+/// `field`.
 #[cfg(android)]
 pub(crate) fn field_focused(field: i32) {
+    start_for_field(field);
+}
+
+/// Starts a wait for field `field`, unless the application turned that off, a request already
+/// waits, or the platform has no way.
+#[cfg(any(android, web))]
+fn start_for_field(field: FieldId) {
     if !automatic() || busy() {
         return;
     }
@@ -504,9 +571,9 @@ pub(crate) fn field_focused(field: i32) {
     }
     let request = register(Waiter::Field(field));
     let started = if consent {
-        android::start_consent(request, None)
+        platform::start_consent(request)
     } else {
-        android::start_retrieve(request)
+        platform::start_retrieve(request)
     };
     if let Err(err) = started {
         waiting().as_mut().and_then(|map| map.remove(&request));
@@ -514,8 +581,12 @@ pub(crate) fn field_focused(field: i32) {
     }
 }
 
-/// The form the automatic wait was for has left the screen: it stops.
-#[cfg(android)]
+#[cfg(not(any(android, web)))]
+fn start_for_field(_field: FieldId) {}
+
+/// The form the automatic wait was for has left the screen, or on the Web the field has lost the
+/// focus: it stops.
+#[cfg(any(android, web))]
 pub(crate) fn form_left() {
     let fields: Vec<u64> = waiting()
         .as_ref()
@@ -536,7 +607,11 @@ pub(crate) fn form_left() {
 mod platform {
     use super::{android, begin, wait, Answer, SmsCodeError, SmsToken, SmsWay};
 
-    pub(super) use super::android::{app_hash, cancel};
+    pub(super) use super::android::{app_hash, cancel, start_retrieve};
+
+    pub(super) fn start_consent(request: u64) -> Result<(), SmsCodeError> {
+        android::start_consent(request, None)
+    }
 
     pub(super) fn supports(way: SmsWay) -> bool {
         match way {
@@ -561,7 +636,38 @@ mod platform {
     }
 }
 
-#[cfg(not(android))]
+#[cfg(web)]
+mod platform {
+    use super::{wait, web, Answer, SmsCodeError, SmsToken, SmsWay};
+
+    pub(super) use super::web::{cancel, start as start_consent};
+
+    pub(super) fn supports(way: SmsWay) -> bool {
+        way == SmsWay::Consent && web::is_supported()
+    }
+
+    pub(super) async fn consent(_sender: Option<String>) -> Answer {
+        wait(start_consent).await
+    }
+
+    pub(super) fn start_retrieve(_request: u64) -> Result<(), SmsCodeError> {
+        Err(SmsCodeError::Unsupported)
+    }
+
+    pub(super) async fn retrieve() -> Answer {
+        Err(SmsCodeError::Unsupported)
+    }
+
+    pub(super) fn token(_hash: bool, _prefixes: Option<String>) -> Result<SmsToken, SmsCodeError> {
+        Err(SmsCodeError::Unsupported)
+    }
+
+    pub(super) fn app_hash() -> Option<String> {
+        None
+    }
+}
+
+#[cfg(not(any(android, web)))]
 mod platform {
     use super::{Answer, SmsCodeError, SmsToken, SmsWay};
 
