@@ -70,8 +70,9 @@ sqlite = ["dep:rusqlite", "dep:async-channel"]
 # from `ring`, already in the tree through the `net` feature's TLS.
 auth = ["json", "dep:ring", "dep:async-channel", "web-sys/Crypto", "web-sys/SubtleCrypto"]
 # Bluetooth Low Energy as a central: `ble::scan`, `ble::connect`, GATT reads, writes and
-# notifications (milestone 940). Off by default.
+# notifications (milestone 940). Linux talks to BlueZ over D-Bus (milestone 1027). Off by default.
 ble = [
+    "dep:zbus",
     "windows/Devices_Bluetooth",
     "windows/Devices_Bluetooth_Advertisement",
     "windows/Devices_Bluetooth_GenericAttributeProfile",
@@ -296,7 +297,8 @@ version = "5.2"
 optional = true
 features = ["rt-async-io-crypto-rust"]
 
-# The taskbar (feature `taskbar`) on Linux: the launcher entry signal, over D-Bus.
+# The taskbar (feature `taskbar`) on Linux: the launcher entry signal, over D-Bus. Bluetooth Low
+# Energy (feature `ble`) there: BlueZ, the system's Bluetooth service.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))'.dependencies.zbus]
 version = "6"
 optional = true
