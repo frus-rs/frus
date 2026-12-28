@@ -115,7 +115,8 @@ scanner-all-formats = ["scanner", "rxing/full_barcode_format_support"]
 audio = ["video", "windows/Media_Capture", "windows/Media_Devices", "windows/Media_MediaProperties"]
 # Video playback: `VideoPlayerController`, `VideoPlayer` (milestone 797). Off by default. The
 # platform's own player does the work (Android's MediaPlayer, Windows' Media Foundation, the
-# browser's <video>), so nothing is compiled in but the bindings.
+# browser's <video>, Linux's GStreamer opened at run time), so nothing is compiled in but the
+# bindings.
 video = [
     "windows/Win32_Media_MediaFoundation",
     "windows/Win32_Graphics_Imaging",

@@ -84,8 +84,8 @@ These need no JNI, no platform code and no setup; each is one call, re-exported 
   `.window_size(w, h)` is the size of the first run.
 - **Playing video**: `frus::VideoPlayerController::network_url(..)` (or `asset`, `file`;
   feature `video`) plays a clip with the platform's player — `MediaPlayer` on Android, Media
-  Foundation on Windows, `<video>` on the web — and `VideoPlayer`, `VideoProgressIndicator` and
-  `VideoControls` show and drive it. No JNI to write. macOS, Linux and iOS answer
+  Foundation on Windows, GStreamer on Linux, `<video>` on the web — and `VideoPlayer`, `VideoProgressIndicator` and
+  `VideoControls` show and drive it. No JNI to write. macOS and iOS answer
   `VideoError::Unsupported` for now. See [the guide](guide/video.md).
 - **Playing sound**: `frus::AudioPlayer::file(..)` (or `asset`, `network_url`; feature `audio`)
   plays music, a voice note or a sound effect with the same platform players, with no picture:

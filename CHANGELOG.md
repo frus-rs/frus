@@ -44,6 +44,10 @@ any release may break.
 - **The code from the SMS, on the Web** (J1024, #45). `sms_code::consent` and a field with the
   one-time-code hint ask the browser for it with WebOTP (Chromium on Android, over HTTPS), for
   an SMS whose last line is `@example.com #123456`.
+- **Video, sound and recording on Linux** (J1025). `VideoPlayerController`, `AudioPlayer` and
+  `AudioRecorder` work there through GStreamer, which GNOME and KDE install. It is opened at run
+  time: no package is needed to build, and without it the application still starts and the call
+  says what is missing.
 
 ## [0.9.0] - 2026-12-25
 

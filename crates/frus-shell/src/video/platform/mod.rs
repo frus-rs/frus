@@ -9,6 +9,8 @@ use super::controller::{DataSource, Player, Sink, VideoError};
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(windows)]
@@ -29,21 +31,33 @@ pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Playe
     {
         windows::open(source, sink)
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::open(source, sink)
+    }
     #[cfg(target_arch = "wasm32")]
     {
         web::open(source, sink)
     }
-    #[cfg(not(any(target_os = "android", windows, target_arch = "wasm32")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "linux",
+        windows,
+        target_arch = "wasm32"
+    )))]
     {
         let _ = (source, sink);
         Err(VideoError::Unsupported(
-            "frus plays video on Android, Windows and the Web for now",
+            "frus plays video on Android, Windows, Linux and the Web for now",
         ))
     }
 }
 
 /// What a file's first bytes say it is, for the file name a player reads it under.
-#[cfg_attr(not(any(target_os = "android", windows)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 pub(crate) fn extension(bytes: &[u8]) -> &'static str {
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
         if &bytes[8..10] == b"qt" {
@@ -67,7 +81,7 @@ pub(crate) fn extension(bytes: &[u8]) -> &'static str {
 /// Where an asset's bytes are read from by a player that reads files: written once into the
 /// application's cache folder, under a name made of their length and a hash of them, and
 /// reused while the same bytes are there.
-#[cfg(any(target_os = "android", windows))]
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
 pub(crate) fn asset_file(bytes: &'static [u8]) -> Result<std::path::PathBuf, VideoError> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -112,7 +126,7 @@ mod tests {
         assert_eq!(extension(b""), "mp4");
     }
 
-    #[cfg(any(target_os = "android", windows))]
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
     #[test]
     fn an_asset_is_written_once_and_reused() {
         static CLIP: &[u8] = b"\0\0\0\x20ftypisom-a-test-clip-of-no-length";
