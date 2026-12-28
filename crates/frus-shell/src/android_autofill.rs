@@ -129,7 +129,7 @@ pub(crate) fn drain() -> Vec<(i32, String)> {
 /// A value for the field the autofill structure knows by `virtual_id`, from elsewhere than the
 /// service: the code of an SMS the person shared (milestone 1022). It goes where the service's
 /// values go, so it reaches the field the same way.
-#[cfg(feature = "sms-code")]
+#[cfg(feature = "sms-token")]
 pub(crate) fn push_fill(virtual_id: i32, value: String) {
     FILLS.lock().unwrap().push((virtual_id, value));
     crate::android_ime::wake();

@@ -181,7 +181,7 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
     #[cfg(feature = "purchases")]
     crate::purchases::remember(&mut env, &loader, &activity);
     // And codes that arrive by SMS (milestone 1022), loaded when first needed.
-    #[cfg(feature = "sms-code")]
+    #[cfg(feature = "sms-token")]
     crate::sms_code::remember(&mut env, &loader, &activity);
     // And what an intent that opens the application carries (milestone 801).
     crate::android_link::install(&mut env, &loader);

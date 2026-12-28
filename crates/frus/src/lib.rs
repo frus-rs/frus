@@ -439,10 +439,11 @@ pub use frus_shell::printing;
 /// # }
 /// ```
 pub use frus_shell::sensors;
-/// **Codes that arrive by SMS** (feature `sms-code`, milestone 1022): a field with the
-/// one-time-code hint is filled by itself with the code of the SMS the person agrees to share,
-/// and `frus::sms_code::consent` and `frus::sms_code::retrieve` hand the application the
-/// message itself.
+/// **Codes that arrive by SMS** (feature `sms-code`, milestones 1022 and 1023): a field with
+/// the one-time-code hint is filled by itself with the code of the SMS the person agrees to
+/// share, and `frus::sms_code::consent`, `retrieve`, `token` and `app_token` hand the
+/// application the message itself. The feature `sms-token` is the part that needs no Google
+/// Play services.
 ///
 /// ```no_run
 /// # async fn f() -> Result<(), frus::sms_code::SmsCodeError> {
@@ -450,7 +451,7 @@ pub use frus_shell::sensors;
 /// println!("{:?}", message.code());
 /// # Ok(()) }
 /// ```
-#[cfg(feature = "sms-code")]
+#[cfg(feature = "sms-token")]
 pub use frus_shell::sms_code;
 /// **Showing and hiding the system bars** (milestone 898):
 /// `frus::system_chrome::set_enabled_system_ui_mode(SystemUiMode::ImmersiveSticky)` for a game

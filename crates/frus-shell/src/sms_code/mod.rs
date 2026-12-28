@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! **Codes that arrive by SMS** (feature `sms-code`, milestone 1022): the message holding a
-//! one-time code, handed to the application by the platform, without the application ever
-//! reading the person's messages.
+//! **Codes that arrive by SMS** (features `sms-code`, milestone 1022, and `sms-token`,
+//! milestone 1023): the message holding a one-time code, handed to the application by the
+//! platform, without the application ever reading the person's messages.
 //!
 //! A field whose autofill hint is [`AutofillHint::OneTimeCode`](frus_widgets::AutofillHint)
 //! already asks the platform's autofill service and keyboard for the code. Not every service
 //! or keyboard offers one, so this module gives the application the ways that do not depend on
-//! them, and uses the first by itself:
+//! them:
 //!
-//! | Way | What the person sees | What the SMS must hold |
-//! | --- | --- | --- |
-//! | [`consent`] | A prompt: *allow the application to read this message?* | A code, 4 to 10 characters with at least one digit. |
-//! | [`retrieve`] | Nothing. | The application's hash, [`app_hash`], at its end. |
+//! | Way | What the person sees | What the SMS must hold | Android needs |
+//! | --- | --- | --- | --- |
+//! | [`consent`] | A prompt: *allow the application to read this message?* | A code, 4 to 10 characters with at least one digit. | Google Play services |
+//! | [`retrieve`] | Nothing. | The application's hash, [`app_hash`], at its end. | Google Play services, or Android 10 |
+//! | [`token`] | Nothing. | A token made for this one request. | Android 8 |
+//! | [`app_token`] | Nothing. | The application's hash, and a chosen start. | Android 10 |
+//!
+//! `sms-token` is Android's own part, with nothing of Google's in the package; `sms-code` is
+//! that and Google Play services' part. [`supports`] says which ways work here and now.
 //!
 //! **Automatically**, a field with the one-time-code hint starts [`consent`] when it takes the
 //! focus, and the code in the message the person shares is put into it, as an autofill
-//! service's value would be. [`set_automatic`] turns that off.
+//! service's value would be. Where Google Play services are missing, it waits for a message
+//! holding the application's hash instead. [`set_automatic`] turns that off.
 //!
 //! ```no_run
 //! use frus_shell::sms_code;
@@ -32,7 +38,7 @@
 //!
 //! | Platform | Source |
 //! | --- | --- |
-//! | Android | Google Play services' SMS User Consent and SMS Retriever APIs. `frus build` puts the libraries into the package of an application built with this feature. |
+//! | Android | Google Play services' SMS User Consent and SMS Retriever APIs (`frus build` puts the libraries into the package of an application built with `sms-code`), and the system's `SmsManager`. |
 //! | Others | [`SmsCodeError::Unsupported`]. |
 
 use std::collections::HashMap;
@@ -67,7 +73,8 @@ pub enum SmsCodeError {
     /// This platform hands over no SMS.
     Unsupported,
     /// The platform's source cannot be used now: Google Play services missing, disabled or
-    /// too old, or its libraries not in the package. The text says which.
+    /// too old, its libraries not in the package, an Android too old, or a device that is no
+    /// phone. The text says which.
     Unavailable(String),
     /// The person refused to share the message.
     Declined,
@@ -221,18 +228,20 @@ fn waiting() -> MutexGuard<'static, Option<HashMap<u64, Waiter>>> {
 }
 
 /// Takes `waiter` in as a new request, and answers its number. Any request still waiting is
-/// told it was replaced: the platform waits for one message at a time.
+/// told it was replaced, and the source it waited on stops: the platform waits for one message
+/// at a time.
 #[cfg_attr(not(any(android, test)), allow(dead_code))]
 fn register(waiter: Waiter) -> u64 {
     let request = NEXT.fetch_add(1, Ordering::Relaxed);
-    let replaced: Vec<Waiter> = {
+    let replaced: Vec<(u64, Waiter)> = {
         let mut map = waiting();
         let map = map.get_or_insert_with(HashMap::new);
-        let old = map.drain().map(|(_, w)| w).collect();
+        let old = map.drain().collect();
         map.insert(request, waiter);
         old
     };
-    for waiter in replaced {
+    for (old, waiter) in replaced {
+        platform::cancel(old);
         deliver(waiter, Err(SmsCodeError::Replaced));
     }
     request
@@ -301,27 +310,71 @@ impl Drop for Forget {
 /// answer.
 #[cfg_attr(not(any(android, test)), allow(dead_code))]
 async fn wait(start: impl FnOnce(u64) -> Result<(), SmsCodeError>) -> Answer {
+    let (waiting, ()) = begin(start)?;
+    waiting.answer().await
+}
+
+/// Starts a request with `start`, and answers it with what `start` made.
+#[cfg_attr(not(any(android, test)), allow(dead_code))]
+fn begin<T>(
+    start: impl FnOnce(u64) -> Result<T, SmsCodeError>,
+) -> Result<(Waiting, T), SmsCodeError> {
     let slot = Arc::new(Slot::default());
     let request = register(Waiter::Caller(slot.clone()));
-    let forget = Forget(request);
-    if let Err(err) = start(request) {
-        drop(forget);
-        return Err(err);
+    let waiting = Waiting {
+        slot,
+        _forget: Forget(request),
+    };
+    let made = start(request)?;
+    Ok((waiting, made))
+}
+
+/// A request started and not answered yet; dropped, it is cancelled.
+struct Waiting {
+    slot: Arc<Slot>,
+    /// Cancels nothing once answered: the request is no longer in the map then.
+    _forget: Forget,
+}
+
+impl Waiting {
+    async fn answer(self) -> Answer {
+        std::future::poll_fn(|cx| self.slot.poll(cx.waker())).await
     }
-    let answer = std::future::poll_fn(move |cx| slot.poll(cx.waker())).await;
-    // Answered: nothing left to cancel.
-    std::mem::forget(forget);
-    answer
 }
 
 // ---------------------------------------------------------------------------------------
 // The API
 // ---------------------------------------------------------------------------------------
 
-/// Whether this platform can hand over an SMS now: on Android, Google Play services present
-/// and its libraries in the package.
+/// A way for the platform to hand an SMS over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SmsWay {
+    /// [`consent`]: the person agrees to share the message.
+    Consent,
+    /// [`retrieve`]: the message ends with the application's hash.
+    Retrieve,
+    /// [`token`]: the message holds a token made for one request.
+    Token,
+    /// [`app_token`]: the message holds the application's hash, and starts as chosen.
+    AppToken,
+}
+
+/// Whether `way` works on this device now.
+pub fn supports(way: SmsWay) -> bool {
+    platform::supports(way)
+}
+
+/// Whether any [`SmsWay`] works on this device now.
 pub fn is_supported() -> bool {
-    platform::is_supported()
+    [
+        SmsWay::Token,
+        SmsWay::Consent,
+        SmsWay::Retrieve,
+        SmsWay::AppToken,
+    ]
+    .into_iter()
+    .any(supports)
 }
 
 /// Waits for the next SMS that holds a code, then asks the person whether to share it with
@@ -340,8 +393,80 @@ pub async fn consent(sender: Option<&str>) -> Result<SmsMessage, SmsCodeError> {
 /// The server sending the code must end the message with the hash, on a line of its own or
 /// after a space; at most 140 bytes in all. The platform waits up to five minutes. No
 /// permission is needed.
+///
+/// Google Play services do it where they are; elsewhere, from Android 10, the system does, as
+/// for [`app_token`]: the same message works for both.
 pub async fn retrieve() -> Result<SmsMessage, SmsCodeError> {
     platform::retrieve().await
+}
+
+/// Asks the platform for a token, and for the next SMS that holds it.
+///
+/// Give [`SmsToken::token`] to the server that sends the code: it puts it anywhere in the
+/// message. The token is good for one message, and nobody else can know it, so a message that
+/// holds it is the answer to this very request. Nothing is shown to the person, no permission
+/// is needed, and the message does not go to the inbox. The wait lasts until the `SmsToken`,
+/// or the future of its [`message`](SmsToken::message), is dropped.
+///
+/// ```no_run
+/// use frus_shell::sms_code;
+///
+/// # async fn ask_server(_token: &str) {}
+/// # async fn f() -> Result<(), sms_code::SmsCodeError> {
+/// let waiting = sms_code::token()?;
+/// ask_server(waiting.token()).await;
+/// println!("{:?}", waiting.message().await?.code());
+/// # Ok(()) }
+/// ```
+pub fn token() -> Result<SmsToken, SmsCodeError> {
+    platform::token(false, None)
+}
+
+/// Asks the platform itself, without Google Play services, for the next SMS that holds the
+/// application's hash ([`app_hash`], which is the token answered) and starts with one of
+/// `prefixes`; with none given, however it starts.
+///
+/// The server knows the hash beforehand, so there is nothing to tell it. The wait lasts five
+/// minutes. Nothing is shown to the person, no permission is needed, and the message does not
+/// go to the inbox. A prefix must not be empty or hold a comma, which separates them for the
+/// platform.
+pub fn app_token(prefixes: &[&str]) -> Result<SmsToken, SmsCodeError> {
+    platform::token(true, joined_prefixes(prefixes)?)
+}
+
+/// `prefixes` as the platform takes them.
+fn joined_prefixes(prefixes: &[&str]) -> Result<Option<String>, SmsCodeError> {
+    if let Some(bad) = prefixes.iter().find(|p| p.is_empty() || p.contains(',')) {
+        return Err(SmsCodeError::Failed(format!(
+            "a prefix must not be empty or hold a comma: {bad:?}"
+        )));
+    }
+    Ok((!prefixes.is_empty()).then(|| prefixes.join(",")))
+}
+
+/// A wait for the SMS that holds a token ([`token`], [`app_token`]). Dropped, it stops.
+pub struct SmsToken {
+    token: String,
+    waiting: Waiting,
+}
+
+impl SmsToken {
+    /// What the SMS must hold.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The SMS, once it comes.
+    pub async fn message(self) -> Result<SmsMessage, SmsCodeError> {
+        self.waiting.answer().await
+    }
+}
+
+impl fmt::Debug for SmsToken {
+    /// Without the token: it is a secret of the application and its server.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmsToken").finish_non_exhaustive()
+    }
 }
 
 /// The eleven characters an SMS must end with for [`retrieve`] to hand it to this
@@ -353,27 +478,37 @@ pub fn app_hash() -> Option<String> {
     platform::app_hash()
 }
 
-/// Whether a field with the one-time-code hint starts [`consent`] by itself when it takes the
-/// focus (on by default), and is filled with the code the person shares.
+/// Whether a field with the one-time-code hint waits for the SMS by itself when it takes the
+/// focus (on by default), and is filled with the code: [`consent`] where Google Play services
+/// are, and otherwise [`retrieve`].
 pub fn set_automatic(on: bool) {
     AUTOMATIC.store(on, Ordering::Relaxed);
 }
 
-/// Whether fields start [`consent`] by themselves ([`set_automatic`]).
+/// Whether fields wait for the SMS by themselves ([`set_automatic`]).
 pub fn automatic() -> bool {
     AUTOMATIC.load(Ordering::Relaxed)
 }
 
 /// A field with the one-time-code hint took the focus, known to the autofill structure as
-/// `field`: unless the application turned it off or a request already waits, the consent wait
-/// starts for it.
+/// `field`: unless the application turned it off or a request already waits, a wait starts for
+/// it.
 #[cfg(android)]
 pub(crate) fn field_focused(field: i32) {
-    if !automatic() || busy() || !platform::is_supported() {
+    if !automatic() || busy() {
+        return;
+    }
+    let consent = supports(SmsWay::Consent);
+    if !consent && !supports(SmsWay::Retrieve) {
         return;
     }
     let request = register(Waiter::Field(field));
-    if let Err(err) = android::start_consent(request, None) {
+    let started = if consent {
+        android::start_consent(request, None)
+    } else {
+        android::start_retrieve(request)
+    };
+    if let Err(err) = started {
         waiting().as_mut().and_then(|map| map.remove(&request));
         log::debug!("sms code: the automatic wait did not start ({err})");
     }
@@ -398,21 +533,51 @@ pub(crate) fn form_left() {
 }
 
 #[cfg(android)]
-use android as platform;
+mod platform {
+    use super::{android, begin, wait, Answer, SmsCodeError, SmsToken, SmsWay};
+
+    pub(super) use super::android::{app_hash, cancel};
+
+    pub(super) fn supports(way: SmsWay) -> bool {
+        match way {
+            SmsWay::Consent => android::play_available(),
+            SmsWay::Retrieve => android::play_available() || android::token_supported(true),
+            SmsWay::Token => android::token_supported(false),
+            SmsWay::AppToken => android::token_supported(true),
+        }
+    }
+
+    pub(super) async fn consent(sender: Option<String>) -> Answer {
+        wait(|request| android::start_consent(request, sender)).await
+    }
+
+    pub(super) async fn retrieve() -> Answer {
+        wait(android::start_retrieve).await
+    }
+
+    pub(super) fn token(hash: bool, prefixes: Option<String>) -> Result<SmsToken, SmsCodeError> {
+        let (waiting, token) = begin(|request| android::start_token(request, hash, prefixes))?;
+        Ok(SmsToken { token, waiting })
+    }
+}
 
 #[cfg(not(android))]
 mod platform {
-    use super::{SmsCodeError, SmsMessage};
+    use super::{Answer, SmsCodeError, SmsToken, SmsWay};
 
-    pub(super) fn is_supported() -> bool {
+    pub(super) fn supports(_way: SmsWay) -> bool {
         false
     }
 
-    pub(super) async fn consent(_sender: Option<String>) -> Result<SmsMessage, SmsCodeError> {
+    pub(super) async fn consent(_sender: Option<String>) -> Answer {
         Err(SmsCodeError::Unsupported)
     }
 
-    pub(super) async fn retrieve() -> Result<SmsMessage, SmsCodeError> {
+    pub(super) async fn retrieve() -> Answer {
+        Err(SmsCodeError::Unsupported)
+    }
+
+    pub(super) fn token(_hash: bool, _prefixes: Option<String>) -> Result<SmsToken, SmsCodeError> {
         Err(SmsCodeError::Unsupported)
     }
 

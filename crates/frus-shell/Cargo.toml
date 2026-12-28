@@ -136,7 +136,11 @@ purchases = []
 # one-time-code hint filled by itself (milestone 1022). Off by default. Android asks Google Play
 # services: the feature compiles in a 10 KB bridge dex, and `frus build` puts the services' SMS
 # libraries into the package. Elsewhere every call answers `SmsCodeError::Unsupported`.
-sms-code = []
+sms-code = ["sms-token"]
+# The part of `sms-code` that is Android's own: `sms_code::token`, `sms_code::app_token`, and
+# `sms_code::retrieve` from Android 10 (milestone 1023). Off by default. A 7 KB bridge dex, and
+# nothing of Google's in the package.
+sms-token = []
 # A web page inside the page on Windows: `PlatformView::new("frus/webview", ..)` hosted by the
 # system's WebView2 (milestone 802). Off by default: the bindings are a few hundred kilobytes,
 # and the Edge WebView2 runtime must be on the machine (it ships with Windows 11). Without it,

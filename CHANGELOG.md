@@ -35,6 +35,12 @@ any release may break.
   `sms_code::retrieve` (no prompt, for an SMS ending with `sms_code::app_hash`) hand the
   application the message; `frus sms-hash` prints the hash for the server. `frus build` puts
   Google's SMS library into the package of an application with the feature only.
+- **The code from the SMS, without Google** (J1023, #45). `sms_code::token` gives a token made
+  for one request, and the SMS that holds it goes to the application alone (Android 8);
+  `sms_code::app_token` does it with the application's hash (Android 10). `sms_code::retrieve`
+  and a field with the one-time-code hint use that where Google Play services are missing, for
+  the same SMS. `sms_code::supports` says which ways work on the device. The `sms-token`
+  feature is this part alone, with nothing of Google's in the package.
 
 ## [0.9.0] - 2026-12-25
 
