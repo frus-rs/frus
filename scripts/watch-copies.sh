@@ -47,7 +47,7 @@ hr()  { printf -- '----------------------------------------------------------\n'
 
 search_github() {
   local term="$1"
-  local json count wait attempt=1
+  local json count wait deadline=$((SECONDS + 900))
   # URL-encode via gh's -f (it handles it); exclude our own repositories.
   # gh prints an API error on stdout and a line about it on stderr, so its exit status is what
   # tells a failure from no hits. Both are kept: the reason was thrown away for two months.
@@ -55,17 +55,20 @@ search_github() {
            -f q="\"$term\" -org:$OWN_ORG" \
            --jq '{total: .total_count, hits: [.items[]? | .repository.full_name] | unique}' \
            2>&1); do
-    # "try again in 87.003950621s": in Actions the first search of a run is answered so.
-    wait=$(printf '%s' "$json" | sed -n 's/.*try again in \([0-9][0-9]*\)[.0-9]*s.*/\1/p' | head -n 1)
-    if [ -z "$wait" ] || [ "$wait" -gt 600 ] || [ "$attempt" -ge 5 ]; then
+    # In Actions the limit is shared with other people's runs, so GitHub answers "try again in
+    # 87.003950621s", or "in 459.820888ms", several times in a row. Up to a quarter of an hour
+    # for one search; any other error, or a longer wait, is a failure.
+    wait=$(printf '%s' "$json" | sed -n \
+      -e 's/.*try again in [0-9][.0-9]*ms.*/1/p' \
+      -e 's/.*try again in \([0-9][0-9]*\)[.0-9]*s.*/\1/p' | head -n 1)
+    if [ -z "$wait" ] || [ $((SECONDS + wait)) -gt "$deadline" ]; then
       say "  ! search failed for: $term"
       printf '%s\n' "$json" | sed 's/^/       /'
       alerts=$((alerts + 1))
       return
     fi
-    say "  ..  GitHub asks to wait ${wait} s for «$term» (attempt $attempt)"
+    say "  ..  GitHub asks to wait ${wait} s for «$term»"
     sleep $((wait + 5))
-    attempt=$((attempt + 1))
   done
   count=$(printf '%s' "$json" | grep -o '"total":[0-9]*' | grep -o '[0-9]*')
   if [ "${count:-0}" -gt 0 ]; then
