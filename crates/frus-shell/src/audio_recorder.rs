@@ -34,7 +34,10 @@
 //!   MP4 on Safari, see [`Recording::mime_type`]), and the recording stays in the page's memory:
 //!   the path given to [`AudioRecorder::start`] is not used, and [`Recording::player`] plays it
 //!   from there.
-//! - **macOS, iOS, Linux**: [`RecordError::Unsupported`] for now.
+//! - **Linux**: GStreamer, which GNOME and KDE install, opened at run time, through the desktop's
+//!   sound server. An AAC encoder must be among its plugins: `gstreamer1.0-libav` on Debian and
+//!   Ubuntu.
+//! - **macOS, iOS**: [`RecordError::Unsupported`] for now.
 //!
 //! [`Permission::Microphone`]: crate::Permission::Microphone
 
@@ -366,7 +369,7 @@ async fn blocking_remove(_path: PathBuf) -> std::io::Result<()> {
 }
 
 /// The platforms that do not record in frus.
-#[cfg(not(any(android, windows, web)))]
+#[cfg(not(any(android, windows, web, target_os = "linux")))]
 mod platform {
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -402,7 +405,7 @@ mod platform {
 }
 
 /// What every native platform's file recording ends with.
-#[cfg(any(android, windows))]
+#[cfg(any(android, windows, target_os = "linux"))]
 fn finished(path: PathBuf, duration: Duration) -> Recording {
     Recording {
         source: DataSource::File(path),
@@ -695,6 +698,289 @@ mod platform {
 
     pub(super) fn amplitude(_recording: &Recording) -> Option<f32> {
         None
+    }
+}
+
+/// Linux: a GStreamer pipeline, from the sound server to an `.m4a` file.
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::ffi::{c_int, c_void};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{RecordConfig, RecordError};
+    use crate::gstreamer::{self as gst, Object, Ptr};
+
+    pub(super) struct Recording {
+        pipeline: Object,
+        /// The loudest sample since it was last read, as an `f32`'s bits. Behind the pipeline:
+        /// `Drop` stops it before this goes.
+        peak: Box<AtomicU32>,
+    }
+
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            // Waits for GStreamer's threads: the probe reads `peak` no more.
+            self.pipeline.set_state(gst::STATE_NULL);
+        }
+    }
+
+    /// The AAC encoders GStreamer may have, the best first.
+    const ENCODERS: [(&std::ffi::CStr, &str); 3] = [
+        (c"fdkaacenc", "fdkaacenc"),
+        (c"avenc_aac", "avenc_aac"),
+        (c"voaacenc", "voaacenc"),
+    ];
+
+    /// Keeps the loudest sample: the pipeline makes them `f32` where this is called.
+    unsafe extern "C" fn listen(_pad: Ptr, info: Ptr, user: *mut c_void) -> c_int {
+        let peak = &*user.cast::<AtomicU32>();
+        gst::probed(info, |data| {
+            let (samples, _) = data.as_chunks::<4>();
+            let loudest = samples
+                .iter()
+                .map(|s| f32::from_ne_bytes(*s).abs())
+                .fold(0.0f32, f32::max);
+            // Positive floats are in the order of their bits.
+            peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
+        })
+    }
+
+    /// `path` between quotes, as `gst_parse_launch` reads it.
+    fn quoted(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        format!("\"{}\"", text.replace('\\', r"\\").replace('"', "\\\""))
+    }
+
+    /// `autoaudiosrc` records from the desktop's chosen microphone.
+    const MICROPHONE: &str = "autoaudiosrc";
+
+    fn start_blocking(
+        source: &str,
+        path: &Path,
+        config: RecordConfig,
+    ) -> Result<Recording, RecordError> {
+        let api = gst::api().ok_or_else(|| RecordError::Failed(gst::MISSING.into()))?;
+        let (_, encoder) = ENCODERS
+            .iter()
+            .find(|(factory, _)| gst::has(api, factory))
+            .ok_or_else(|| {
+                RecordError::Failed(
+                    "GStreamer has no AAC encoder: install its libav plugin \
+                     (gstreamer1.0-libav)"
+                        .into(),
+                )
+            })?;
+        let io = |e: std::io::Error| RecordError::Failed(format!("{}: {e}", path.display()));
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(io)?;
+        }
+        std::fs::File::create(path).map_err(io)?;
+        let RecordConfig {
+            sample_rate,
+            channels,
+            bit_rate,
+        } = config;
+        let pipeline = api
+            .parse(&format!(
+                "{source} ! audioconvert ! audioresample \
+                 ! audio/x-raw,format={native},layout=interleaved,rate={sample_rate},channels={channels} \
+                 ! identity name=level ! audioconvert ! {encoder} bitrate={bit_rate} \
+                 ! aacparse ! mp4mux ! filesink location={file}",
+                native = if cfg!(target_endian = "big") { "F32BE" } else { "F32LE" },
+                file = quoted(path),
+            ))
+            .map_err(|refusal| RecordError::Failed(refusal.text))?;
+        let recording = Recording {
+            pipeline,
+            peak: Box::default(),
+        };
+        let user = std::ptr::from_ref::<AtomicU32>(&recording.peak)
+            .cast_mut()
+            .cast();
+        // SAFETY: `peak` is boxed, and freed after the pipeline is stopped (`Drop`).
+        unsafe { recording.pipeline.watch_output(c"level", listen, user) };
+        let started = recording.pipeline.set_state(gst::STATE_PLAYING)
+            && recording.pipeline.wait_state(Duration::from_secs(5));
+        // With no microphone, `autoaudiosrc` warns and goes on with silence of its own.
+        let trouble = recording
+            .pipeline
+            .bus()
+            .next_message(gst::MESSAGE_ERROR | gst::MESSAGE_WARNING, Duration::ZERO);
+        let failure = match trouble {
+            Some(trouble) => {
+                let why = trouble.refusal().text;
+                log::warn!("recording: {why}");
+                Some(RecordError::NoMicrophone)
+            }
+            None if !started => Some(RecordError::NoMicrophone),
+            None => None,
+        };
+        match failure {
+            None => Ok(recording),
+            Some(failure) => {
+                drop(recording);
+                let _ = std::fs::remove_file(path);
+                Err(failure)
+            }
+        }
+    }
+
+    pub(super) async fn start(
+        path: PathBuf,
+        config: RecordConfig,
+    ) -> Result<Recording, RecordError> {
+        blocking::unblock(move || start_blocking(MICROPHONE, &path, config)).await
+    }
+
+    async fn go(recording: Arc<Recording>, state: c_int) -> Result<(), RecordError> {
+        blocking::unblock(move || {
+            let pipeline = &recording.pipeline;
+            if pipeline.set_state(state) && pipeline.wait_state(Duration::from_secs(5)) {
+                Ok(())
+            } else {
+                Err(RecordError::Failed(
+                    "GStreamer refused to change state".into(),
+                ))
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn pause(recording: Arc<Recording>) -> Result<(), RecordError> {
+        go(recording, gst::STATE_PAUSED).await
+    }
+
+    pub(super) async fn resume(recording: Arc<Recording>) -> Result<(), RecordError> {
+        go(recording, gst::STATE_PLAYING).await
+    }
+
+    pub(super) async fn stop(
+        recording: Arc<Recording>,
+        path: PathBuf,
+        duration: Duration,
+    ) -> Result<super::Recording, RecordError> {
+        blocking::unblock(move || {
+            let pipeline = &recording.pipeline;
+            // The end reaches the file only while the pipeline runs: a paused one goes on for
+            // the time it takes.
+            pipeline.set_state(gst::STATE_PLAYING);
+            pipeline.send_end();
+            let ended = pipeline.bus().next_message(
+                gst::MESSAGE_EOS | gst::MESSAGE_ERROR,
+                Duration::from_secs(10),
+            );
+            pipeline.set_state(gst::STATE_NULL);
+            let written = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let failure = match ended {
+                _ if written == 0 => Some(RecordError::Empty),
+                Some(end) if end.kind() == gst::MESSAGE_EOS => None,
+                Some(error) => Some(RecordError::Failed(error.refusal().text)),
+                None => Some(RecordError::Failed(
+                    "the file was not closed in time".into(),
+                )),
+            };
+            match failure {
+                None => Ok(super::finished(path, duration)),
+                Some(failure) => {
+                    if failure == RecordError::Empty {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    Err(failure)
+                }
+            }
+        })
+        .await
+    }
+
+    pub(super) fn amplitude(recording: &Recording) -> Option<f32> {
+        Some(f32::from_bits(recording.peak.swap(0, Ordering::Relaxed)).clamp(0.0, 1.0))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use futures_lite::future::block_on;
+
+        #[test]
+        fn a_path_is_quoted_for_the_description() {
+            assert_eq!(quoted(Path::new("/a b/n.m4a")), "\"/a b/n.m4a\"");
+            assert_eq!(quoted(Path::new(r#"/a"b\c"#)), r#""/a\"b\\c""#);
+        }
+
+        /// The real pipeline, with a tone for a microphone: recorded, paused, closed, and
+        /// played back by the player. Run as the player's own test is.
+        #[test]
+        #[ignore]
+        fn gstreamer_records_a_tone_that_plays_back() {
+            let path = std::env::temp_dir().join("frus \"tone\" é/note.m4a");
+            let tone = "audiotestsrc is-live=true volume=0.5";
+            let recording =
+                start_blocking(tone, &path, RecordConfig::default()).expect("recording");
+            let recording = Arc::new(recording);
+            std::thread::sleep(Duration::from_millis(1000));
+            let level = amplitude(&recording).expect("a level");
+            assert!((0.4..=0.6).contains(&level), "{level}");
+            block_on(pause(recording.clone())).expect("paused");
+            amplitude(&recording);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(amplitude(&recording), Some(0.0), "silent while paused");
+            block_on(resume(recording.clone())).expect("resumed");
+            std::thread::sleep(Duration::from_millis(1000));
+            let note =
+                block_on(stop(recording, path.clone(), Duration::from_secs(2))).expect("a file");
+            assert_eq!(note.path(), Some(path.as_path()));
+
+            let api = gst::api().expect("GStreamer");
+            // SAFETY: no callback.
+            let player = unsafe {
+                api.player(
+                    c"video/x-raw",
+                    gst::AppSinkCallbacks {
+                        eos: None,
+                        new_preroll: None,
+                        new_sample: None,
+                        rest: [std::ptr::null_mut(); 4],
+                    },
+                    std::ptr::null_mut(),
+                )
+            }
+            .expect("a player");
+            let mut address = String::from("file://");
+            for byte in path.to_str().expect("text").bytes() {
+                address.push_str(&if byte == b'/' {
+                    "/".into()
+                } else {
+                    format!("%{byte:02X}")
+                });
+            }
+            player.set(c"uri", &address);
+            assert!(player.set_state(gst::STATE_PAUSED));
+            assert!(player.wait_state(Duration::from_secs(10)));
+            let long = player.duration().expect("its length");
+            println!(
+                "{long:?}, {} bytes",
+                std::fs::metadata(&path).unwrap().len()
+            );
+            assert!(
+                (Duration::from_millis(1700)..Duration::from_millis(2700)).contains(&long),
+                "the pause left out: {long:?}"
+            );
+            player.set_state(gst::STATE_NULL);
+            let _ = std::fs::remove_dir_all(path.parent().expect("its folder"));
+        }
+
+        #[test]
+        #[ignore]
+        fn gstreamer_without_a_microphone_says_so() {
+            let path = std::env::temp_dir().join("frus-no-microphone.m4a");
+            let config = RecordConfig::default();
+            let refused = start_blocking("pulsesrc server=/nowhere", &path, config);
+            assert_eq!(refused.err(), Some(RecordError::NoMicrophone));
+            assert!(!path.exists());
+        }
     }
 }
 

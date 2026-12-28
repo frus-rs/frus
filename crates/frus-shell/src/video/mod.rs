@@ -12,7 +12,9 @@
 //! - Android: `MediaPlayer`, its pictures drawn into a [`TextureSurface`](crate::TextureSurface);
 //! - Windows: Media Foundation's media engine, each new picture copied into an external texture;
 //! - the Web: a `<video>` element, each new picture drawn into the texture through a canvas;
-//! - macOS, Linux and iOS: not yet — the controller's
+//! - Linux: GStreamer, which GNOME and KDE install, opened at run time; each new picture copied
+//!   into the texture as the decoder made it;
+//! - macOS and iOS: not yet — the controller's
 //!   [`initialize`](VideoPlayerController::initialize) answers [`VideoError::Unsupported`].
 //!
 //! Nothing runs while no clip is open: no thread, no timer. While one plays, the platform's

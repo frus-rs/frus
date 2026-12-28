@@ -78,7 +78,7 @@ fn fraction(at: Duration, of: Duration) -> f32 {
 /// Why a clip cannot be played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VideoError {
-    /// This platform has no player frus can drive (macOS, Linux and iOS for now), or not for
+    /// This platform has no player frus can drive (macOS and iOS for now), or not for
     /// this kind of source (a file on the Web).
     Unsupported(&'static str),
     /// The source could not be opened or read: no such file, an address that does not answer,
@@ -239,7 +239,12 @@ impl Sink {
     /// Queues `event` and wakes the interface's thread. Positions coalesce: only the latest
     /// one not yet applied is kept.
     #[cfg_attr(
-        not(any(target_os = "android", windows, target_arch = "wasm32")),
+        not(any(
+            target_os = "android",
+            target_os = "linux",
+            windows,
+            target_arch = "wasm32"
+        )),
         allow(dead_code)
     )]
     pub(crate) fn send(&self, event: Event) {

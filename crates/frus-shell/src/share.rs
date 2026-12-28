@@ -28,15 +28,17 @@
 //!   needs no permission from Android 10; on older versions a share with files is
 //!   [`ShareError::Unsupported`], and text and links still go.
 //! - **Windows**: the system's share window, for the application's window. Where it cannot be
-//!   shown (no window of the application, an older Windows), the text and the link are **copied
-//!   to the clipboard** instead and the answer is [`ShareOutcome::CopiedToClipboard`], for the
-//!   application to say so.
+//!   shown (no window of the application, an older Windows), what is shared is **copied to the
+//!   clipboard** instead and the answer is [`ShareOutcome::CopiedToClipboard`], for the
+//!   application to say so. A clipboard holds text or files, not both: with files, the files are
+//!   copied, to paste in a folder, a message or a mail; without, the text and the link.
 //! - **macOS**: the system's share menu, over the application's window; the clipboard as on
 //!   Windows when there is no window to show it on.
 //! - **The web**: the browser's `navigator.share`, where it has one (most phones, some desktop
 //!   browsers, and only on a secure page). Files have no path on the web, so a share with files
 //!   is [`ShareError::Unsupported`] there, as is a browser without the share sheet.
-//! - **Linux** and **iOS**: [`ShareError::Unsupported`].
+//! - **Linux**: its desktops have no share sheet, so the clipboard, as on Windows.
+//! - **iOS**: [`ShareError::Unsupported`].
 //!
 //! The sheet is shown and the call returns; what the person then picks is not reported.
 
@@ -72,8 +74,8 @@ pub struct Share {
 pub enum ShareOutcome {
     /// The system's share sheet is up.
     SheetShown,
-    /// There is no share sheet here, so the text and the link were copied to the clipboard; the
-    /// application may say so ("Copied").
+    /// There is no share sheet here, so the files, or else the text and the link, were copied to
+    /// the clipboard; the application may say so ("Copied").
     CopiedToClipboard,
 }
 
@@ -202,10 +204,7 @@ impl Share {
 
     /// The text and the link as one text, for a target that takes text alone: the link on a
     /// line of its own, unless the text already holds it.
-    #[cfg_attr(
-        not(any(windows, target_os = "macos", android, test)),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(desktop, android, test)), allow(dead_code))]
     pub(crate) fn plain_text(&self) -> Option<String> {
         let text = self.text.as_deref().filter(|t| !t.trim().is_empty());
         let url = self.url.as_deref().filter(|u| !u.trim().is_empty());
@@ -218,18 +217,27 @@ impl Share {
     }
 }
 
-/// The clipboard, for a desktop with no share sheet to show: what the share says in text.
-#[cfg(any(windows, target_os = "macos"))]
+/// The clipboard, for a desktop with no share sheet to show: the files, or what the share says
+/// in text. It holds one or the other.
+#[cfg(desktop)]
 fn copy_instead(share: &Share) -> Result<ShareOutcome, ShareError> {
-    let Some(text) = share.plain_text() else {
-        // Files alone have nothing to put on the clipboard as text.
-        return Err(ShareError::Unsupported);
-    };
-    arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(text))
-        .map_err(|error| ShareError::Failed(error.to_string()))?;
-    log::info!("no share sheet could be shown: the text was copied to the clipboard");
+    let copied = arboard::Clipboard::new().and_then(|mut clipboard| {
+        if share.files.is_empty() {
+            clipboard.set_text(share.plain_text().unwrap_or_default())
+        } else {
+            clipboard.set().file_list(&share.files)
+        }
+    });
+    copied.map_err(|error| ShareError::Failed(error.to_string()))?;
+    log::info!("no share sheet could be shown: copied to the clipboard instead");
     Ok(ShareOutcome::CopiedToClipboard)
+}
+
+#[cfg(all(desktop, not(any(windows, target_os = "macos"))))]
+mod platform {
+    //! Linux: no desktop there has a share sheet an application can ask for.
+
+    pub(super) use super::copy_instead as show;
 }
 
 /// The application's own top-level window: what a system dialog is attached to (also
@@ -527,7 +535,7 @@ mod platform {
     }
 }
 
-#[cfg(any(ios, all(desktop, not(any(windows, target_os = "macos")))))]
+#[cfg(ios)]
 mod platform {
     use super::{Share, ShareError, ShareOutcome};
 
@@ -576,6 +584,29 @@ mod tests {
             Share::text("x").file(&missing).show(),
             Err(ShareError::FileNotFound(missing))
         );
+    }
+
+    /// What a desktop with no share sheet does. By hand: it takes the clipboard, and on Linux a
+    /// display. `cargo test -p frus-shell --lib -- --ignored clipboard_takes`.
+    #[cfg(desktop)]
+    #[test]
+    #[ignore]
+    fn the_clipboard_takes_the_files_or_the_text() {
+        // Kept open, as an application's window does: on X11 a clipboard is served by its owner.
+        let mut clipboard = arboard::Clipboard::new().expect("a clipboard");
+        let share = Share::text("Look").url("https://frus.dev");
+        assert_eq!(copy_instead(&share), Ok(ShareOutcome::CopiedToClipboard));
+        assert_eq!(
+            clipboard.get_text().expect("text"),
+            "Look\nhttps://frus.dev"
+        );
+        let path = std::env::temp_dir().join("frus share é.txt");
+        std::fs::write(&path, "shared").expect("written");
+        let share = share.file(&path);
+        assert_eq!(copy_instead(&share), Ok(ShareOutcome::CopiedToClipboard));
+        let files = clipboard.get().file_list().expect("files");
+        assert_eq!(files, [std::fs::canonicalize(&path).expect("its path")]);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

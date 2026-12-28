@@ -263,6 +263,9 @@ mod tray;
 // Video playback (feature `video`, milestone 797).
 #[cfg(feature = "video")]
 mod video;
+// GStreamer, which plays and records on Linux (milestone 1025).
+#[cfg(all(target_os = "linux", feature = "video"))]
+mod gstreamer;
 // Audio playback (feature `audio`, milestone 902), through the video's players.
 #[cfg(feature = "audio")]
 mod audio;

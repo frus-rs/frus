@@ -9,14 +9,15 @@ effect. An `AudioRecorder` records from the microphone. Both are the `audio` fea
 frus = { version = "0.9", features = ["audio"] }
 ```
 
-| | Android | Windows | Web | macOS, Linux, iOS |
-| --- | --- | --- | --- | --- |
-| Player | `MediaPlayer` | Media Foundation | the page's media element | — (`AudioError::Unsupported`) |
-| Built-in sound, file | ✓, ✓ | ✓, ✓ | ✓, — | |
-| `http(s)` file, live stream | ✓, ✓ | ✓, ✓ | ✓, where the browser plays it | |
+| | Android | Windows | Linux | Web | macOS, iOS |
+| --- | --- | --- | --- | --- | --- |
+| Player | `MediaPlayer` | Media Foundation | GStreamer | the page's media element | — (`AudioError::Unsupported`) |
+| Built-in sound, file | ✓, ✓ | ✓, ✓ | ✓, ✓ | ✓, — | |
+| `http(s)` file, live stream | ✓, ✓ | ✓, ✓ | ✓, ✓ | ✓, where the browser plays it | |
 
 MP3, AAC (`.m4a`) and WAV play everywhere; Ogg, Opus and FLAC where the platform has them, as
-Android does. The player is the one [video](video.md) uses, with no picture, and the `audio`
+Android and Linux do. On Linux the formats are those of the GStreamer plugins installed (see
+[video](video.md#linux)). The player is the one [video](video.md) uses, with no picture, and the `audio`
 feature turns `video` on.
 
 ## Playing
@@ -102,15 +103,17 @@ stands, and `amplitude()`, read a few times a second, gives the microphone's lev
 for a meter. A finished `Recording` has its `path()`, `duration()`, `mime_type()`, a
 `player()` and its `bytes()`.
 
-| | Android | Windows | Web | macOS, Linux, iOS |
-| --- | --- | --- | --- | --- |
-| Recorder | `MediaRecorder` | `MediaCapture` | the browser's `MediaRecorder` | — (`RecordError::Unsupported`) |
-| Format | AAC (`.m4a`) | AAC (`.m4a`) | the browser's: AAC in MP4 on Safari, Opus in WebM elsewhere | |
-| Level meter | ✓ | — (`None`) | ✓ | |
+| | Android | Windows | Linux | Web | macOS, iOS |
+| --- | --- | --- | --- | --- | --- |
+| Recorder | `MediaRecorder` | `MediaCapture` | GStreamer | the browser's `MediaRecorder` | — (`RecordError::Unsupported`) |
+| Format | AAC (`.m4a`) | AAC (`.m4a`) | AAC (`.m4a`) | the browser's: AAC in MP4 on Safari, Opus in WebM elsewhere | |
+| Level meter | ✓ | — (`None`) | ✓ | ✓ | |
 
 On **Android** the manifest must name `RECORD_AUDIO` (the `microphone` key writes it) and the
 person must have granted it, or `start` answers `RecordError::PermissionDenied`. On
-**Windows** the privacy settings must let desktop applications use the microphone. On the
+**Windows** the privacy settings must let desktop applications use the microphone. On
+**Linux** the desktop's chosen microphone is used, and one of GStreamer's AAC encoders must be
+installed (`gstreamer1.0-libav` on Debian and Ubuntu); the error says so otherwise. On the
 **web** the page must be secure; the browser asks the person when the recording starts, and
 the recording stays in the page's memory: the path is not used, `path()` is `None`, and the
 player plays it from there.

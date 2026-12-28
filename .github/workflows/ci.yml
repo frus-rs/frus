@@ -151,14 +151,14 @@ jobs:
         run: >
           cargo --config ci/cargo.toml test -p frus -p frus-shell --features
           "frus/net frus/json frus/testing frus/sqlite frus/auth frus/camera frus/scanner
-          frus/video frus/purchases frus/sms-code"
+          frus/video frus/audio frus/purchases frus/sms-code"
 
       # Built together, a feature that forgot a dependency borrows it from another. So each
       # is also compiled alone, without generating code.
       - name: Each optional feature compiles alone
         shell: bash
         run: |
-          for feature in net json testing sqlite auth camera scanner video purchases sms-token sms-code; do
+          for feature in net json testing sqlite auth camera scanner video audio purchases sms-token sms-code; do
             echo "::group::$feature"
             cargo --config ci/cargo.toml check -p frus-shell --all-targets --features "$feature"
             echo "::endgroup::"
@@ -180,6 +180,16 @@ jobs:
           # The guide's platform page, whose examples need every platform feature (milestone 718).
           # Without `secure-store` it was compiled out; passkeys since milestone 938, ble since 940.
           cargo --config ci/cargo.toml test -p frus --features "file-dialogs notifications tray taskbar global-shortcuts secure-store passkeys ble attestation" --doc
+
+      # Sound and video on Linux (milestone 1025): GStreamer is opened at run time, so its tests
+      # are ignored where it may be missing, and run here against the real one. The sound goes
+      # nowhere: the runner has no device, and GStreamer then plays into silence.
+      - name: Playing and recording on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+          cargo --config ci/cargo.toml test -p frus-shell --features audio --lib -- --ignored gstreamer
 
       # The clippy job compiles every target of the workspace on Linux, and the GPU job runs
       # the GPU crates' tests there. Nothing else compiles them on these two.

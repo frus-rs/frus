@@ -94,11 +94,12 @@ l10n = ["dep:frus-l10n"]
 # only QR codes: about 1 MB more than `scanner`.
 scanner-all-formats = ["frus-shell/scanner-all-formats"]
 # Audio playback and recording: `AudioPlayer` (milestone 902), `AudioRecorder` (milestone 903).
-# Off by default. Android, Windows and the Web, through the video's players (it turns `video` on)
+# Off by default. Android, Windows, Linux and the Web, through the video's players (it turns `video` on)
 # and the platform's recorder; elsewhere they answer `Unsupported`.
 audio = ["video", "frus-shell/audio"]
 # Video playback: `VideoPlayerController`, `VideoPlayer`, `VideoProgressIndicator`,
-# `VideoControls` (milestone 797). Off by default. Android, Windows and the Web; elsewhere
+# `VideoControls` (milestone 797). Off by default. Android, Windows, Linux (GStreamer,
+# opened at run time: no package is needed to build) and the Web; elsewhere
 # `initialize` answers `VideoError::Unsupported`.
 video = ["frus-shell/video"]
 # In-app purchases: `Purchases`, `Product`, `PurchaseUpdate`, and a test store, `FakeStore`

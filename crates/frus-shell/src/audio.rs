@@ -12,10 +12,11 @@
 //! ```
 //!
 //! It is the platform's own media player, the one [`VideoPlayerController`] drives, with no
-//! picture: Android's `MediaPlayer`, Windows's media engine, the page's media element. So the
+//! picture: Android's `MediaPlayer`, Windows's media engine, Linux's
+//! GStreamer, the page's media element. So the
 //! formats are the platform's (MP3, AAC/M4A and WAV play everywhere; Ogg, Opus and FLAC where
-//! the platform has them, as Android does), and so are streaming, seeking and the speed. macOS, iOS
-//! and Linux answer [`AudioError::Unsupported`] for now.
+//! the platform has them, as Android does), and so are streaming, seeking and the speed. macOS
+//! and iOS answer [`AudioError::Unsupported`] for now.
 //!
 //! Nothing runs before the first [`play`](AudioPlayer::play) or
 //! [`initialize`](AudioPlayer::initialize), nor after [`dispose`](AudioPlayer::dispose) or the

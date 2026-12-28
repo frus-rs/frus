@@ -9,14 +9,26 @@ and `VideoControls` drive it. It is the `video` feature of the `frus` crate:
 frus = { version = "0.9", features = ["video"] }
 ```
 
-| | Android | Windows | Web | macOS, Linux, iOS |
-| --- | --- | --- | --- | --- |
-| Player | `MediaPlayer` | Media Foundation | `<video>` | — (`VideoError::Unsupported`) |
-| Built-in clip, file | ✓, ✓ | ✓, ✓ | ✓, — | |
-| `http(s)` file, HLS playlist | ✓, ✓ | ✓, ✓ (Windows 10) | ✓, where the browser plays HLS | |
+| | Android | Windows | Linux | Web | macOS, iOS |
+| --- | --- | --- | --- | --- | --- |
+| Player | `MediaPlayer` | Media Foundation | GStreamer | `<video>` | — (`VideoError::Unsupported`) |
+| Built-in clip, file | ✓, ✓ | ✓, ✓ | ✓, ✓ | ✓, — | |
+| `http(s)` file, HLS playlist | ✓, ✓ | ✓, ✓ (Windows 10) | ✓, with the "bad" plugins | ✓, where the browser plays HLS | |
 
 What a platform plays — H.264 and AAC everywhere, VP9, HEVC, AV1 on some — is the platform's.
 On Android, video needs Android 8 or later.
+
+### Linux
+
+GStreamer plays the clip, and GNOME and KDE install it. frus opens it at run time, the first
+time a clip is opened: building the application needs no development package, and it starts on
+a machine without GStreamer, where `initialize` answers an error that names what is missing.
+H.264 and AAC, whose decoders some distributions leave out, come with its libav plugin. A
+package of the application should depend on them; on Debian and Ubuntu:
+
+```text
+gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+```
 
 ## A clip on a screen
 

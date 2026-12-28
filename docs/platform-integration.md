@@ -47,7 +47,8 @@ These need no JNI, no platform code and no setup; each is one call, re-exported 
   Android, the web).
 - **Sharing**: `frus::share("text")`, or `frus::Share::text(..).subject(..).url(..).file(path)`
   for more, shows the system's share sheet (Android, Windows, macOS, the web). Where a desktop
-  cannot show one, the text is copied to the clipboard and the call says so.
+  cannot show one, as on Linux, the files or else the text are copied to the clipboard and the
+  call says so.
 - **Receiving a share**: an application that declares an `ACTION_SEND` intent filter (commented
   out in the template's `Cargo.toml`) is listed in other applications' share sheets on Android;
   what they share — text, a subject, files copied into the cache folder — reaches
@@ -84,8 +85,8 @@ These need no JNI, no platform code and no setup; each is one call, re-exported 
   `.window_size(w, h)` is the size of the first run.
 - **Playing video**: `frus::VideoPlayerController::network_url(..)` (or `asset`, `file`;
   feature `video`) plays a clip with the platform's player — `MediaPlayer` on Android, Media
-  Foundation on Windows, `<video>` on the web — and `VideoPlayer`, `VideoProgressIndicator` and
-  `VideoControls` show and drive it. No JNI to write. macOS, Linux and iOS answer
+  Foundation on Windows, GStreamer on Linux, `<video>` on the web — and `VideoPlayer`, `VideoProgressIndicator` and
+  `VideoControls` show and drive it. No JNI to write. macOS and iOS answer
   `VideoError::Unsupported` for now. See [the guide](guide/video.md).
 - **Playing sound**: `frus::AudioPlayer::file(..)` (or `asset`, `network_url`; feature `audio`)
   plays music, a voice note or a sound effect with the same platform players, with no picture:
