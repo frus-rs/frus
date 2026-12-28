@@ -68,6 +68,30 @@ public final class FrusTextBridge extends View {
     private static int imeOptions = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN;
 
     /**
+     * The virtual id of the form's field being edited, or {@link View#NO_ID}. An input
+     * method asks the autofill service for suggestions to show in its own strip (Android
+     * 11), and the system hands them over only for the field its editor names: this view's
+     * own id would never match the field the service was told about (milestone 1022).
+     */
+    private static int autofillFocus = View.NO_ID;
+
+    /** The field the input method's editor was last given, or {@link View#NO_ID}. */
+    private static int namedField = View.NO_ID;
+
+    /**
+     * Whether this system lets an editor name no field: before Android 16 the setter is
+     * hidden, and from Android 11 hidden members are refused. Learnt once, so the input
+     * method is not started again for nothing at every focus.
+     */
+    private static boolean cannotName;
+
+    /**
+     * Each field's autofill id, as the structure last given to the service made them.
+     * Before Android 13 the only public way to an id for a virtual child.
+     */
+    private static final SparseArray<AutofillId> virtualIds = new SparseArray<>();
+
+    /**
      * One field of the form shown to the autofill service. Every value in it was worked
      * out on the native side -- which fields, their ids, their platform hint names, their
      * boxes in pixels from this view's corner -- and is carried here unchanged, for the
@@ -247,6 +271,8 @@ public final class FrusTextBridge extends View {
                 int top = origin[1] + field.top;
                 afm.notifyViewEntered(instance, id,
                         new Rect(left, top, left + field.width, top + field.height));
+                autofillFocus = id;
+                instance.nameFocusedField();
             }
         });
     }
@@ -259,6 +285,9 @@ public final class FrusTextBridge extends View {
                 AutofillManager afm = autofillManager(activity);
                 if (afm != null) {
                     afm.notifyViewExited(instance, id);
+                }
+                if (autofillFocus == id) {
+                    autofillFocus = View.NO_ID;
                 }
             }
         });
@@ -327,6 +356,7 @@ public final class FrusTextBridge extends View {
         for (Field field : form) {
             ViewStructure child = structure.newChild(index++);
             child.setAutofillId(parent, field.id);
+            virtualIds.put(field.id, child.getAutofillId());
             if (field.hints.length > 0) {
                 child.setAutofillHints(field.hints);
             }
@@ -335,6 +365,24 @@ public final class FrusTextBridge extends View {
             child.setDataIsSensitive(field.sensitive);
             child.setVisibility(View.VISIBLE);
             child.setDimens(field.left - dx, field.top - dy, 0, 0, field.width, field.height);
+        }
+        // The field being edited may only now have an id to give the input method.
+        nameFocusedField();
+    }
+
+    /**
+     * Starts the input method's editing again if the field being edited is not the one
+     * its editor names and can now be named (Android 11 and later).
+     */
+    private void nameFocusedField() {
+        if (Build.VERSION.SDK_INT < 30 || cannotName || autofillFocus == namedField
+                || autofillFocus == View.NO_ID || virtualId(autofillFocus) == null) {
+            return;
+        }
+        InputMethodManager imm =
+                (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null && imm.isActive(this)) {
+            imm.restartInput(this);
         }
     }
 
@@ -365,7 +413,57 @@ public final class FrusTextBridge extends View {
         // proposals -- and what a password type deliberately turns off.
         out.inputType = inputType;
         out.imeOptions = imeOptions;
+        nameAutofillField(out);
         return new Connection(this);
+    }
+
+    /**
+     * Names the form's field being edited in the editor's information, so that the
+     * suggestions an input method asks the autofill service for reach it (Android 11 and
+     * later). The setter is public from Android 16; before, the field is there, hidden.
+     * Nothing is lost if neither can be reached: the service's own list still shows.
+     */
+    private void nameAutofillField(EditorInfo out) {
+        namedField = View.NO_ID;
+        if (Build.VERSION.SDK_INT < 30 || cannotName || autofillFocus == View.NO_ID) {
+            return;
+        }
+        AutofillId field = virtualId(autofillFocus);
+        if (field == null) {
+            return;
+        }
+        try {
+            EditorInfo.class.getMethod("setAutofillId", AutofillId.class).invoke(out, field);
+            namedField = autofillFocus;
+            return;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // Not public on this version: the field below.
+        }
+        try {
+            EditorInfo.class.getField("autofillId").set(out, field);
+            namedField = autofillFocus;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            cannotName = true;
+            android.util.Log.i("frus", "the editor cannot name its autofill field on this "
+                    + "system; the service's own list still shows");
+        }
+    }
+
+    /**
+     * The autofill id of this view's virtual child {@code id}: public from Android 13
+     * ({@code AutofillId.create}); before, the one the structure given to the service
+     * made, or none yet.
+     */
+    private AutofillId virtualId(int id) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                return (AutofillId) AutofillId.class.getMethod("create", View.class, int.class)
+                        .invoke(null, this, id);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // Then the structure's.
+            }
+        }
+        return virtualIds.get(id);
     }
 
     // Keys dispatched to the focused view: those an input method sends through the

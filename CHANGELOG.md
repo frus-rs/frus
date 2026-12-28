@@ -29,6 +29,12 @@ any release may break.
   (`Window::position`), kept on the screen. A popup closes when it loses the focus, on Escape
   or by a click elsewhere; a dialog made `modal(true)` keeps its owner from taking any input
   while it is open. The `notes` example opens a Find dialog, a menu and a modal dialog.
+- **The code from the SMS** (J1022, #45). With the `sms-code` feature, a field with the
+  one-time-code hint asks Google Play services for the SMS when it takes the focus, and the
+  code in the message the person agrees to share goes into it. `sms_code::consent` and
+  `sms_code::retrieve` (no prompt, for an SMS ending with `sms_code::app_hash`) hand the
+  application the message; `frus sms-hash` prints the hash for the server. `frus build` puts
+  Google's SMS library into the package of an application with the feature only.
 
 ## [0.9.0] - 2026-12-25
 

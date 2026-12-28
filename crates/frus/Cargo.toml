@@ -105,6 +105,11 @@ video = ["frus-shell/video"]
 # (milestone 807). Off by default. Google Play Billing on Android (`frus build` adds the Billing
 # Library to the package); elsewhere every call answers `PurchaseError::Unsupported`.
 purchases = ["frus-shell/purchases"]
+# Codes that arrive by SMS: `sms_code::consent`, `sms_code::retrieve`, and a field with the
+# one-time-code hint filled by itself (milestone 1022). Off by default. Google Play services on
+# Android (`frus build` adds its SMS libraries to the package); elsewhere every call answers
+# `SmsCodeError::Unsupported`.
+sms-code = ["frus-shell/sms-code"]
 # Picking files and photos on every platform: `FilePicker` (milestone 907). Off by default.
 file-picker = ["frus-shell/file-picker"]
 default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]

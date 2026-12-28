@@ -106,7 +106,7 @@ pub(crate) fn debug_keystore() -> Result<PathBuf, String> {
 }
 
 /// A program of the JDK the Android build runs on.
-fn jdk_tool(name: &str) -> Result<PathBuf, String> {
+pub(crate) fn jdk_tool(name: &str) -> Result<PathBuf, String> {
     let home = crate::setup::java()?;
     let exe = if cfg!(windows) {
         format!("{name}.exe")
@@ -365,9 +365,11 @@ impl<'a> Built<'a> {
             std::fs::write(self.dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))
         };
         let mut names: Vec<String> = Vec::new();
-        // The Billing Library's code (milestone 807) is in the dex `finish_package` left: it
-        // stays as it is.
-        if crate::android_billing::in_manifest(&xml) && self.dir.join("classes.dex").is_file() {
+        // Google's libraries' code (milestones 807 and 1022) is in the dex `finish_package`
+        // left: it stays as it is.
+        let google =
+            crate::android_billing::in_manifest(&xml) || crate::android_sms::in_manifest(&xml);
+        if google && self.dir.join("classes.dex").is_file() {
             names.push("classes.dex".into());
         } else if crate::android_activity::uses_frus_activity(&xml) {
             write("classes.dex", crate::android_activity::DEX)?;
@@ -703,7 +705,7 @@ fn sign_bundle(bundle: &Path, key: &Key) -> Result<(), String> {
 }
 
 /// The alias of the first private key in `keytool -list`'s output.
-fn key_alias(listing: &str) -> Option<String> {
+pub(crate) fn key_alias(listing: &str) -> Option<String> {
     listing
         .lines()
         .find(|line| line.contains("PrivateKeyEntry"))

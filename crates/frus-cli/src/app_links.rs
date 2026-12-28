@@ -153,6 +153,13 @@ pub(crate) fn finish_package(
     // Google Play Billing (milestone 807), when the application's library uses it.
     let libraries = crate::android_pack::packaged_libraries(apk)?;
     let billing = crate::android_billing::version_in(dir, &libraries);
+    // Google Play services' SMS APIs (milestone 1022), when the application's library uses them.
+    let sms = crate::android_sms::version_in(dir, &libraries);
+    let google: Vec<crate::android_google::Library> = billing
+        .iter()
+        .map(|v| crate::android_billing::library(v))
+        .chain(sms.iter().map(|v| crate::android_sms::library(v)))
+        .collect();
     // Headless entry points (milestone 828), when the application's library declares them.
     let jobs = crate::android_jobs::library_in(dir, &libraries);
     let with_activity = activity.is_some();
@@ -160,14 +167,21 @@ pub(crate) fn finish_package(
     let merged = crate::plugins::android::merge(plugins, &project.android_package)?;
     let plugin_code = plugins.iter().any(|p| p.android.has_code());
     let from_plugins = !merged.entries.is_empty() || plugin_code;
-    let with_code = with_activity || billing.is_some();
+    let with_code = with_activity || !google.is_empty();
     let unchanged =
-        (billing.is_some() || jobs.is_some() || from_plugins).then(|| current.to_string());
+        (!google.is_empty() || jobs.is_some() || from_plugins).then(|| current.to_string());
     let Some(mut patched) = activity.or(verified).or(unchanged) else {
         return Ok(false);
     };
     if let Some(version) = &billing {
         patched = crate::android_billing::add_to_manifest(&patched, version);
+        patched =
+            crate::android_pack::set_attribute(&patched, "<application", "android:hasCode", "true");
+    }
+    if sms.is_some() {
+        let services = crate::android_sms::services_version()
+            .map_err(|e| format!("Google Play services: {e}"))?;
+        patched = crate::android_sms::add_to_manifest(&patched, &services);
         patched =
             crate::android_pack::set_attribute(&patched, "<application", "android:hasCode", "true");
     }
@@ -219,7 +233,15 @@ pub(crate) fn finish_package(
     let app_res =
         manifest_value(&cargo_toml, android, "resources").map(|res| project.root.join(res));
     let app_assets = manifest_value(&cargo_toml, android, "assets").map(|a| project.root.join(a));
-    let libraries_aar = crate::plugins::aar::of(plugins)?;
+    let mut libraries_aar = crate::plugins::aar::of(plugins)?;
+    // And the resources Google's libraries read (milestone 1022), taken as an Android
+    // library's are.
+    for aar in crate::android_google::resource_aars(&google)? {
+        libraries_aar.push((
+            "Google Play services".into(),
+            crate::plugins::aar::open(&aar)?,
+        ));
+    }
     let mut res_dirs: Vec<PathBuf> = app_res.iter().cloned().collect();
     let library_res: Vec<PathBuf> = libraries_aar.iter().filter_map(|(_, a)| a.res()).collect();
     res_dirs.extend(library_res.iter().cloned());
@@ -247,13 +269,14 @@ pub(crate) fn finish_package(
         }
         std::fs::copy(dir.join(library), &to).map_err(|e| format!("{library}: {e}"))?;
     }
-    // The activity's code, the Billing Library's and the job service's, at the package's root.
-    let primary = match &billing {
-        Some(version) => Some(
-            crate::android_billing::dex(version, with_activity, &jar)
-                .map_err(|e| format!("Google Play Billing Library: {e}"))?,
-        ),
-        None => with_code.then(|| crate::android_activity::DEX.to_vec()),
+    // The activity's code, Google's libraries' and the job service's, at the package's root.
+    let primary = if google.is_empty() {
+        with_code.then(|| crate::android_activity::DEX.to_vec())
+    } else {
+        Some(
+            crate::android_google::dex(&google, with_activity, &jar)
+                .map_err(|e| format!("Google's Android libraries: {e}"))?,
+        )
     };
     let mut code = crate::android_jobs::dex_files(primary, jobs.is_some());
     // The plugins' code, numbered after frus's own.
