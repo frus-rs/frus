@@ -55,7 +55,7 @@ search_github() {
            -f q="\"$term\" -org:$OWN_ORG" \
            --jq '{total: .total_count, hits: [.items[]? | .repository.full_name] | unique}' \
            2>&1); do
-    # In Actions the limit is shared with other people's runs, so GitHub answers "try again in
+    # In Actions even the first search of a run is limited: GitHub answers "try again in
     # 87.003950621s", or "in 459.820888ms", several times in a row. Up to a quarter of an hour
     # for one search; any other error, or a longer wait, is a failure.
     wait=$(printf '%s' "$json" | sed -n \
