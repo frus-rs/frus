@@ -126,6 +126,15 @@ pub(crate) fn drain() -> Vec<(i32, String)> {
     std::mem::take(&mut FILLS.lock().unwrap())
 }
 
+/// A value for the field the autofill structure knows by `virtual_id`, from elsewhere than the
+/// service: the code of an SMS the person shared (milestone 1022). It goes where the service's
+/// values go, so it reaches the field the same way.
+#[cfg(feature = "sms-code")]
+pub(crate) fn push_fill(virtual_id: i32, value: String) {
+    FILLS.lock().unwrap().push((virtual_id, value));
+    crate::android_ime::wake();
+}
+
 /// A value the service chose for the field it knows by `virtual_id`, called on the Java
 /// UI thread. Queued, and the loop woken: fields are edited on the shell's thread only.
 pub(crate) extern "system" fn native_autofill(

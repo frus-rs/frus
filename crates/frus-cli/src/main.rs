@@ -16,8 +16,10 @@
 mod analyze;
 mod android_activity;
 mod android_billing;
+mod android_google;
 mod android_jobs;
 mod android_pack;
+mod android_sms;
 mod app_links;
 mod build;
 mod bundle;
@@ -59,6 +61,7 @@ mod sessions;
 mod setup;
 mod shared_build;
 mod size;
+mod sms_hash;
 mod socket;
 mod template;
 mod testing;
@@ -96,6 +99,7 @@ Usage:
   frus plugins [<platform>]           the plugins in the application's graph, and what they add
   frus plugins stubs [--check]        a plugin's Java, Swift and TypeScript base, from its declaration
   frus env <init|build|check|…>       the .env files: example, typed crate, checks, encryption
+  frus sms-hash [--release]           the hash an SMS ends with for sms_code::retrieve (Android)
   frus daemon                         JSON lines for an editor: devices, as they come and go
   frus mcp                            an MCP server: AI agents run, inspect and drive the application
   frus help [<command>]               print this, or a command's options
@@ -489,6 +493,10 @@ enum Command {
     PluginsHelp,
     /// `frus env init|check` (milestone 966).
     Env(env::Action),
+    /// `frus sms-hash [--release]` (milestone 1022).
+    SmsHash {
+        release: bool,
+    },
     EnvHelp,
 }
 
@@ -582,6 +590,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::Env(action)) => outcome(env::command(action)),
+        Ok(Command::SmsHash { release }) => {
+            outcome(sms_hash::command(release).map(|()| ExitCode::SUCCESS))
+        }
         Ok(Command::EnvHelp) => {
             print!("{ENV_USAGE}");
             ExitCode::SUCCESS
@@ -751,6 +762,11 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
         },
         Some("build") => parse_build(args),
         Some("env") => parse_env(args),
+        Some("sms-hash") => match args.next().as_ref().and_then(|a| a.to_str()) {
+            None => Ok(Command::SmsHash { release: false }),
+            Some("--release") => Ok(Command::SmsHash { release: true }),
+            Some(other) => Err(format!("frus sms-hash takes `--release`, not `{other}`")),
+        },
         Some("size") => parse_size(args),
         Some("fonts") => parse_fonts(args),
         Some("plugins") => match args.next().as_ref().and_then(|a| a.to_str()) {

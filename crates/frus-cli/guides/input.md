@@ -214,7 +214,46 @@ fn verify() -> Box<dyn Widget> {
 ```
 
 `.masked(true)` shows dots, `.kind(OtpKind::Alphanumeric)` takes letters too, `.enabled(false)`
-greys it out. `Field` puts a label, a description, an error and a required marker around any
+greys it out.
+
+### The code from the SMS itself
+
+Whether the autofill service or the keyboard offers the code is theirs to decide, and many
+don't. With the `sms-code` feature, frus asks Google Play services for the message on Android,
+and doesn't depend on them:
+
+```toml
+frus = { version = "0.9", features = ["sms-code"] }
+```
+
+- **By itself.** An `OtpInput`, or any field whose autofill hint is `OneTimeCode`, starts
+  waiting when it takes the focus. When the SMS comes, Android asks the person whether to share
+  it, and the code in it goes into the field, as an autofill service's value would.
+  `frus::sms_code::set_automatic(false)` turns that off.
+- **`sms_code::consent(sender)`** waits for the next SMS that holds a code, asks the person, and
+  answers the message. With a sender, only that number's messages; with `None`, those of any
+  number not in the contacts.
+- **`sms_code::retrieve()`** answers the message with nothing shown, when it ends with the
+  application's hash. `frus sms-hash` prints the hash of the debug key, `frus sms-hash --release`
+  that of the release key, for the server that sends the codes; `sms_code::app_hash()` gives the
+  installed application's own (the one to use when Google Play re-signs it).
+
+```rust,ignore
+// Start waiting before asking the server to send the code: the wait lasts five minutes.
+let waiting = frus::sms_code::consent(None);
+send_code_to(phone).await;
+if let Some(code) = waiting.await?.code() {
+    verify(code).await;
+}
+```
+
+`sms_code::code_in(text)` is how frus finds a code in a message: the first run of 4 to 8 digits
+on its own, or `123-456`. `frus build` and `frus run` put Google Play services' SMS library into
+the package of an application with the feature; no permission is needed. Elsewhere every call
+answers `SmsCodeError::Unsupported`, and the field keeps what the platform offers: the browser's
+`one-time-code` autofill, the iPhone's code above the keyboard.
+
+`Field` puts a label, a description, an error and a required marker around any
 control — a field, a dropdown, a group of radio buttons — and a screen reader reads its error out
 when it appears.
 

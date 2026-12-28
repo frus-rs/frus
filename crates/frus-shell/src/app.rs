@@ -3352,6 +3352,15 @@ impl<A: Application> App<A> {
                 let fields = autofill::with_gone(fields_of(entered), shown);
                 platform::publish(&fields);
                 platform::enter(autofill::virtual_id(entered));
+                // A one-time code: Google Play services waits for the SMS (milestone 1022).
+                #[cfg(feature = "sms-code")]
+                if fields.iter().any(|f| {
+                    f.widget == entered
+                        && f.hints
+                            .contains(&frus_widgets::AutofillHint::OneTimeCode.android())
+                }) {
+                    crate::sms_code::field_focused(autofill::virtual_id(entered));
+                }
                 self.autofill_reported = fields;
                 self.autofill_group = group;
             }
@@ -3374,6 +3383,8 @@ impl<A: Application> App<A> {
         if let Some(group) = self.autofill_group {
             if ui.group_stops(group).is_empty() {
                 platform::commit();
+                #[cfg(feature = "sms-code")]
+                crate::sms_code::form_left();
                 self.autofill_group = None;
                 self.autofill_reported.clear();
             }

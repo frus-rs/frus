@@ -216,6 +216,9 @@ pub mod passkeys;
 mod passkeys_web;
 #[cfg(all(windows, feature = "passkeys"))]
 mod passkeys_windows;
+// Codes that arrive by SMS (feature `sms-code`, milestone 1022).
+#[cfg(feature = "sms-code")]
+pub mod sms_code;
 // Key attestation: a device key and the chain vouching for it (feature `attestation`,
 // milestone 943).
 #[cfg(all(android, feature = "attestation"))]
