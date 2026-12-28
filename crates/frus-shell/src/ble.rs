@@ -51,7 +51,11 @@
 //!   must also be switched on for a scan to hear anything); the first connection asks for
 //!   "Nearby devices" too. The application declares `bluetooth` in
 //!   `[package.metadata.frus.permissions]`, or Android refuses without asking.
-//! - **iOS, macOS, Linux**: [`BleError::Unsupported`] for now.
+//! - **Linux**: BlueZ, the system's Bluetooth service, over D-Bus; nothing to install or to
+//!   declare. A device that asks to be paired is paired by the desktop, which asks the person.
+//!   A connection there belongs to the whole system: dropping the [`Peripheral`] closes the one
+//!   frus opened, and leaves alone a device that was connected already.
+//! - **iOS, macOS**: [`BleError::Unsupported`] for now.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -60,11 +64,13 @@ use std::task::{Poll, Waker};
 
 #[cfg(android)]
 use crate::ble_android as platform;
+#[cfg(all(unix, desktop, not(target_os = "macos")))]
+use crate::ble_linux as platform;
 #[cfg(web)]
 use crate::ble_web as platform;
 #[cfg(windows)]
 use crate::ble_windows as platform;
-#[cfg(not(any(windows, web, android)))]
+#[cfg(any(ios, target_os = "macos"))]
 use unsupported as platform;
 
 /// A Bluetooth UUID, naming a service, a characteristic or a descriptor.
@@ -159,8 +165,9 @@ impl fmt::Debug for Uuid {
     }
 }
 
-/// A device, as the platform names it: its address on Windows and Android, the browser's own identifier
-/// on the web. Good for [`connect`] and for telling devices apart, not for showing.
+/// A device, as the platform names it: its address on Windows, Android and Linux, the
+/// browser's own identifier on the web. Good for [`connect`] and for telling devices apart,
+/// not for showing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub(crate) String);
 
@@ -565,7 +572,7 @@ impl<T> Feed<T> {
     }
 
     /// Queues `value` for the waiter; nothing once ended.
-    #[cfg_attr(not(any(windows, web, android)), allow(dead_code))]
+    #[cfg_attr(any(ios, target_os = "macos"), allow(dead_code))]
     pub(crate) fn push(&self, value: T) {
         let waker = {
             let mut state = self.lock();
@@ -584,7 +591,7 @@ impl<T> Feed<T> {
     }
 
     /// Ends the feed with `error`; the first end stays.
-    #[cfg_attr(not(any(windows, web, android)), allow(dead_code))]
+    #[cfg_attr(any(ios, target_os = "macos"), allow(dead_code))]
     pub(crate) fn end(&self, error: BleError) {
         let waker = {
             let mut state = self.lock();
@@ -611,7 +618,7 @@ impl<T> Feed<T> {
     }
 
     /// The next value, or the end.
-    #[cfg_attr(not(android), allow(dead_code))]
+    #[cfg_attr(any(windows, web, ios, target_os = "macos"), allow(dead_code))]
     pub(crate) async fn next(&self) -> Result<T, BleError> {
         std::future::poll_fn(|cx| self.poll(cx.waker())).await
     }
@@ -796,7 +803,7 @@ pub(crate) fn android_services(text: &str) -> Vec<Service> {
 }
 
 /// Every platform without Bluetooth Low Energy in frus yet.
-#[cfg(not(any(windows, web, android)))]
+#[cfg(any(ios, target_os = "macos"))]
 mod unsupported {
     use std::sync::Arc;
 
@@ -971,7 +978,7 @@ mod tests {
         assert_eq!(got, Ok("beat"));
     }
 
-    #[cfg(not(any(windows, web, android)))]
+    #[cfg(any(ios, target_os = "macos"))]
     #[test]
     fn elsewhere_everything_is_unsupported() {
         assert_eq!(availability(), Availability::Unsupported);

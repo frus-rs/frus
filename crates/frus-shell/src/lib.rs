@@ -203,6 +203,8 @@ mod permission;
 pub mod ble;
 #[cfg(all(android, feature = "ble"))]
 mod ble_android;
+#[cfg(all(unix, desktop, not(target_os = "macos"), feature = "ble"))]
+mod ble_linux;
 #[cfg(all(web, feature = "ble"))]
 mod ble_web;
 #[cfg(all(windows, feature = "ble"))]

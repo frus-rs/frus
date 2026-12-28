@@ -51,6 +51,9 @@ any release may break.
 - **Sharing on Linux** (J1026). `Share::show` copies to the clipboard there, as it does where
   Windows or macOS cannot show their share sheet; and on the three, files are now copied too,
   instead of being dropped.
+- **Bluetooth Low Energy on Linux** (J1027). `frus::ble` scans, connects, reads, writes and
+  subscribes there through BlueZ, the system's Bluetooth service. The battery service BlueZ may
+  keep to itself is given back, and a device the desktop had connected stays connected.
 
 ## [0.9.0] - 2026-12-25
 

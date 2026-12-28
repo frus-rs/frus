@@ -740,7 +740,8 @@ and what each characteristic allows; `write` sends bytes with or without a respo
 | Windows | The system's Bluetooth stack. `ble::availability()` says `Disabled` while the radio is off. | Every advertisement heard |
 | Android | The system's Bluetooth stack. The first scan and the first connection ask for "Nearby devices" (Android 12 and later) or the precise location (before, and the location must be switched on); declare `bluetooth` in `[package.metadata.frus.permissions]`. | Every advertisement heard |
 | Web | Web Bluetooth, in Chrome and Edge. Name every service the page will use in the filter (`service` or `optional_service`), or the browser refuses it. | Each `next()` opens the browser's chooser and answers the device picked; call it from a tap |
-| iOS, macOS, Linux | `BleError::Unsupported` for now. | |
+| Linux | BlueZ, the system's Bluetooth service, over D-Bus. Nothing to install or declare. The desktop pairs a device that asks for it. Dropping the peripheral closes the connection frus opened, and leaves alone a device that was connected already (a mouse, a headset). Reading a characteristic you also follow gives its value as a notification too. | Every advertisement heard |
+| iOS, macOS | `BleError::Unsupported` for now. | |
 
 ## Which network
 
