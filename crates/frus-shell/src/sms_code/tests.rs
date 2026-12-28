@@ -143,6 +143,34 @@ fn requests_are_answered_once_and_replaced_by_newer_ones() {
     }
     assert!(!busy());
 
+    // A token waits from the moment it is made, before anyone polls it.
+    let token_request = std::cell::Cell::new(0);
+    let (made, text) = begin(|request| {
+        token_request.set(request);
+        Ok("a token")
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(text, "a token");
+    assert!(busy());
+    let mut answer = pin!(made.answer());
+    answered(
+        token_request.get(),
+        Ok(SmsMessage {
+            text: "Code 5566".into(),
+        }),
+    );
+    match answer.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(message)) => assert_eq!(message.code().as_deref(), Some("5566")),
+        other => panic!("{other:?}"),
+    }
+    // Dropped unanswered, it stops; and one that did not start leaves nothing waiting.
+    let unanswered = begin(|_| Ok(()));
+    assert!(busy());
+    drop(unanswered);
+    assert!(!busy());
+    assert!(begin(|_| Err::<(), _>(SmsCodeError::Unsupported)).is_err());
+    assert!(!busy());
+
     // A field's request: its code goes to the field, which tests cannot see; it is gone after.
     let field = register(Waiter::Field(7));
     assert!(busy());
@@ -162,4 +190,15 @@ fn automatic_filling_is_on_until_turned_off() {
     assert!(!automatic());
     set_automatic(true);
     assert!(automatic());
+}
+
+#[test]
+fn prefixes_are_joined_as_the_platform_splits_them() {
+    assert_eq!(joined_prefixes(&[]), Ok(None));
+    assert_eq!(
+        joined_prefixes(&["<#>", "[frus]"]),
+        Ok(Some("<#>,[frus]".into()))
+    );
+    assert!(joined_prefixes(&["a,b"]).is_err());
+    assert!(joined_prefixes(&["frus", ""]).is_err());
 }

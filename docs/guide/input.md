@@ -219,7 +219,7 @@ greys it out.
 ### The code from the SMS itself
 
 Whether the autofill service or the keyboard offers the code is theirs to decide, and many
-don't. With the `sms-code` feature, frus asks Google Play services for the message on Android,
+don't. With the `sms-code` feature, frus asks Android and Google Play services for the message,
 and doesn't depend on them:
 
 ```toml
@@ -229,14 +229,21 @@ frus = { version = "0.9", features = ["sms-code"] }
 - **By itself.** An `OtpInput`, or any field whose autofill hint is `OneTimeCode`, starts
   waiting when it takes the focus. When the SMS comes, Android asks the person whether to share
   it, and the code in it goes into the field, as an autofill service's value would.
-  `frus::sms_code::set_automatic(false)` turns that off.
+  Without Google Play services it waits for an SMS that holds the application's hash instead,
+  and nothing is asked. `frus::sms_code::set_automatic(false)` turns that off.
 - **`sms_code::consent(sender)`** waits for the next SMS that holds a code, asks the person, and
   answers the message. With a sender, only that number's messages; with `None`, those of any
   number not in the contacts.
 - **`sms_code::retrieve()`** answers the message with nothing shown, when it ends with the
   application's hash. `frus sms-hash` prints the hash of the debug key, `frus sms-hash --release`
   that of the release key, for the server that sends the codes; `sms_code::app_hash()` gives the
-  installed application's own (the one to use when Google Play re-signs it).
+  installed application's own (the one to use when Google Play re-signs it). A phone without
+  Google Play services answers it too, from Android 10.
+- **`sms_code::token()`** needs no Google Play services, from Android 8. It gives a token made
+  for this one request: send it to the server, which puts it anywhere in the SMS, and only your
+  application receives that message.
+- **`sms_code::app_token(prefixes)`** is the same with the application's hash as the token, from
+  Android 10, for an SMS that starts with one of the prefixes.
 
 ```rust,ignore
 // Start waiting before asking the server to send the code: the wait lasts five minutes.
@@ -246,6 +253,18 @@ if let Some(code) = waiting.await?.code() {
     verify(code).await;
 }
 ```
+
+```rust,ignore
+let waiting = frus::sms_code::token()?;
+send_code_to(phone, waiting.token()).await;
+if let Some(code) = waiting.message().await?.code() {
+    verify(code).await;
+}
+```
+
+`sms_code::supports(way)` says which of these work on the device. To keep Google's libraries out
+of the package, take the `sms-token` feature instead of `sms-code`: everything above but
+`consent` works, as Android itself provides it.
 
 `sms_code::code_in(text)` is how frus finds a code in a message: the first run of 4 to 8 digits
 on its own, or `123-456`. `frus build` and `frus run` put Google Play services' SMS library into

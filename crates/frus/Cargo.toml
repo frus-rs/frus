@@ -109,7 +109,11 @@ purchases = ["frus-shell/purchases"]
 # one-time-code hint filled by itself (milestone 1022). Off by default. Google Play services on
 # Android (`frus build` adds its SMS libraries to the package); elsewhere every call answers
 # `SmsCodeError::Unsupported`.
-sms-code = ["frus-shell/sms-code"]
+sms-code = ["frus-shell/sms-code", "sms-token"]
+# The part of `sms-code` that is Android's own, with nothing of Google's in the package:
+# `sms_code::token`, `sms_code::app_token`, and `sms_code::retrieve` from Android 10 (milestone
+# 1023). Off by default.
+sms-token = ["frus-shell/sms-token"]
 # Picking files and photos on every platform: `FilePicker` (milestone 907). Off by default.
 file-picker = ["frus-shell/file-picker"]
 default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]
