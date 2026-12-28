@@ -42,3 +42,21 @@ the same values, a lost device, shared connections, a device the desktop connect
 device, the battery, and two thousand signals during calls. They need `dbus-daemon`, so they are
 ignored by default, and CI runs them on Linux.
 
+## On a real radio
+
+Run in WSL with the PC's Intel adapter lent to it, against a small sensor application on an Android
+10 phone:
+
+- scanning, with the services, the manufacturer data, the service data and the strength;
+- connecting, twelve times out of twelve, in two to five seconds;
+- reading, writing with and without an answer, a 200-byte value written and read back;
+- following a characteristic, connecting again right after closing;
+- the link cut while following (`Disconnected`), the radio switched off during a scan (`Disabled`,
+  from the scan and from `availability`), and an address nobody has (`NotFound`).
+
+With another version of the sensor, which also opened a connection from the phone's side, some
+connections failed or were lost; one recorded was a radio timeout (reason `0x08`). frus answered
+`Disconnected` or `NotFound`.
+
+Not checked: pairing, a device the desktop had connected already (the fake covers it), and a
+battery service kept by BlueZ (this version gives it like any other).
