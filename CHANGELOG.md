@@ -41,6 +41,9 @@ any release may break.
   and a field with the one-time-code hint use that where Google Play services are missing, for
   the same SMS. `sms_code::supports` says which ways work on the device. The `sms-token`
   feature is this part alone, with nothing of Google's in the package.
+- **The code from the SMS, on the Web** (J1024, #45). `sms_code::consent` and a field with the
+  one-time-code hint ask the browser for it with WebOTP (Chromium on Android, over HTTPS), for
+  an SMS whose last line is `@example.com #123456`.
 
 ## [0.9.0] - 2026-12-25
 

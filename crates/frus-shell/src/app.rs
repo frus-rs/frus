@@ -2052,6 +2052,14 @@ impl<A: Application> App<A> {
         let typing = self.win.runtime.input.focused.filter(|&id| {
             frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(wants_keyboard)
         });
+        #[cfg(feature = "sms-token")]
+        let one_time_code = typing.filter(|&id| {
+            frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(|widget| {
+                widget
+                    .autofill_hints()
+                    .contains(&frus_widgets::AutofillHint::OneTimeCode)
+            })
+        });
         // Worked out first: the field below borrows the tree and the layout, and the editor
         // after it is borrowed to change.
         let caret_line = typing.and_then(|id| {
@@ -2108,6 +2116,9 @@ impl<A: Application> App<A> {
             }
             crate::web_editing::Editing::Gone => editor.sync(None, css),
         }
+        // A one-time code: the browser waits for the SMS (milestone 1024).
+        #[cfg(feature = "sms-token")]
+        crate::sms_code::field_focused(one_time_code, &|id| Box::new(editor.filler(id)));
     }
 
     /// The line field `id`, laid out at `rect`, has its caret on: its top below the field's
