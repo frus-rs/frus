@@ -32,6 +32,8 @@
 //!   `frus run` make (see `bundle`).
 //! - **Android**: the `[[package.metadata.android.uses_permission]]` tables cargo-apk turns into
 //!   the manifest's `<uses-permission>`, added to `Cargo.toml` when one is missing.
+//! - **Linux**: for `biometrics`, the polkit action of the packages (see `installer`,
+//!   milestone 1028).
 //! - **iOS** takes the same usage strings, from [`usage_strings`], once frus builds for it.
 
 use std::fmt;

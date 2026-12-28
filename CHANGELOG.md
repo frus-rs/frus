@@ -54,6 +54,11 @@ any release may break.
 - **Bluetooth Low Energy on Linux** (J1027). `frus::ble` scans, connects, reads, writes and
   subscribes there through BlueZ, the system's Bluetooth service. The battery service BlueZ may
   keep to itself is given back, and a device the desktop had connected stays connected.
+- **Checking the device's owner on Linux** (J1028). `frus::local_auth` shows the desktop's own
+  dialog, for the password or a finger: declare `biometrics` and `frus build installer` puts the
+  file it needs in the `.deb` and the `.rpm`. The fingerprint reader is also asked directly, with
+  a notification saying what for. On every platform, a check whose caller stopped waiting no
+  longer leaves the next ones `Busy`.
 
 ## [0.9.0] - 2026-12-25
 

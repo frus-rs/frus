@@ -454,6 +454,43 @@ pub(crate) fn desktop_entry(project: &Project, program: &str) -> String {
     )
 }
 
+/// The polkit action `frus::local_auth` asks the desktop's dialog for (milestone 1028), and the
+/// file declaring it. The program works out the same name from its own
+/// (`local_auth_linux.rs` in frus-shell).
+pub(crate) fn polkit_policy(project: &Project, program: &str, reason: &str) -> (String, String) {
+    let name = program.replace('+', "-");
+    // On one line and with nothing escaped: polkit keeps only what follows the last escaped
+    // character or line break, so "your friend&apos;s cards" would read "s cards".
+    let text = |text: &str| {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("<![CDATA[{}]]>", line.replace("]]>", "]] >"))
+    };
+    let policy = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE policyconfig PUBLIC \"-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN\"\n \
+         \"http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd\">\n\
+         <policyconfig>\n  \
+         <vendor>{app}</vendor>\n  \
+         <icon_name>{program}</icon_name>\n  \
+         <action id=\"dev.frus.{name}.check-owner\">\n    \
+         <description>{app}</description>\n    \
+         <message>{reason}</message>\n    \
+         <defaults>\n      \
+         <allow_any>auth_self</allow_any>\n      \
+         <allow_inactive>auth_self</allow_inactive>\n      \
+         <allow_active>auth_self</allow_active>\n    \
+         </defaults>\n  \
+         </action>\n\
+         </policyconfig>\n",
+        app = text(&project.display_name()),
+        reason = text(reason),
+    );
+    (
+        format!("usr/share/polkit-1/actions/dev.frus.{name}.policy"),
+        policy,
+    )
+}
+
 /// Writes `bytes` at `path`, making its directories.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
@@ -487,6 +524,15 @@ fn linux_tree(project: &Project, exe: &Path, root: &Path) -> Result<Vec<String>,
         desktop_entry(project, &program).as_bytes(),
     )?;
     written.push(entry);
+    let declared = project.permissions()?;
+    let check = declared
+        .iter()
+        .find(|d| d.kind == crate::permissions::Kind::Biometrics);
+    if let Some(reason) = check.and_then(|d| d.reason.as_deref()) {
+        let (path, policy) = polkit_policy(project, &program, reason);
+        write(&root.join(&path), policy.as_bytes())?;
+        written.push(path);
+    }
     // The plugins' files (milestone 863), in the program's own library folder, where a
     // plugin's `CHandler::load` looks after the program's folder.
     for file in crate::plugins::desktop::files(project)? {
@@ -865,6 +911,26 @@ mod tests {
             entry.contains("Name=My App $Dev\nExec=my-app\nIcon=my-app\n"),
             "{entry}"
         );
+    }
+
+    /// **The owner's check has its polkit action, named as the program names it** (milestone
+    /// 1028), and its reason is what the dialog says.
+    #[test]
+    fn the_owners_check_is_declared_to_polkit() {
+        let project = project();
+        let (path, policy) =
+            polkit_policy(&project, "my-app", "Shows your\n friend's <cards> & codes.");
+        assert_eq!(path, "usr/share/polkit-1/actions/dev.frus.my-app.policy");
+        for line in [
+            "<action id=\"dev.frus.my-app.check-owner\">",
+            "<message><![CDATA[Shows your friend's <cards> & codes.]]></message>",
+            "<allow_active>auth_self</allow_active>",
+        ] {
+            assert!(policy.contains(line), "{line:?} missing from\n{policy}");
+        }
+        // The other side of the name.
+        let shell = include_str!("../../frus-shell/src/local_auth_linux.rs");
+        assert!(shell.contains("dev.frus.{name}.check-owner"));
     }
 
     #[test]
