@@ -1,0 +1,16 @@
+[package]
+name = "messenger-server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+messenger-protocol = { path = "../protocol" }
+getrandom = "0.3"
+serde = "1"
+serde_json = "1"
+tiny_http = "0.12"
+
+[dev-dependencies]
+ureq = { version = "3", default-features = false, features = ["json"] }

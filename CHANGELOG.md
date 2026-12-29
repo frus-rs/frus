@@ -57,6 +57,9 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **An example of a messenger** (J1037): `frus-examples/messenger`, conversations with text, photos,
+  videos and voice messages between devices of the same network, with its server. What is written
+  without a network goes when it is back; the ticks say what arrived and what was read.
 - **Fixed: a deep page no longer ends a Windows program** (J1038). The event loop had the 1 MB of
   stack Windows gives a program's first thread; it now has 8, as on Linux and macOS.
 - **Fixed: on Windows, a program that keeps a player or a camera to its end closes without an
