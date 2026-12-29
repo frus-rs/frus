@@ -54,6 +54,10 @@ any release may break.
 - **Bluetooth Low Energy on Linux** (J1027). `frus::ble` scans, connects, reads, writes and
   subscribes there through BlueZ, the system's Bluetooth service. The battery service BlueZ may
   keep to itself is given back, and a device the desktop had connected stays connected.
+- **Passkeys on Linux** (J1029). `frus::passkeys` uses the desktop portal's credential service
+  where there is one, and otherwise a security key through `libfido2`: a notification says what
+  the key waits for, and its PIN is asked for with `pinentry`, `zenity` or `kdialog`. It
+  answered `Unsupported`.
 - **Checking the device's owner on Linux** (J1028). `frus::local_auth` shows the desktop's own
   dialog, for the password or a finger: declare `biometrics` and `frus build installer` puts the
   file it needs in the `.deb` and the `.rpm`. The fingerprint reader is also asked directly, with

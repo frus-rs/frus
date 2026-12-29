@@ -675,7 +675,14 @@ answer `InvalidOptions` before anything opens.
 | Windows | `webauthn.dll`: Windows Hello, a security key or a phone. The sheet stays until the person closes it; the options' timeout does not close it. | `https://` and the relying party's id |
 | Android 14 and later | The system's credential manager and the person's password manager. The site must name the application in its `/.well-known/assetlinks.json`. | `android:apk-key-hash:` and the application's signing key |
 | Web | `navigator.credentials`. | the page's own |
-| Older Android, iOS, macOS, Linux | `PasskeyError::Unsupported` for now; `passkeys::is_supported()` says so. | |
+| Linux | The desktop portal's credential service where there is one (a security key or a phone); elsewhere a security key, through `libfido2`. | `https://` and the relying party's id |
+| Older Android, iOS, macOS | `PasskeyError::Unsupported` for now; `passkeys::is_supported()` says so. | |
+
+On Linux the portal's service is new, and few desktops have it. Without it, a notification says
+what the security key waits for, with a button to cancel, and the key's PIN is asked for with
+`pinentry`, `zenity` or `kdialog`. That PIN goes through the application's memory for the time of
+the call, which the other platforms avoid. `libfido2` comes with OpenSSH; without either way, the
+answer is `Unsupported`.
 
 ## Key attestation
 

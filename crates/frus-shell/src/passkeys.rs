@@ -34,13 +34,19 @@
 //! | Windows | `webauthn.dll`: Windows Hello, security keys, a phone | `https://` and the relying party's id |
 //! | Android 14 and later | `CredentialManager` and the person's password manager | `android:apk-key-hash:` and the app's signing key |
 //! | Web | `navigator.credentials` | the page's own |
-//! | Older Android, iOS, macOS, Linux | [`PasskeyError::Unsupported`] for now | |
+//! | Linux | The desktop portal's credential service where there is one; elsewhere a security key, through `libfido2` | `https://` and the relying party's id |
+//! | Older Android, iOS, macOS | [`PasskeyError::Unsupported`] for now | |
 //!
 //! On Android the relying party's site must name the app in its
 //! `/.well-known/assetlinks.json`, or the credential manager refuses.
 //!
 //! On Windows 11 the sheet stays up until the person closes it: it ignores the options'
 //! `timeout`, and the app cannot close it.
+//!
+//! On Linux the credential service is new and experimental, and few desktops have it. Without
+//! it, a notification says what the security key waits for, with a button to cancel, and the
+//! key's PIN is asked for with `pinentry`, `zenity` or `kdialog`: it goes through the
+//! application's memory for the time of the call, and nowhere else.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -58,8 +64,9 @@ pub enum PasskeyError {
     Cancelled,
     /// A passkey from the options' excluded list is already on this authenticator.
     AlreadyRegistered,
-    /// No passkey for this site is available. Only Android says so; elsewhere the sheet itself
-    /// tells the person, and closing it answers [`PasskeyError::Cancelled`].
+    /// No passkey for this site is available. Only Android, and a security key on Linux, say so;
+    /// elsewhere the sheet itself tells the person, and closing it answers
+    /// [`PasskeyError::Cancelled`].
     NoCredential,
     /// A passkey sheet of this application is already open.
     Busy,
@@ -122,7 +129,10 @@ impl<'de> Deserialize<'de> for Bytes {
 /// `PublicKeyCredentialCreationOptionsJSON`, the parts frus reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct CreationOptions {
     pub rp: RelyingParty,
     pub user: User,
@@ -139,7 +149,10 @@ pub(crate) struct CreationOptions {
 }
 
 #[derive(Debug, Deserialize)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct RelyingParty {
     #[serde(default)]
     pub id: Option<String>,
@@ -148,7 +161,10 @@ pub(crate) struct RelyingParty {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct User {
     pub id: Bytes,
     pub name: String,
@@ -156,7 +172,10 @@ pub(crate) struct User {
 }
 
 #[derive(Debug, Deserialize)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct CredentialParameter {
     #[serde(rename = "type")]
     pub kind: String,
@@ -164,7 +183,10 @@ pub(crate) struct CredentialParameter {
 }
 
 #[derive(Debug, Deserialize)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct CredentialDescriptor {
     #[serde(rename = "type")]
     pub kind: String,
@@ -173,7 +195,10 @@ pub(crate) struct CredentialDescriptor {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct AuthenticatorSelection {
     #[serde(default)]
     pub authenticator_attachment: Option<String>,
@@ -188,7 +213,10 @@ pub(crate) struct AuthenticatorSelection {
 /// `PublicKeyCredentialRequestOptionsJSON`, the parts frus reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct RequestOptions {
     pub challenge: Bytes,
     #[serde(default)]
@@ -245,7 +273,10 @@ impl RequestOptions {
 
 /// The client data a native application signs over, as a browser would make it: `kind` is
 /// `webauthn.create` or `webauthn.get`, `origin` the relying party's site.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) fn client_data(kind: &str, challenge: &[u8], origin: &str) -> String {
     serde_json::json!({
         "type": kind,
@@ -257,13 +288,19 @@ pub(crate) fn client_data(kind: &str, challenge: &[u8], origin: &str) -> String 
 }
 
 /// The origin a native application speaks for: the relying party's site.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) fn origin(rp_id: &str) -> String {
     format!("https://{rp_id}")
 }
 
 /// What a native authenticator made for [`create`].
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct Registration<'a> {
     pub credential_id: &'a [u8],
     pub client_data: &'a str,
@@ -275,7 +312,10 @@ pub(crate) struct Registration<'a> {
 
 impl Registration<'_> {
     /// `RegistrationResponseJSON`.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+        allow(dead_code)
+    )]
     pub(crate) fn to_json(&self) -> String {
         let id = crate::base64url::encode(self.credential_id);
         let mut json = serde_json::json!({
@@ -298,7 +338,10 @@ impl Registration<'_> {
 }
 
 /// What a native authenticator made for [`get`].
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+    allow(dead_code)
+)]
 pub(crate) struct Assertion<'a> {
     pub credential_id: &'a [u8],
     pub client_data: &'a str,
@@ -310,7 +353,10 @@ pub(crate) struct Assertion<'a> {
 
 impl Assertion<'_> {
     /// `AuthenticationResponseJSON`.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, all(unix, desktop, not(target_os = "macos")))),
+        allow(dead_code)
+    )]
     pub(crate) fn to_json(&self) -> String {
         let id = crate::base64url::encode(self.credential_id);
         let mut json = serde_json::json!({
@@ -338,12 +384,12 @@ impl Assertion<'_> {
 type Answer = Result<String, PasskeyError>;
 
 #[derive(Default)]
-#[cfg_attr(not(any(android, windows, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, desktop, test)), allow(dead_code))]
 struct Slot {
     state: Mutex<(Option<Answer>, Option<Waker>)>,
 }
 
-#[cfg_attr(not(any(android, windows, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, desktop, test)), allow(dead_code))]
 impl Slot {
     fn answer(&self, answer: Answer) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -373,7 +419,7 @@ fn open() -> MutexGuard<'static, Option<Arc<Slot>>> {
 /// Opens a sheet with `start`, which hands it to the platform, and waits for its outcome. The
 /// sheet holds the slot until the platform answers, even when the wait is dropped: it is still
 /// on screen, and its outcome must not reach a later sheet's waiter.
-#[cfg_attr(not(any(android, windows, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, desktop, test)), allow(dead_code))]
 pub(crate) async fn waiting(start: impl FnOnce() -> bool) -> Answer {
     let slot = Arc::new(Slot::default());
     {
@@ -396,7 +442,7 @@ pub(crate) async fn waiting(start: impl FnOnce() -> bool) -> Answer {
 }
 
 /// The platform's outcome for the open sheet. With none open, it is dropped.
-#[cfg_attr(not(any(android, windows, test)), allow(dead_code))]
+#[cfg_attr(not(any(android, desktop, test)), allow(dead_code))]
 pub(crate) fn answered(answer: Answer) {
     let slot = open().take();
     match slot {
@@ -414,7 +460,10 @@ use crate::passkeys_windows as platform;
 #[cfg(web)]
 use crate::passkeys_web as platform;
 
-#[cfg(any(ios, all(desktop, not(windows))))]
+#[cfg(all(unix, desktop, not(target_os = "macos")))]
+use crate::passkeys_linux as platform;
+
+#[cfg(any(ios, target_os = "macos"))]
 mod platform {
     use super::PasskeyError;
 

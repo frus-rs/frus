@@ -80,7 +80,8 @@ ble = [
 ]
 # Passkeys, WebAuthn's credentials: `passkeys::create` and `passkeys::get` (milestone 938). Off
 # by default. Windows calls `webauthn.dll` (Windows Hello and security keys), Android the
-# system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`.
+# system's `CredentialManager` (Android 14 and later), the Web `navigator.credentials`; Linux asks
+# the desktop portal over D-Bus, or a security key through `libfido2`, opened at run time.
 passkeys = ["dep:serde_json", "windows-sys/Win32_Networking_WindowsWebServices"]
 # Key attestation: `attestation::DeviceKey`, a signing key in the device's secure hardware and
 # the certificate chain vouching for it (milestone 943). Android only for now; off by default.
@@ -486,6 +487,12 @@ ndk-context = "0.1"
 webpki-roots = { version = "1", optional = true }
 
 # `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
+# The security key made for the passkeys' tests on Linux (milestone 1029). Both are already in the
+# tree, through `secure-store` and `net`.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))'.dev-dependencies]
+aes = "0.9"
+ring = "0.17"
+
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
