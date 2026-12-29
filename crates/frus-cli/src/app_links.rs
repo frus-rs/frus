@@ -160,6 +160,15 @@ pub(crate) fn finish_package(
         .map(|v| crate::android_billing::library(v))
         .chain(sms.iter().map(|v| crate::android_sms::library(v)))
         .collect();
+    // When the plugins name Android libraries by their coordinates (milestone 1031), Google's
+    // are resolved and cut with them: a library both need must be in the package once.
+    let with_google;
+    let (plugins, google) = if crate::maven::has_libraries(plugins) {
+        with_google = crate::maven::with_libraries(plugins, &google)?;
+        (with_google.as_slice(), Vec::new())
+    } else {
+        (plugins, google)
+    };
     // Headless entry points (milestone 828), when the application's library declares them.
     let jobs = crate::android_jobs::library_in(dir, &libraries);
     let with_activity = activity.is_some();
@@ -243,7 +252,12 @@ pub(crate) fn finish_package(
         ));
     }
     let mut res_dirs: Vec<PathBuf> = app_res.iter().cloned().collect();
-    let library_res: Vec<PathBuf> = libraries_aar.iter().filter_map(|(_, a)| a.res()).collect();
+    let mut library_res: Vec<PathBuf> = libraries_aar.iter().filter_map(|(_, a)| a.res()).collect();
+    // What Firebase's libraries read of the application's google-services.json.
+    let services = dir.join("frus-google-services");
+    if crate::google_services::write(project, &project.android_package, plugins, &services)? {
+        library_res.push(services);
+    }
     res_dirs.extend(library_res.iter().cloned());
     for res in &res_dirs {
         package.arg("-S").arg(res);
@@ -293,13 +307,16 @@ pub(crate) fn finish_package(
     // The Android libraries' own (milestone 884): their `R` classes, made from the ids this
     // link gives (a first pass of `aapt` writes them, with the same inputs); their native
     // libraries for the processors packaged; their assets, under the application's.
-    let mut taken = crate::plugins::aar::Taken::default();
-    if !library_res.is_empty() {
+    let mut taken = crate::plugins::aar::Taken {
+        res: library_res.clone(),
+        ..Default::default()
+    };
+    if !library_res.is_empty() && libraries_aar.iter().any(|(_, a)| a.reads_resources()) {
         let gen = dir.join("frus-libraries-r");
         let _ = std::fs::remove_dir_all(&gen);
         std::fs::create_dir_all(&gen).map_err(|e| e.to_string())?;
         let mut packages: Vec<String> = Vec::new();
-        for (_, library) in &libraries_aar {
+        for (_, library) in libraries_aar.iter().filter(|(_, a)| a.reads_resources()) {
             if !packages.contains(&library.package) {
                 packages.push(library.package.clone());
             }
@@ -329,7 +346,6 @@ pub(crate) fn finish_package(
         code.push((name.clone(), dex));
         taken.r_dex = Some(name);
         taken.packages = packages;
-        taken.res = library_res.clone();
     }
     let abis: Vec<String> = libraries
         .iter()

@@ -451,11 +451,12 @@ const COMPILED_DIR: &str = "frus-plugins";
 /// is not frus's, and is never taken away.
 const BUILD_SRC_MARK: &str = "// Written by `frus run` (milestone 880)";
 
-/// Whether any of `plugins` ships compiled Android code (`jars`, `dex`).
+/// Whether any of `plugins` ships compiled Android code (`jars`, `dex`), or names some by its
+/// Maven coordinates.
 pub(crate) fn has_compiled(plugins: &[Plugin]) -> bool {
-    plugins
-        .iter()
-        .any(|p| !p.android.jars.is_empty() || !p.android.dex.is_empty())
+    plugins.iter().any(|p| {
+        !p.android.jars.is_empty() || !p.android.dex.is_empty() || !p.android.maven.is_empty()
+    })
 }
 
 /// The Gradle plugin, a precompiled Groovy script: Groovy's own plugin compiles it, with nothing
@@ -473,6 +474,17 @@ pluginManager.withPlugin('com.android.application') {
         libraries.readLines('UTF-8').collect { it.trim() }.findAll { it }.each { path ->
             dependencies.add('implementation', files(path))
         }
+    }
+    // Libraries named by their Maven coordinates (milestone 1031): Gradle fetches them.
+    def repositoriesFile = new File(compiled, 'repositories.txt')
+    if (repositoriesFile.isFile()) {
+        repositoriesFile.readLines('UTF-8').findAll { it }.each { address ->
+            repositories.maven { url address }
+        }
+    }
+    def named = new File(compiled, 'maven.txt')
+    if (named.isFile()) {
+        named.readLines('UTF-8').findAll { it }.each { dependencies.add('implementation', it) }
     }
     def keep = new File(compiled, 'keep.pro')
     if (keep.isFile()) {
@@ -576,6 +588,16 @@ pub(crate) fn android_compiled(plugins: &[Plugin], root: &Path) -> Result<Vec<St
         write_if_changed(path, text)
     };
     write(&dir.join("jars.txt"), &libraries)?;
+    let (named, repositories) = crate::maven::declared(plugins)?;
+    if !named.is_empty() {
+        let lines = |all: Vec<String>| all.join("\n") + "\n";
+        taken.extend(named.iter().map(ToString::to_string));
+        write(
+            &dir.join("maven.txt"),
+            &lines(named.iter().map(ToString::to_string).collect()),
+        )?;
+        write(&dir.join("repositories.txt"), &lines(repositories))?;
+    }
     let mut keep = String::from("# Written by `frus run` (milestone 880): the classes of the plugins' libraries, reached\n# through JNI and the manifest, which a shrinking release build must keep.\n");
     for rule in rules {
         keep.push_str(&rule);
@@ -1161,6 +1183,32 @@ mod tests {
             error.contains("nowhere.dex") && error.contains("not there"),
             "{error}"
         );
+
+        // Libraries named by their coordinates (milestone 1031): Gradle is told them.
+        let named = android_plugin(
+            &one,
+            "named",
+            Android {
+                maven: vec!["com.acme:sdk:1.2.0".into(), "com.acme:more:3".into()],
+                repositories: vec!["https://maven.acme.com".into()],
+                ..Android::default()
+            },
+        );
+        assert!(has_compiled(std::slice::from_ref(&named)));
+        let taken = android_compiled(&[named], &root).unwrap();
+        assert_eq!(taken, ["com.acme:sdk:1.2.0", "com.acme:more:3"]);
+        let read = |name: &str| std::fs::read_to_string(root.join("frus-plugins").join(name));
+        assert_eq!(
+            read("maven.txt").unwrap(),
+            "com.acme:sdk:1.2.0\ncom.acme:more:3\n"
+        );
+        assert_eq!(
+            read("repositories.txt").unwrap(),
+            "https://maven.acme.com\n"
+        );
+        // Gone with the plugin that named them.
+        android_compiled(&plugins, &root).unwrap();
+        assert!(read("maven.txt").is_err() && read("repositories.txt").is_err());
 
         // Without compiled code, nothing is left behind.
         assert!(android_compiled(&plugins[2..], &root).unwrap().is_empty());

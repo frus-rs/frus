@@ -88,8 +88,8 @@ fn java_vm() -> Result<&'static JavaVM, PlatformError> {
     Ok(VM.get_or_init(|| vm))
 }
 
-/// The VM and the activity, as the native activity recorded them; `Unavailable` before it
-/// has, and after it was destroyed.
+/// The VM and the application's context, as the native activity recorded them; `Unavailable`
+/// before it has. The context is the `Application`, not the activity.
 fn context() -> Result<(*mut std::ffi::c_void, jobject), PlatformError> {
     // `android_context` panics when nothing recorded one (a background job before any
     // activity); asked here as a question.
@@ -101,6 +101,12 @@ fn context() -> Result<(*mut std::ffi::c_void, jobject), PlatformError> {
     Ok((context.vm(), context.context().cast()))
 }
 
+/// The application's activity, held while it is used.
+fn running() -> Result<winit::platform::android::activity::AndroidApp, PlatformError> {
+    crate::android_lifecycle::running_activity()
+        .ok_or_else(|| PlatformError::Unavailable("no activity has started".into()))
+}
+
 /// Runs `f` with a `JNIEnv` for this thread and the application's activity (an
 /// `android.app.Activity`, also its `Context`).
 ///
@@ -110,14 +116,14 @@ fn context() -> Result<(*mut std::ffi::c_void, jobject), PlatformError> {
 pub fn with_env<R>(
     f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<R, PlatformError>,
 ) -> Result<R, PlatformError> {
+    let running = running()?;
     let vm = java_vm()?;
-    let (_, activity) = context()?;
     // Attached for the call when the thread was not; left attached when it was.
     let mut guard = vm.attach_current_thread()?;
     let env: &mut JNIEnv = &mut guard;
-    // SAFETY: a global reference the native activity holds for the activity's lifetime; this
-    // wrapper does not delete it.
-    let activity = unsafe { JObject::from_raw(activity) };
+    // SAFETY: a global reference `running` holds, for longer than this call; this wrapper does
+    // not delete it.
+    let activity = unsafe { JObject::from_raw(running.activity_as_ptr() as jobject) };
     env.with_local_frame(16, |env| -> Result<R, PlatformError> {
         let result = f(env, &activity);
         // An exception left pending, whatever `f` answered, is the platform's answer.
@@ -230,9 +236,9 @@ pub fn run_on_main_thread(
         let runnable = JavaProxy::new(env, &["java.lang.Runnable"], move |env, _call| {
             let work = work.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(work) = work {
-                let (_, activity) = context()?;
+                let running = running()?;
                 // SAFETY: as in `with_env`.
-                let activity = unsafe { JObject::from_raw(activity) };
+                let activity = unsafe { JObject::from_raw(running.activity_as_ptr() as jobject) };
                 if let Err(err) = work(env, &activity) {
                     let text = take_exception(env).unwrap_or_else(|| err.to_string());
                     log::warn!("platform: work on the main thread failed ({text})");

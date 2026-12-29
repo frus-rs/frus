@@ -16,6 +16,7 @@
 //! kotlin = ["android/kotlin"]
 //! dex = ["android/prebuilt/extra.dex"]
 //! jars = ["android/libs/helper.jar"]
+//! maven = ["com.google.firebase:firebase-messaging:24.1.2"]
 //!
 //! [package.metadata.frus.plugin.ios]
 //! info_plist = { NSBluetoothAlwaysUsageDescription = "Finds your ping tags." }
@@ -114,6 +115,16 @@ pub(crate) struct Android {
     pub dex: Vec<PathBuf>,
     /// Compiled `.jar` or `.aar` libraries (an `.aar`'s code only).
     pub jars: Vec<PathBuf>,
+    /// Libraries by their Maven coordinates (milestone 1031), fetched with what they need:
+    /// `com.google.firebase:firebase-messaging:24.1.2`.
+    pub maven: Vec<String>,
+    /// Maven repositories to look in before Google's and Maven Central.
+    pub repositories: Vec<String>,
+    /// Whether `jars` are libraries to cut to what is reached, under their own keep rules: the
+    /// ones `maven` named, never a file a plugin ships.
+    pub shrunk: bool,
+    /// Keep rules of its own, for `shrunk` libraries.
+    pub keep: String,
     /// The class answering the plugin's named calls and events (milestone 863): a Java or
     /// Kotlin class of the plugin extending `dev.frus.plugin.FrusPlugin`,
     /// `com.acme.ping.PingPlugin`. Written into the manifest as the meta-data the plugin
@@ -569,6 +580,8 @@ fn same_path(a: &Path, b: &Path) -> bool {
 pub(crate) fn who(plugin: &Plugin) -> String {
     if plugin.is_app {
         format!("the application ({})", plugin.name)
+    } else if plugin.version.is_empty() {
+        plugin.name.clone()
     } else {
         format!("{} {}", plugin.name, plugin.version)
     }
@@ -605,6 +618,8 @@ pub(crate) fn parse(
                         "kotlin" => a.kotlin = paths(value, &here, key)?,
                         "dex" => a.dex = paths(value, &here, key)?,
                         "jars" => a.jars = paths(value, &here, key)?,
+                        "maven" => a.maven = strings(value, &here, key)?,
+                        "repositories" => a.repositories = strings(value, &here, key)?,
                         "handler" => a.handler = Some(handler(value, &here, true)?),
                         _ => return Err(unknown(&here, key, ANDROID_KEYS)),
                     }
@@ -680,6 +695,8 @@ const ANDROID_KEYS: &[&str] = &[
     "kotlin",
     "dex",
     "jars",
+    "maven",
+    "repositories",
     "handler",
 ];
 const APPLE_KEYS: &[&str] = &[
@@ -820,6 +837,8 @@ pub(crate) fn describe(plugins: &[Plugin], platform: Platform) -> String {
                 lines.extend(list("kotlin", &shown(&a.kotlin)));
                 lines.extend(list("dex", &shown(&a.dex)));
                 lines.extend(list("jars", &shown(&a.jars)));
+                lines.extend(list("maven", &a.maven));
+                lines.extend(list("repositories", &a.repositories));
                 lines.extend(list("handler", a.handler.as_slice()));
             }
             Platform::Ios | Platform::Macos => {
@@ -900,6 +919,7 @@ mod tests {
                 "application": ["<receiver android:name=\"com.acme.Ping\"/>"],
                 "java": "android/java", "kotlin": ["android/kotlin"],
                 "dex": ["android/x.dex"], "jars": ["android/libs/a.aar"],
+                "maven": "com.acme:sdk:1.2.0", "repositories": ["https://maven.acme.com"],
                 "handler": "com.acme.ping.PingPlugin"
               },
               "apple": {"info_plist": {"NSBluetoothAlwaysUsageDescription": "Finds tags."}},
@@ -940,8 +960,16 @@ mod tests {
             plugin.windows.handler.as_deref(),
             Some("ping_plugin::windows::handler")
         );
-        assert!(describe(std::slice::from_ref(&plugin), Platform::Android)
-            .contains("handler: com.acme.ping.PingPlugin"));
+        assert_eq!(plugin.android.maven, ["com.acme:sdk:1.2.0"]);
+        assert_eq!(plugin.android.repositories, ["https://maven.acme.com"]);
+        let described = describe(std::slice::from_ref(&plugin), Platform::Android);
+        for line in [
+            "handler: com.acme.ping.PingPlugin",
+            "maven: com.acme:sdk:1.2.0",
+            "repositories: https://maven.acme.com",
+        ] {
+            assert!(described.contains(line), "{line} in {described}");
+        }
         let described = describe(&[plugin], Platform::Ios);
         assert!(described.contains("ping 0.1.0"), "{described}");
         assert!(described.contains("Info.plist: NSBluetoothAlwaysUsageDescription"));

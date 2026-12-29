@@ -225,7 +225,7 @@ handler = "battery_plugin::windows::handler"
 
 | Table | Keys |
 | --- | --- |
-| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `handler` |
+| `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `maven` (libraries fetched by their coordinates), `repositories`; `handler` |
 | `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks`; `handler` |
 | `web` | `scripts`; `handler` |
 | `windows`, `linux` | `files`; `handler` |
@@ -242,7 +242,8 @@ naming the crate.
   the `R` class its code reads made for them, its manifest's entries (its activities, services,
   receivers, providers and permissions, their class names made whole; what the plugin or the
   application declares of the same element wins), its assets and its native libraries for the
-  processors packaged. The libraries it depends on are not fetched: ship them too. Under hot
+  processors packaged. What a file in `jars` depends on is not fetched: ship it too, or name
+  the library in `maven` (below). Under hot
   reload the library goes to the hot-reload build's Gradle whole, which makes its `R` class from
   the `R.txt` it carries: every library a Gradle build makes has one, one made by hand needs it.
 - **iOS and macOS**: the Swift, Objective-C and frameworks are compiled on a Mac, with Xcode's
@@ -345,6 +346,34 @@ class BatteryKotlin : BatteryApi() {
 `getContext()` reads as `context`. Kotlin's compiler is fetched the first time a plugin needs
 it, and its standard library is packaged with the code that uses it; under hot reload the
 hot-reload build's own Kotlin compiles it.
+
+#### A vendor's library
+
+A plugin names the library its Java or Kotlin uses by its Maven coordinates, as the vendor's
+instructions for Gradle write them:
+
+```toml
+[package.metadata.frus.plugin.android]
+java = ["android/java"]
+maven = ["com.google.firebase:firebase-messaging:24.1.2"]
+# Only for a library that is neither in Google's repository nor in Maven Central:
+# repositories = ["https://maven.acme.com/releases"]
+```
+
+frus fetches it with everything it depends on, once, into `~/.frus/android/m2`, and keeps the
+newest version of a library asked for twice, as Gradle does. The version must be a settled one:
+`+`, `latest.release` and `-SNAPSHOT` are refused. The library's manifest, resources, assets and
+native code join the package, and its code is cut to what the plugins reach, under the rules its
+makers wrote for that. If your plugin reaches a class of the library by reflection only, mention
+it in your code (`Thing.class`), so that it is kept.
+
+#### `google-services.json`
+
+Firebase's libraries read which project they belong to from the application's resources. With a
+plugin that names one of them, put the `google-services.json` Firebase's console gives beside
+the application's `Cargo.toml`: frus takes from it what concerns the application's id. A flavor
+may have its own, `google-services.<flavor>.json`. Without the file the build warns, and
+Firebase does not start.
 
 ### iOS and macOS: Swift
 

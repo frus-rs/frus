@@ -154,6 +154,18 @@ impl Aar {
         out
     }
 
+    /// The keep rules its makers wrote for the application that shrinks it.
+    pub(crate) fn keep_rules(&self) -> Option<PathBuf> {
+        let rules = self.dir.join("proguard.txt");
+        rules.is_file().then_some(rules)
+    }
+
+    /// Whether its code may read an `R` class: `R.txt` lists what one would hold. A library
+    /// made by hand without that list may.
+    pub(crate) fn reads_resources(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("R.txt")).map_or(true, |list| !list.trim().is_empty())
+    }
+
     /// Its manifest's declarations, as a plugin's table writes them: the elements under
     /// `<manifest>` and those under `<application>`, each one line. A relative class name
     /// (`.ScanActivity`, `ScanActivity`) is made whole with the library's package, as Android's
@@ -458,6 +470,26 @@ pub(crate) mod tests {
         assert!(application[2].contains(r#"android:authorities="${applicationId}.scan""#));
         assert!(application[2].contains(r#"android:name="com.acme.scan.Files""#));
         assert!(application[3].starts_with("<meta-data"));
+
+        // No `R.txt`: made by hand, and its code may read an `R` class. An empty one: it does not.
+        assert!(aar.reads_resources() && aar.keep_rules().is_none());
+        for (name, list, reads) in [
+            ("none", "", false),
+            ("some", "int string scan_title 0x0\n", true),
+        ] {
+            let file = dir.join(format!("{name}.aar"));
+            make(
+                &file,
+                &[
+                    ("AndroidManifest.xml", MANIFEST.as_bytes()),
+                    ("R.txt", list.as_bytes()),
+                    ("proguard.txt", b"-keep class com.acme.scan.Kept"),
+                ],
+            );
+            let library = open(&file).unwrap();
+            assert_eq!(library.reads_resources(), reads, "{name}");
+            assert_eq!(library.keep_rules(), Some(library.dir.join("proguard.txt")));
+        }
 
         // Not a library: named.
         let bad = dir.join("bad.aar");

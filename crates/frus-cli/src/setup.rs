@@ -613,7 +613,7 @@ fn jdk_in(dir: &Path, java_exe: &str) -> Option<PathBuf> {
 // --- Kotlin, for plugins written in it (milestone 862) ---
 
 /// The Kotlin compiler frus fetches when a plugin has Kotlin sources.
-const KOTLIN_VERSION: &str = "2.1.21";
+pub(crate) const KOTLIN_VERSION: &str = "2.1.21";
 
 /// The SHA-256 of `kotlin-compiler-2.1.21.zip`, as JetBrains publishes it beside the release
 /// (`kotlin-compiler-2.1.21.zip.sha256`): an archive that does not match is not unpacked.

@@ -451,6 +451,9 @@ pub(crate) fn cargo_apk(
         None => project.android_targets.iter().map(String::as_str).collect(),
     };
     let plugins = crate::plugins::load_all(project, &targets)?;
+    // The libraries they name by their coordinates, fetched now for the same reason
+    // (milestone 1031).
+    let plugins = crate::maven::with_libraries(&plugins, &[])?;
     crate::plugins::android::merge(&plugins, &project.android_package)?;
 
     let started = SystemTime::now();

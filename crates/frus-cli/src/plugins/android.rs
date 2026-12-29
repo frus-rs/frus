@@ -196,6 +196,36 @@ pub(crate) fn entry(raw: &str, level: Level, app_id: &str, from: &Plugin) -> Res
     })
 }
 
+/// `ours`, with what `theirs` adds to it, as Android's manifest merger does for a library's
+/// element: the attributes and children `ours` does not have. Firebase's libraries each declare
+/// one service, with a `<meta-data>` of their own in it.
+fn united(ours: &str, theirs: &str) -> Result<String, String> {
+    let (mut ours, theirs) = (xml::one(ours)?, xml::one(theirs)?);
+    fn add(ours: &mut Element, theirs: Element) {
+        for (name, value) in theirs.attributes {
+            if ours.attribute(&name).is_none() {
+                ours.attributes.push((name, value));
+            }
+        }
+        for child in theirs.children {
+            let same = ours.children.iter_mut().find(|c| {
+                c.name == child.name
+                    && match (c.attribute("android:name"), child.attribute("android:name")) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => c.canonical() == child.canonical(),
+                        _ => false,
+                    }
+            });
+            match same {
+                Some(same) => add(same, child),
+                None => ours.children.push(child),
+            }
+        }
+    }
+    add(&mut ours, theirs);
+    Ok(ours.canonical())
+}
+
 /// Every plugin's manifest declarations, merged: the application's first, then the plugins'.
 /// A mistake in an entry is an error; what two plugins declare differently is kept in
 /// [`Merged::conflicts`], for [`apply`] to judge against the application's manifest.
@@ -252,14 +282,21 @@ pub(crate) fn merge(plugins: &[Plugin], app_id: &str) -> Result<Merged, String> 
         }
         for (index, new) in declared.into_iter().enumerate() {
             let new = new?;
-            if index >= first_library && merged.entries.iter().any(|old| old.same_element(&new)) {
-                continue;
-            }
             let Some(at) = merged.entries.iter().position(|old| old.same_element(&new)) else {
                 merged.entries.push(new);
                 continue;
             };
             let old = &merged.entries[at];
+            if index >= first_library {
+                // A library's word never contradicts a plugin's, nor another library's: it
+                // adds to it, and of a permission the widest is taken.
+                if new.tag != PERMISSION {
+                    merged.entries[at].xml = united(&old.xml, &new.xml)?;
+                } else if plugin.android.shrunk && wider(new.max_sdk(), old.max_sdk()) {
+                    merged.entries[at] = new;
+                }
+                continue;
+            }
             if old.xml == new.xml || old.from_app {
                 continue;
             }
@@ -506,7 +543,11 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
             inputs.push(file);
         }
     }
-    let fingerprint = fingerprint(&inputs, tools, kotlin.as_deref());
+    let mut fingerprint = fingerprint(&inputs, tools, kotlin.as_deref());
+    // What the shrinking depends on beside the files.
+    for plugin in with_code.iter().filter(|p| p.android.shrunk) {
+        fingerprint.push_str(&super::fnv(&format!("{KEEP}{}", plugin.android.keep)));
+    }
     let out = work.join("dex");
     if std::fs::read_to_string(work.join("fingerprint"))
         .ok()
@@ -523,6 +564,7 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
         "Compiling the plugins' Android code ({})…",
         with_code
             .iter()
+            .filter(|p| !p.android.shrunk)
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>()
             .join(", ")
@@ -535,9 +577,22 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
     let mut programs: Vec<PathBuf> = vec![runtime.jar];
     // Each plugin's sources, compiled against the platform, the runtime and its own libraries.
     let mut dex_inputs: Vec<PathBuf> = Vec::new();
+    // The libraries named by their coordinates, which every plugin's code may use and which are
+    // cut to what is reached (milestone 1031).
+    let mut shrunk: Vec<PathBuf> = Vec::new();
+    for plugin in with_code.iter().filter(|p| p.android.shrunk) {
+        for jar in &plugin.android.jars {
+            shrunk.extend(code_jars(&plugin.root.join(jar))?);
+        }
+    }
+    let library_rules = library_rules(&with_code, &shrunk, tools, work)?;
     for (index, plugin) in with_code.iter().enumerate() {
         let a = &plugin.android;
+        if a.shrunk {
+            continue;
+        }
         let mut classpath = vec![tools.android_jar.clone(), runtime.classes.clone()];
+        classpath.extend(shrunk.iter().cloned());
         for jar in &a.jars {
             for jar in code_jars(&plugin.root.join(jar))? {
                 classpath.push(jar.clone());
@@ -610,10 +665,10 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
     let mut command = Command::new(tools.jdk("java"));
     command.arg("-cp").arg(&tools.d8_jar);
     let min_api = tools.min_api.to_string();
-    match &kotlin {
-        // R8: every class a plugin wrote or shipped kept whole, the Kotlin standard library
-        // cut to what they reach.
-        Some(kotlin) => {
+    match kotlin.is_some() || !shrunk.is_empty() {
+        // R8: every class a plugin wrote or shipped kept whole, the libraries it named and the
+        // Kotlin standard library cut to what they reach.
+        true => {
             let mut rules =
                 String::from("-dontobfuscate\n-dontoptimize\n-dontwarn **\n-ignorewarnings\n");
             for program in &programs {
@@ -628,6 +683,24 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                     }
                 }
             }
+            if !shrunk.is_empty() {
+                rules.push_str(KEEP);
+            }
+            if let Some(kotlin) = &kotlin {
+                // One standard library: the compiler's, unless a library asks for a newer one.
+                let named = |jar: &PathBuf| {
+                    let name = jar.file_stem()?.to_str()?;
+                    let version = name.strip_prefix("kotlin-stdlib-")?;
+                    version
+                        .starts_with(|c: char| c.is_ascii_digit())
+                        .then(|| version.to_string())
+                };
+                let newest = shrunk.iter().find_map(named);
+                if !newest.is_some_and(|v| crate::maven::newer(&v, crate::setup::KOTLIN_VERSION)) {
+                    shrunk.retain(|jar| named(jar).is_none());
+                    shrunk.push(kotlin.join("lib").join("kotlin-stdlib.jar"));
+                }
+            }
             let rules_file = work.join("keep.pro");
             std::fs::write(&rules_file, rules).map_err(|e| e.to_string())?;
             command
@@ -640,11 +713,21 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                 ])
                 .arg(&tools.android_jar)
                 .arg("--pg-conf")
-                .arg(&rules_file)
-                .arg("--output")
-                .arg(&out)
-                .args(&programs)
-                .arg(kotlin.join("lib").join("kotlin-stdlib.jar"));
+                .arg(&rules_file);
+            for file in &library_rules {
+                command.arg("--pg-conf").arg(file);
+            }
+            // In a file, one a line: a vendor's library may bring a hundred others.
+            let list: String = programs
+                .iter()
+                .chain(&shrunk)
+                .map(|jar| format!("{}\n", jar.display()))
+                .collect();
+            let listed = work.join("r8.args");
+            std::fs::write(&listed, list).map_err(|e| format!("{}: {e}", listed.display()))?;
+            let mut from = std::ffi::OsString::from("@");
+            from.push(&listed);
+            command.arg("--output").arg(&out).arg(from);
             run(&mut command, "R8")?;
             if !dex_inputs.is_empty() {
                 // The prebuilt dex files, merged with what R8 made.
@@ -670,7 +753,7 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
                 run(&mut merge, "D8")?;
             }
         }
-        None => {
+        false => {
             command
                 .args([
                     "com.android.tools.r8.D8",
@@ -690,6 +773,79 @@ pub(crate) fn code(plugins: &[Plugin], tools: &Tools, work: &Path) -> Result<Vec
     let dex = read_dex(&out)?;
     std::fs::write(work.join("fingerprint"), fingerprint).map_err(|e| e.to_string())?;
     Ok(dex)
+}
+
+/// What every shrunk library needs kept, whatever its own rules say: what Android's build tools
+/// keep of any application. The rules are R8's own (`proguard-android.txt`).
+const KEEP: &str = "\
+-keepattributes Signature,InnerClasses,EnclosingMethod,Exceptions,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
+-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
+-keepclassmembers enum * { public static **[] values(); public static ** valueOf(java.lang.String); }
+-keepclassmembers class * implements android.os.Parcelable { public static final ** CREATOR; }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * { @androidx.annotation.Keep *; }
+";
+
+/// The keep rules of the libraries in `shrunk`, as files: each library's own, what the manifest
+/// names of them, and what frus's own features call (`keep`).
+fn library_rules(
+    with_code: &[&Plugin],
+    shrunk: &[PathBuf],
+    tools: &Tools,
+    work: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let mut named = String::new();
+    for plugin in with_code.iter().filter(|p| p.android.shrunk) {
+        named.push_str(&plugin.android.keep);
+        for jar in plugin.android.jars.iter().filter(|j| super::aar::is_aar(j)) {
+            let library = super::aar::open(&plugin.root.join(jar))?;
+            files.extend(library.keep_rules());
+            // The system makes these by name.
+            for text in library.declarations()?.1 {
+                let element = xml::one(&text)?;
+                if matches!(
+                    element.name.as_str(),
+                    "activity" | "service" | "receiver" | "provider"
+                ) {
+                    if let Some(name) = element.attribute("android:name") {
+                        named.push_str(&format!("-keep class {name} {{ <init>(); }}\n"));
+                    }
+                }
+            }
+        }
+    }
+    // A jar carries its rules inside.
+    for (index, jar) in shrunk.iter().enumerate() {
+        let names = crate::android_pack::zip::names(jar)?;
+        let below = |folder: &str| -> Vec<String> {
+            names
+                .iter()
+                .filter(|n| n.starts_with(folder) && !n.ends_with('/') && !n.contains("-upto-"))
+                .cloned()
+                .collect()
+        };
+        let mut rules = below("META-INF/com.android.tools/r8");
+        if rules.is_empty() {
+            rules = below("META-INF/proguard/");
+        }
+        if rules.is_empty() {
+            continue;
+        }
+        let dir = work.join("rules").join(index.to_string());
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut command = Command::new(tools.jdk("jar"));
+        command.arg("xf").arg(jar).args(&rules).current_dir(&dir);
+        run(&mut command, "jar")?;
+        files.extend(rules.iter().map(|r| dir.join(r)).filter(|f| f.is_file()));
+    }
+    if !named.is_empty() {
+        let file = work.join("libraries.pro");
+        std::fs::write(&file, named).map_err(|e| format!("{}: {e}", file.display()))?;
+        files.push(file);
+    }
+    Ok(files)
 }
 
 /// The plugin runtime, compiled: its classes (for the plugins' class path) and its jar (for
@@ -932,6 +1088,53 @@ mod tests {
         assert!(!xml.iter().any(|x| x.contains("INTERNET")), "{xml:#?}");
         let applied = apply(WRITTEN, &merged).unwrap();
         assert!(applied.contains("com.acme.scan.ScanActivity"), "{applied}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Milestone 1031: the libraries a plugin names each add to one element, as Firebase's do to
+    /// their service, without taking anything from it.
+    #[test]
+    fn libraries_add_to_the_element_they_share() {
+        let joined = united(
+            r#"<service android:name="a.S" android:exported="true"><meta-data android:name="one" android:value="1"/><intent-filter><action android:name="x"/></intent-filter></service>"#,
+            r#"<service android:name="a.S" android:exported="false" android:directBootAware="true"><meta-data android:name="two" android:value="2"/><meta-data android:name="one" android:value="9"/><intent-filter><action android:name="x"/></intent-filter></service>"#,
+        )
+        .unwrap();
+        let service = xml::one(&joined).unwrap();
+        assert_eq!(service.attribute("android:exported"), Some("true"));
+        assert_eq!(service.attribute("android:directBootAware"), Some("true"));
+        assert_eq!(service.children.len(), 3, "{joined}");
+        assert!(joined.contains(r#"android:name="two""#), "{joined}");
+        assert!(!joined.contains(r#"android:value="9""#), "{joined}");
+
+        let dir = std::env::temp_dir().join(format!("frus-aar-united-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let library = |name: &str, max: &str| {
+            let manifest = format!(
+                r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.{name}">
+<uses-permission android:name="android.permission.WAKE_LOCK"{max}/>
+<application><service android:name="com.acme.Discovery"><meta-data android:name="{name}" android:value="r"/></service></application></manifest>"#
+            );
+            super::super::aar::tests::make(
+                &dir.join(format!("{name}.aar")),
+                &[("AndroidManifest.xml", manifest.as_bytes())],
+            );
+        };
+        library("one", r#" android:maxSdkVersion="25""#);
+        library("two", "");
+        let mut carrier = plugin("libraries", &[], &[], &[]);
+        carrier.root = dir.clone();
+        carrier.android.jars = vec!["one.aar".into(), "two.aar".into()];
+        carrier.android.shrunk = true;
+        let merged = merge(&[carrier], "com.acme.app").unwrap();
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.entries.len(), 2, "{:#?}", merged.entries);
+        let xml: String = merged.entries.iter().map(|e| e.xml.as_str()).collect();
+        assert!(!xml.contains("maxSdkVersion"), "the widest: {xml}");
+        assert!(
+            xml.contains(r#"android:name="one""#) && xml.contains(r#"android:name="two""#),
+            "{xml}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

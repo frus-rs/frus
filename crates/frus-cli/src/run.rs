@@ -1488,6 +1488,10 @@ fn run_android_hot(
         // the code they ship compiled, for it to package (milestone 880).
         crate::plugins::hot::android_sources(plugins, &java_dir)?;
         let compiled = crate::plugins::hot::android_compiled(plugins, &gradle_root)?;
+        // What Firebase's libraries read of the application's google-services.json
+        // (milestone 1031).
+        let res = gradle_root.join("app").join("src").join("main").join("res");
+        crate::google_services::write(project, package, plugins, &res)?;
         if !compiled.is_empty() {
             report::say(&format!(
                 "Into the package, from the plugins' compiled code: {}.",
