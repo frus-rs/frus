@@ -51,7 +51,16 @@
 //!   the browser's `Magnetometer` where it has one, no barometer, step counter or heart rate
 //!   (browsers give none). The browser sets the pace; the interval only drops readings. Safari asks the
 //!   person first, and only from a tap: start the watch from a button's handler there.
-//! - **macOS, iOS, Linux**: [`SensorError::Unsupported`] for now.
+//! - **Linux** (milestone 1030): the kernel's own files (IIO), which any program may read, on
+//!   the tablets and folding laptops that have the sensors; of two accelerometers, the
+//!   screen's. A chip mounted sideways is turned as the kernel, or systemd's list of devices,
+//!   says. Where the device takes no gravity out itself, [`Sensor::UserAccelerometer`] is an
+//!   estimate: gravity is what the accelerometer reads over the last half second or so. A
+//!   sensor that another program keeps for itself ends the watch with
+//!   [`SensorError::NotAvailable`] after three seconds. The step counter counts where the
+//!   kernel has one; it answers [`SensorError::PermissionDenied`] where only the administrator
+//!   may turn it on. No heart rate ([`SensorError::Unsupported`]).
+//! - **macOS, iOS**: [`SensorError::Unsupported`] for now.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -252,7 +261,7 @@ struct QueueState {
     /// The fewest time between two readings kept.
     interval: Duration,
     /// When the last reading kept was measured.
-    #[cfg_attr(not(any(android, windows, web)), allow(dead_code))]
+    #[cfg_attr(target_vendor = "apple", allow(dead_code))]
     last: Option<Duration>,
 }
 
@@ -267,7 +276,7 @@ impl Queue {
 
     /// A reading from the platform: kept unless it comes sooner than the interval allows (with
     /// a tenth of slack, as platforms deliver a little early as often as late).
-    #[cfg_attr(not(any(android, windows, web, test)), allow(dead_code))]
+    #[cfg_attr(all(target_vendor = "apple", not(test)), allow(dead_code))]
     pub(crate) fn push(&self, reading: Reading) {
         let mut state = self.lock();
         if let Some(last) = state.last {
@@ -288,7 +297,7 @@ impl Queue {
     }
 
     /// The platform will send nothing more.
-    #[cfg_attr(not(web), allow(dead_code))]
+    #[cfg_attr(any(android, windows, target_vendor = "apple"), allow(dead_code))]
     pub(crate) fn end(&self, error: SensorError) {
         let mut state = self.lock();
         state.ended = Some(error);
@@ -311,7 +320,7 @@ impl Queue {
 }
 
 /// The platforms without sensors in frus.
-#[cfg(not(any(android, windows, web)))]
+#[cfg(target_vendor = "apple")]
 mod platform {
     use std::sync::Arc;
     use std::time::Duration;
@@ -339,6 +348,11 @@ mod platform {
 mod platform {
     pub(super) use crate::android_sensors::{available, Source};
 }
+
+/// Linux: the kernel's files.
+#[cfg(all(unix, desktop, not(target_os = "macos")))]
+#[path = "sensors_linux.rs"]
+mod platform;
 
 /// Windows: `Windows.Devices.Sensors`.
 #[cfg(windows)]
@@ -905,7 +919,7 @@ mod tests {
         assert_eq!(drain(&queue), vec![0.0, 1.0, 2.0]);
     }
 
-    #[cfg(not(any(android, windows, web)))]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn a_platform_without_sensors_says_so() {
         let mut watch = watch(Sensor::StepCounter);
@@ -922,7 +936,7 @@ mod tests {
     }
 
     /// A minimal executor for a future that is ready at once.
-    #[cfg(not(any(android, windows, web)))]
+    #[cfg(target_vendor = "apple")]
     fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
         let mut cx = std::task::Context::from_waker(Waker::noop());

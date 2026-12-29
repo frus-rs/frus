@@ -54,6 +54,9 @@ any release may break.
 - **Bluetooth Low Energy on Linux** (J1027). `frus::ble` scans, connects, reads, writes and
   subscribes there through BlueZ, the system's Bluetooth service. The battery service BlueZ may
   keep to itself is given back, and a device the desktop had connected stays connected.
+- **The sensors on Linux** (J1030). `frus::sensors` reads the accelerometer, the gyroscope, the
+  magnetometer, the barometer and the step counter of tablets and folding laptops from the
+  kernel, turned to the screen's axes. It answered `Unsupported`.
 - **Passkeys on Linux** (J1029). `frus::passkeys` uses the desktop portal's credential service
   where there is one, and otherwise a security key through `libfido2`: a notification says what
   the key waits for, and its PIN is asked for with `pinentry`, `zenity` or `kdialog`. It

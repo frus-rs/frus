@@ -430,7 +430,16 @@ the sensors tablets and many laptops carry. On the **web** the accelerometers an
 gyroscope come from the page's motion events and the magnetometer from the browser's sensor
 API where it has one; the browser sets the pace, a desktop browser sends nothing, and Safari
 asks the person first, only from a tap, so start the watch from a button's handler.
-**macOS, iOS and Linux** answer `SensorError::Unsupported` for now.
+
+On **Linux** it is the kernel's own sensors, which tablets and folding laptops have, with no
+permission and nothing to install; of two accelerometers, the screen's is read. Where the device
+does not take gravity out itself, `UserAccelerometer` is an estimate: gravity is what the
+accelerometer reads over the last half second or so. When another program keeps a sensor for
+itself, the watch ends with `NotAvailable` after three seconds. The step counter needs a device
+that has one, and answers `PermissionDenied` where only the administrator may turn it on. There is
+no heart rate (`Unsupported`).
+
+**macOS and iOS** answer `SensorError::Unsupported` for now.
 
 ## Local authentication
 
