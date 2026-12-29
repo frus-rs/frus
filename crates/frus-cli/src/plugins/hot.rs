@@ -1330,6 +1330,7 @@ mod tests {
             web: crate::plugins::Web {
                 scripts: vec!["web/ping.js".into()],
                 handler: Some("PingWeb".into()),
+                ..crate::plugins::Web::default()
             },
             ..Plugin::default()
         };

@@ -365,17 +365,18 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),
   [docs/milestone-798.md](docs/milestone-798.md)
 
-### L-056 Push messages on Android only
+### L-056 Push messages on Android and the web only
 
 - **Area:** platform: services
-- **Platforms:** iOS, macOS, Windows, Linux, Web
+- **Platforms:** iOS, macOS, Windows, Linux
 - **Status:** open
 - **What you hit:** The `frus-push` plugin receives a server's messages on Android, through
-  Firebase Cloud Messaging, on devices with Google Play services. Elsewhere its calls answer an
-  error: there is no Apple push and no Web Push yet.
-- **Workaround:** While the application is open, a WebSocket. Closed, nothing off Android.
+  Firebase Cloud Messaging, on devices with Google Play services, and in browsers, through Web
+  Push. Elsewhere its calls answer an error: there is no Apple push yet.
+- **Workaround:** While the application is open, a WebSocket. Closed, nothing off Android and the web.
 - **Evidence:** [docs/guide/push.md](docs/guide/push.md),
-  [docs/milestone-1032.md](docs/milestone-1032.md)
+  [docs/milestone-1032.md](docs/milestone-1032.md),
+  [docs/milestone-1033.md](docs/milestone-1033.md)
 
 ### L-057 No audio or video calls
 

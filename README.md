@@ -338,7 +338,7 @@ Four layers. Dependencies only ever point downward, and only `frus-shell` knows 
 | [`frus-l10n`](crates/frus-l10n) | i18n via Fluent bundles + locale negotiation. |
 | [`frus-widgets`](crates/frus-widgets) | The widget library and interaction model (~150 modules). |
 | [`frus-shell`](crates/frus-shell) | Window, event loop, lifecycle, `Command`/`Subscription`, IME, AccessKit, `fetch`. |
-| [`frus-push`](crates/frus-push) | Plugin: push messages, through Firebase Cloud Messaging on Android. |
+| [`frus-push`](crates/frus-push) | Plugin: push messages, through Firebase Cloud Messaging on Android and Web Push in browsers. |
 | [`frus-test`](crates/frus-test) | Headless rendering, snapshots, golden-image comparison. |
 | [`frus-hello`](crates/frus-hello) | The canonical minimal app. Source of the `frus create` template. |
 | [`frus-demo`](crates/frus-demo) | Larger sample app exercising most widgets. |

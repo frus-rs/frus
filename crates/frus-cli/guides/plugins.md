@@ -227,7 +227,7 @@ handler = "battery_plugin::windows::handler"
 | --- | --- |
 | `android` | `permissions`; `manifest` (elements under `<manifest>`); `application` (elements under `<application>`; `${applicationId}` is the application's id); `java`, `kotlin` (source folders); `dex`, `jars` (compiled code, `.jar` or `.aar`); `maven` (libraries fetched by their coordinates), `repositories`; `handler` |
 | `apple`, `ios`, `macos` | `info_plist`, `entitlements` (tables of values); `swift`, `objc` (source folders); `frameworks`; `handler` |
-| `web` | `scripts`; `handler` |
+| `web` | `scripts` (loaded by the page); `files` (served beside them and not loaded, such as a service worker); `handler` |
 | `windows`, `linux` | `files`; `handler` |
 
 `apple` holds what iOS and macOS share, `ios` and `macos` what is theirs. Paths are relative

@@ -57,6 +57,10 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Push messages in the browser** (J1033). `frus-push` receives them through Web Push, with the
+  page open or closed: `set_web_key` takes the server's public key, `token()` gives the
+  subscription, and a tap on the notification reaches `opened()`. A plugin serves a file its page
+  does not load, such as a service worker, with `files` in its web table.
 - **Push messages on Android** (J1032). The new `frus-push` crate, a plugin over Firebase Cloud
   Messaging: the device's `token()`, `messages()` while the application is in front, `opened()` for
   a tapped notification, topics, and the headless entry point `push` for a message with data only
