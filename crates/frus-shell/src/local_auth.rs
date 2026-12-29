@@ -36,7 +36,14 @@
 //! - **Windows 10 and later**: Windows Hello (`UserConsentVerifier`), its dialog attached to
 //!   the application's window. Windows Hello may be a fingerprint, a face or the Hello PIN,
 //!   and does not say which. [`available_biometrics`] is empty there.
-//! - **macOS, iOS, Linux and the web**: [`LocalAuthError::Unsupported`] for now, and
+//! - **Linux**: the desktop's own dialog (polkit), which asks for the password, or for a finger
+//!   where the system is set up for it. Declare `biometrics = "…"` in
+//!   `[package.metadata.frus.permissions]`: the `.deb` and `.rpm` of `frus build installer` then
+//!   install the file polkit needs, and the dialog says the declared reason, not the call's.
+//!   With [`LocalAuth::biometric_only`], or while that file is not installed (`frus run`), the
+//!   fingerprint reader (fprintd) is asked directly, and a desktop notification gives the title,
+//!   the subtitle and the reason, with a button to cancel.
+//! - **macOS, iOS and the web**: [`LocalAuthError::Unsupported`] for now, and
 //!   [`availability`] answers [`Availability::Unsupported`], so the same code runs everywhere.
 //!   (A browser's passkeys are a sign-in, not this check.)
 
@@ -144,7 +151,8 @@ impl LocalAuth {
     }
 
     /// The dialog's title, where it has one apart from the reason (Android). By default
-    /// "Authentication required".
+    /// "Authentication required". Linux shows it when the fingerprint reader is asked directly,
+    /// like the subtitle and the cancel button's label.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
@@ -165,7 +173,7 @@ impl LocalAuth {
 
     /// Only a biometric will do: the screen lock may not stand in. Off by default.
     ///
-    /// Android honours it. Windows Hello does not say whether a finger, a face or the Hello
+    /// Android and Linux honour it. Windows Hello does not say whether a finger, a face or the Hello
     /// PIN answered, so there it changes nothing.
     pub fn biometric_only(mut self, only: bool) -> Self {
         self.biometric_only = only;
@@ -184,9 +192,23 @@ impl LocalAuth {
         if IN_PROGRESS.swap(true, Ordering::AcqRel) {
             return Err(LocalAuthError::Busy);
         }
-        let answer = run_blocking(move || platform::authenticate(&self)).await;
+        // Moved into the check: a caller that stops waiting must not leave the next one busy.
+        let showing = Showing;
+        run_blocking(move || {
+            let answer = platform::authenticate(&self);
+            drop(showing);
+            answer
+        })
+        .await
+    }
+}
+
+/// A check is showing until this is dropped.
+struct Showing;
+
+impl Drop for Showing {
+    fn drop(&mut self) {
         IN_PROGRESS.store(false, Ordering::Release);
-        answer
     }
 }
 
@@ -237,7 +259,7 @@ async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
 }
 
 /// The answer for platforms without the check.
-#[cfg(not(any(android, windows)))]
+#[cfg(any(web, ios, target_os = "macos"))]
 mod platform {
     use super::{Availability, BiometricKind, LocalAuth, LocalAuthError};
 
@@ -254,6 +276,10 @@ mod platform {
         false
     }
 }
+
+#[cfg(all(unix, desktop, not(target_os = "macos")))]
+#[path = "local_auth_linux.rs"]
+mod platform;
 
 #[cfg(android)]
 pub(crate) use platform::install;

@@ -337,7 +337,8 @@ platform's declaration from the table:
 | --- | --- |
 | macOS | The program becomes `name.app`, beside it in the build directory. Its `Info.plist` holds `NSCameraUsageDescription`, `NSMicrophoneUsageDescription` and `NSLocationWhenInUseUsageDescription` (with the older `NSLocationUsageDescription`), `NSBluetoothAlwaysUsageDescription`, `NSContactsUsageDescription`, `NSCalendarsUsageDescription` (with `NSCalendarsFullAccessUsageDescription`), `NSPhotoLibraryUsageDescription`, `NSMotionUsageDescription`, `NSLocationAlwaysAndWhenInUseUsageDescription`, `NSHealthShareUsageDescription` and `NSFaceIDUsageDescription` as declared. `frus run` starts the program from such a bundle too. |
 | Android | Each permission the manifest does not name yet is added to `Cargo.toml` as a `[[package.metadata.android.uses_permission]]`: `CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION` with `ACCESS_COARSE_LOCATION`, `POST_NOTIFICATIONS`, `NFC`, for Bluetooth `BLUETOOTH_SCAN` with `BLUETOOTH_CONNECT` (Android 12 and later; scanning is declared as never used to locate the person) and `BLUETOOTH`, `BLUETOOTH_ADMIN` with `ACCESS_FINE_LOCATION` (before), `READ_CONTACTS`, `READ_CALENDAR` with `WRITE_CALENDAR`, `READ_MEDIA_IMAGES` with `READ_MEDIA_VIDEO` (and the older `READ_EXTERNAL_STORAGE`), `ACTIVITY_RECOGNITION`, `ACCESS_BACKGROUND_LOCATION`, `BODY_SENSORS`, `USE_BIOMETRIC`. What is already there stays. |
-| Web, Windows, Linux | Nothing: they declare nothing ahead. |
+| Linux | For `biometrics`, the file the desktop's password dialog needs, in the `.deb` and the `.rpm` of `frus build installer`. Nothing for the others. |
+| Web, Windows | Nothing: they declare nothing ahead. |
 
 `cargo run` alone makes no bundle, so on a Mac a program started that way has no usage string
 and frus asks nothing.
@@ -464,8 +465,17 @@ manifest must name `android.permission.USE_BIOMETRIC`: declare
 also writes the Face ID reason Apple platforms want). On **Windows** it is Windows Hello, its
 dialog attached to the application's window; Hello may answer with a finger, a face or its PIN
 and does not say which, so `available_biometrics()` is empty, `biometric_only` changes nothing,
-and the dialog cannot be called off. **macOS, iOS, Linux, the web** and Android before 9 answer
-`Unsupported` for now.
+and the dialog cannot be called off.
+
+On **Linux** it is the desktop's own dialog (polkit), which asks for the password, or for a finger
+where the system is set up for it. It needs a file only an installed package can bring: declare
+`biometrics = "Unlocks your saved cards."` and `frus build installer` puts it in the `.deb` and the
+`.rpm`. The dialog says that declared reason, not the call's. With `biometric_only(true)`, or while
+the file is missing (`frus run`, an AppImage), the fingerprint reader is asked directly: a desktop
+notification gives the title, the subtitle and the reason, with a button to cancel. Without a reader
+either, the check answers `NotAvailable`. A program run as root is never checked by the dialog.
+
+**macOS, iOS, the web** and Android before 9 answer `Unsupported` for now.
 
 ## Haptic feedback
 
