@@ -5,11 +5,11 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
 
 | Platform | Service |
 | --- | --- |
-| Android | Firebase Cloud Messaging (devices with Google Play services) |
+| Android | Firebase Cloud Messaging (devices with Google Play services), or UnifiedPush (any device, nothing of Google's) |
 | The web | the browser's own Web Push, with no account to open |
 | iOS, macOS, Windows, Linux | not yet: every call answers an error |
 
-## Setting it up on Android
+## Setting it up on Android with Firebase
 
 1. Add the crate: `cargo add frus-push`.
 2. In [Firebase's console](https://console.firebase.google.com), add an Android application with
@@ -20,6 +20,31 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
    (`frus::permissions`): Android 13 and later show nothing without it.
 
 `frus build` and `frus run` fetch Firebase's library: there is no Gradle project to touch.
+
+## Setting it up on Android with UnifiedPush
+
+With [UnifiedPush](https://unifiedpush.org), an application the person installed, the *distributor*
+(ntfy or Sunup, for example), keeps the one connection to a push server and hands each application
+its messages. It takes no account of yours, and works on a phone without Google Play services.
+
+1. Add the crate: `cargo add frus-push`. For a package with nothing of Google's in it, such as one
+   for F-Droid: `cargo add frus-push --no-default-features`.
+2. Make your server's keys and call `set_web_key`, as for the web below: some distributors need it.
+
+Both services can be in one application. `token()` takes the one chosen with `use_service`; else
+Firebase, when the package has a project and the device has Google Play services; else the
+distributor already in use, the only one, or the person's default one. With several and no default,
+it answers `choose_service`: show the person the list.
+
+```rust,ignore
+for service in frus_push::services().await? {
+    // service.name for the person ("ntfy"), service.id for `use_service`.
+}
+frus_push::use_service(Some(id)).await?;
+let token = frus_push::token().await?; // another service, another token
+```
+
+A person without a distributor gets `not_configured`: say that notifications need one.
 
 ## Setting it up on the web
 
@@ -58,16 +83,19 @@ async fn register() -> Result<(), frus_push::PluginError> {
 `delete_token()` gives it up, at sign-out for example. `subscribe("news")` receives what the server
 sends to a topic, without the server keeping a list of tokens.
 
-On the web the token is the subscription as JSON (`endpoint` and `keys`), which the Web Push
-libraries of every server language take as it is. There are no topics there: `subscribe` answers
-`unsupported`, and the server keeps its list of tokens.
+On the web and with UnifiedPush the token is a subscription as JSON (`endpoint` and `keys`), which
+the Web Push libraries of every server language take as it is; Firebase's is a plain text. A server
+tells them apart by the first character, `{`. Only Firebase has topics: elsewhere `subscribe`
+answers `unsupported`, and the server keeps its list of tokens.
 
 | Error | When |
 | --- | --- |
-| `not_configured` | Android: the package was built without `google-services.json`. The web: `set_web_key` was not called |
+| `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called |
+| `choose_service` | Android: several distributors, and none is the default one |
+| `action_required` | the distributor waits for the person: ask them to open it |
 | `denied` | the web: the person refused the notifications |
-| `service_unavailable` | Android: no Google Play services. Either: no network |
-| `unsupported` | the web: this browser or address has no Web Push, or a topic was asked for |
+| `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Either: no network |
+| `unsupported` | a topic without Firebase, a service the device does not have, or a browser or an address without Web Push |
 | `failed` | anything else the service answers; the message says what |
 
 ## Where a message goes
@@ -92,7 +120,7 @@ is visible. So one with data only is shown too, with the site's name as its titl
 `text`, if there is one, as its text; the `push` entry point does not run there. A tap brings the
 page to the front, or opens it, and `opened()` gives the message.
 
-`opened()` gives first the message whose tap started the application, then each later tap. Android
+`opened()` gives first the message whose tap started the application, then each later tap. Firebase
 does not hand the title and the text back: put what you need, such as the conversation's id, in the
 data.
 
@@ -132,7 +160,7 @@ frus::main!(app(), headless: { "push" => on_push });
 
 ## Sending one
 
-**To Android**, from your server, with Firebase's HTTP API:
+**With Firebase**, from your server, with Firebase's HTTP API:
 
 ```json
 {"message": {
@@ -144,7 +172,7 @@ frus::main!(app(), headless: { "push" => on_push });
 
 Firebase's console sends one with a notification, by hand, which is enough for a first try.
 
-**To a browser**, with a Web Push library for your server's language, which encrypts and signs. In
+**To a browser, or with UnifiedPush**, with a Web Push library for your server's language, which encrypts and signs. In
 Node:
 
 ```js

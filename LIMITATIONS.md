@@ -371,12 +371,12 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Platforms:** iOS, macOS, Windows, Linux
 - **Status:** open
 - **What you hit:** The `frus-push` plugin receives a server's messages on Android, through
-  Firebase Cloud Messaging, on devices with Google Play services, and in browsers, through Web
-  Push. Elsewhere its calls answer an error: there is no Apple push yet.
+  Firebase Cloud Messaging or UnifiedPush, and in browsers, through Web Push. Elsewhere its calls answer an error: there is no Apple push yet.
 - **Workaround:** While the application is open, a WebSocket. Closed, nothing off Android and the web.
 - **Evidence:** [docs/guide/push.md](docs/guide/push.md),
   [docs/milestone-1032.md](docs/milestone-1032.md),
-  [docs/milestone-1033.md](docs/milestone-1033.md)
+  [docs/milestone-1033.md](docs/milestone-1033.md),
+  [docs/milestone-1034.md](docs/milestone-1034.md)
 
 ### L-057 No audio or video calls
 

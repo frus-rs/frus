@@ -269,6 +269,7 @@ mod tests {
             std::path::Path::new("/p"),
             false,
             &parse(table).unwrap(),
+            &|_| true,
         )
         .unwrap()
     }

@@ -8,6 +8,17 @@
  * `globalThis.FrusPushWeb` is a `PushApi.Handler`.
  */
 declare namespace PushApi {
+  /** Where messages come from on a device: see [`services`]. */
+  interface Service {
+    /**
+     * What [`use_service`] takes: `firebase`, the package of a UnifiedPush application, or
+     * `web`.
+     */
+    id: string;
+    /** Its name, to show a person. */
+    name: string;
+  }
+
   /** A message from the server. */
   interface Message {
     /** The message's id, given by the service. */
@@ -25,8 +36,8 @@ declare namespace PushApi {
   }
 
   /**
-   * The part of a [`Message`] the system shows. On Android a message [`opened`] gives has none:
-   * the system does not hand it back.
+   * The part of a [`Message`] the system shows. With Firebase a message [`opened`] gives has
+   * none: the system does not hand it back.
    */
   interface Notification {
     /** Its title. */
@@ -54,15 +65,28 @@ declare namespace PushApi {
   /** What the plugin's script defines as `globalThis.FrusPushWeb`. A method answers a value or a promise of one. */
   interface Handler {
     /**
-     * **The web**: your server's public key (VAPID), which [`token`] is made for; set it
-     * before.
-     * Android has no use for it, and answers as if it were set.
+     * Your server's public key (VAPID), which [`token`] is made for in a browser and with
+     * UnifiedPush; set it before. Firebase has no use for it.
      */
     set_web_key(args: { key: string }): void | null | Promise<void | null>;
     /**
+     * The services this device can receive messages through. On Android: Firebase, when the
+     * package has a project and the device has Google Play services, then each installed
+     * UnifiedPush application (ntfy, for example).
+     */
+    services(args: null): Array<Service> | Promise<Array<Service>>;
+    /**
+     * Receives through the service `id` from now on, one of [`services`], and remembers it;
+     * `None` lets the plugin choose again. Ask for the [`token`] afterwards: it is another.
+     */
+    use_service(args: { id: string | null }): void | null | Promise<void | null>;
+    /**
      * The device's address, for the server. Asked of the service the first time, which takes a
-     * network. The error `not_configured` says what is missing: the `google-services.json` on
-     * Android, [`set_web_key`] in a browser, where the token is the subscription as JSON.
+     * network. The error `not_configured` says what is missing: on Android the
+     * `google-services.json`
+     * or a UnifiedPush application, in a browser [`set_web_key`].
+     * In a browser and with UnifiedPush the token is the subscription as JSON. `choose_service`
+     * says that several UnifiedPush applications are there and none is the default one.
      * A browser asks the person for permission here, some only after a click.
      */
     token(args: null): string | Promise<string>;
@@ -72,8 +96,8 @@ declare namespace PushApi {
      */
     delete_token(args: null): void | null | Promise<void | null>;
     /**
-     * Receives the messages sent to `topic`, from now on, on this device. A browser has no
-     * topics: the error `unsupported`.
+     * Receives the messages sent to `topic`, from now on, on this device. Only
+     * Firebase has topics; elsewhere the error is `unsupported`.
      */
     subscribe(args: { topic: string }): void | null | Promise<void | null>;
     /** No longer receives those of `topic`. */
