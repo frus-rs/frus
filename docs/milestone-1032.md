@@ -46,5 +46,8 @@ them: in front, behind and closed, with and without a notification; taps that st
 that find it running, and that follow an entry point in the same process; two conversations and
 their links.
 
-Not checked: a real address and a message from Firebase's servers, which need a real project and a
-device with Google Play services.
+Later, on a Huawei phone (Android 10) with a real Firebase project: a token, a topic joined
+and left, the token given up, and two messages from Firebase's console. The one sent with the
+application in front reached `messages()`; the other was shown with the application closed, and its
+tap reached `opened()`. A message with data only, which the console cannot send, was tried on the
+emulator alone.
