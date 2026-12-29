@@ -42,12 +42,17 @@ On an Android 14 emulator without Play services, with messages encrypted and sen
 - A wrong token, a changed address, a late refusal and a move to another distributor, sent by hand.
 - Firebase's path again, with messages sent by hand.
 
+On a Huawei phone with Android 10, Play services and ntfy:
+
+- ntfy takes the older proof of who registers, a `PendingIntent`.
+- Firebase is listed first and tried first (the project's file was made up, so it refused), and
+  `use_service` moves to ntfy.
+- A message in front and behind; closed, a notification and its tap, and the entry point. Closed, the
+  system kept the messages until the next start, even one sent from `adb`, until *App launch* was
+  set to manual for both applications. The guide says so.
+
 `tests/web_push.rs` reads the example of RFC 8291 on the computer's Java.
 
 ## Left out
 
-- **Android 13 and older** prove who registers another way (a `PendingIntent`). It is written after
-  the specification, and was not run.
-- **A device with both Play services and a distributor** was not at hand: Firebase coming first is
-  not checked.
 - **A temporary distributor** (`TEMP_UNAVAILABLE`) is only logged: the messages wait for the usual one.

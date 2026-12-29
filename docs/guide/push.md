@@ -155,6 +155,10 @@ frus::main!(app(), headless: { "push" => on_push });
 - Send such messages with `"android": {"priority": "high"}`, or Android may hold them while the
   phone sleeps.
 - After *Force stop* in the settings, nothing arrives until the person opens the application again.
+- Some phones do not let a closed application start. On Huawei's (EMUI), UnifiedPush messages wait
+  until the application is next opened, and at times while it is behind another one. The person
+  allows it in Settings, Battery, App launch: *Manage manually*, with the three switches on, for
+  your application and for the distributor.
 - Under hot reload (`frus run`), entry points do not run while the application is closed: use
   `frus run --no-hot` to try them.
 
