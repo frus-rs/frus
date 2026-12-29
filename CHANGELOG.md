@@ -57,6 +57,18 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Pictures from the device's files and from memory** (J1036). `Image::file(path)` shows a file
+  of the device, and `Image::bytes` a picture whose bytes the application holds (`ImageBytes`): one
+  the camera has just taken, or one picked in a browser. They are read, decoded at the size they
+  are shown at and let go of like the ones from the network.
+- **A photograph stands upright** (J1036). The orientation a camera writes in a picture's EXIF is
+  applied when it is decoded, and `dimensions` gives the upright size. A phone's photo was shown
+  lying on its side.
+- **`FrusApp::on_lifecycle`** (J1036) tells an application made of components when it comes to the
+  foreground or goes to the background.
+- **Fixed: a conversation or a calendar no longer stops a web page** (J1036).
+  `CalendarDate::today`, which a `ChatList` and the date pickers call, read a clock browsers do
+  not have, and the page ended with an error.
 - **Videos from the camera** (J1035). With the `video-recording` feature,
   `CameraController::start_video_recording` records what the preview shows, with the microphone's
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera

@@ -31,6 +31,8 @@ use std::error::Error;
 use std::fmt;
 
 use frus_core::{DecodeSize, ImageData};
+use image::metadata::Orientation;
+use image::ImageDecoder;
 
 #[cfg(avif)]
 mod avif;
@@ -121,7 +123,29 @@ fn not_in_this_build(bytes: &[u8]) -> Option<DecodeError> {
     Some(DecodeError(why.to_string()))
 }
 
-/// `image::load_from_memory`, after the check that names a missing decoder.
+/// How the picture must be turned to stand upright (milestone 1036). A phone's camera writes
+/// its sensor's pixels as they lie and says in the file's EXIF which way it was held.
+fn orientation(bytes: &[u8]) -> Orientation {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok())
+        .and_then(|mut decoder| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms)
+}
+
+/// Whether the width and the height change places.
+fn on_its_side(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    )
+}
+
+/// The picture in `bytes`, upright, after the check that names a missing decoder.
 fn load(bytes: &[u8]) -> Result<image::DynamicImage, DecodeError> {
     if let Some(error) = not_in_this_build(bytes) {
         return Err(error);
@@ -133,12 +157,14 @@ fn load(bytes: &[u8]) -> Result<image::DynamicImage, DecodeError> {
             .map(image::DynamicImage::ImageRgba8)
             .ok_or_else(|| DecodeError("the AVIF's pixels do not fill its size".to_string()));
     }
-    image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))
+    let mut picture = image::load_from_memory(bytes).map_err(|e| DecodeError(e.to_string()))?;
+    picture.apply_orientation(orientation(bytes));
+    Ok(picture)
 }
 
 /// Decodes image bytes (PNG or JPEG, and GIF, WebP or AVIF with their features; the **format
 /// being detected** from the magic bytes) into an sRGB RGBA [`ImageData`]. Every image is
-/// converted to RGBA8. An animated picture gives its first frame: [`decode_frames`] gives
+/// converted to RGBA8, and turned upright as its EXIF says. An animated picture gives its first frame: [`decode_frames`] gives
 /// them all.
 ///
 /// ```
@@ -159,8 +185,8 @@ pub fn decode(bytes: &[u8]) -> Result<ImageData, DecodeError> {
     Ok(ImageData::from_rgba(width, height, rgba.into_raw()))
 }
 
-/// The width and height of the image in `bytes`, read from its header without decoding
-/// it: `None` when the format is not one this crate reads, or the header is broken.
+/// The width and height of the image in `bytes` once upright, read from its header without
+/// decoding it: `None` when the format is not one this crate reads, or the header is broken.
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -183,6 +209,10 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         .ok()?
         .into_dimensions()
         .ok()
+        .map(|(width, height)| match on_its_side(orientation(bytes)) {
+            true => (height, width),
+            false => (width, height),
+        })
 }
 
 /// Decodes image bytes **at a size**, smaller than the file's when the place it is shown
@@ -378,7 +408,15 @@ fn scaled_jpeg(bytes: &[u8], size: DecodeSize) -> Option<ImageData> {
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let full = (u32::from(info.width), u32::from(info.height));
-    let (width, height) = size.target(full.0, full.1);
+    // The size asked for is the upright picture's.
+    let orientation = orientation(bytes);
+    let turned = on_its_side(orientation);
+    let (width, height) = if turned {
+        let (width, height) = size.target(full.1, full.0);
+        (height, width)
+    } else {
+        size.target(full.0, full.1)
+    };
     if (width, height) == full {
         return None;
     }
@@ -399,8 +437,14 @@ fn scaled_jpeg(bytes: &[u8], size: DecodeSize) -> Option<ImageData> {
         jpeg_decoder::PixelFormat::L16 | jpeg_decoder::PixelFormat::CMYK32 => return None,
     };
     let rgba = image::RgbaImage::from_raw(scaled_width, scaled_height, rgba)?;
-    let rgba = downsample(rgba, width, height);
-    Some(ImageData::from_rgba(width, height, rgba.into_raw()))
+    let mut picture = image::DynamicImage::ImageRgba8(downsample(rgba, width, height));
+    picture.apply_orientation(orientation);
+    let (width, height) = (picture.width(), picture.height());
+    Some(ImageData::from_rgba(
+        width,
+        height,
+        picture.into_rgba8().into_raw(),
+    ))
 }
 
 /// `rgba` brought down to `width` × `height`, every source pixel counting, so fine detail
@@ -475,6 +519,67 @@ fn halve(img: &image::RgbaImage) -> image::RgbaImage {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// `jpeg` with an EXIF block that says how the camera was held.
+    fn held(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+        exif.push(orientation);
+        exif.extend([0; 6]);
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xFF, 0xE1, 0, exif.len() as u8 + 2]);
+        out.extend(exif);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    /// Milestone 1036: a phone held upright writes its picture lying on its side.
+    #[test]
+    fn a_photograph_stands_upright() {
+        // Red on the left, blue on the right, as the sensor lies.
+        let lying = image::RgbaImage::from_fn(640, 320, |x, _| {
+            image::Rgba(if x < 320 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        let jpeg = encode(&lying, image::ImageFormat::Jpeg);
+        let red = |image: &ImageData, x: u32, y: u32| {
+            let at = ((y * image.width() + x) * 4) as usize;
+            image.rgba()[at] > 200 && image.rgba()[at + 2] < 60
+        };
+        // The clockwise quarter, and the other way.
+        for (orientation, top) in [(6, true), (8, false)] {
+            let photo = held(&jpeg, orientation);
+            assert_eq!(dimensions(&photo), Some((320, 640)));
+            for size in [
+                DecodeSize::FULL,
+                DecodeSize::new(Some(80), None),
+                DecodeSize::new(None, Some(160)),
+            ] {
+                let shown = decode_at(&photo, size).unwrap();
+                let (w, h) = (shown.width(), shown.height());
+                assert_eq!(
+                    (w, h),
+                    if size.is_full() {
+                        (320, 640)
+                    } else {
+                        (80, 160)
+                    }
+                );
+                assert_eq!(red(&shown, w / 2, 4), top, "{orientation}, {size:?}");
+                assert_eq!(red(&shown, w / 2, h - 4), !top, "{orientation}, {size:?}");
+            }
+        }
+        // Upside down: the same size, the colours changed over.
+        let shown = decode_at(&held(&jpeg, 3), DecodeSize::new(Some(160), None)).unwrap();
+        assert_eq!((shown.width(), shown.height()), (160, 80));
+        assert!(red(&shown, 156, 40) && !red(&shown, 4, 40));
+        // Straight, and an answer no camera gives.
+        for orientation in [1, 77] {
+            assert!(red(&decode(&held(&jpeg, orientation)).unwrap(), 4, 40));
+        }
+    }
 
     /// Encodes a test `RgbaImage` in the given format, for a round trip.
     fn encode(img: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {

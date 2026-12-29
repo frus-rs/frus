@@ -853,7 +853,57 @@ pub fn image_fetcher() -> Option<ImageFetcher> {
 /// a URL that 404s will 404 again, and retrying every frame turns one bad link into a
 /// permanent load on somebody's server.
 pub fn fetched(url: &str, decode: fn(&[u8]) -> Result<ImageData, String>) -> Fetched {
-    fetch(url, url, Box::new(decode))
+    fetch(url, url, registered, Box::new(decode))
+}
+
+/// The registered fetcher, for the pictures of the network.
+fn registered() -> Option<SharedFetcher> {
+    image_fetcher().map(|fetcher| Arc::new(fetcher) as SharedFetcher)
+}
+
+/// [`fetched_at`] for a picture that is **on the device** (milestone 1036): `load` reads its
+/// bytes, on a decoding thread, the first time `name` is asked for at `size`. The rest is the
+/// fetched pictures': the same store, the same budget, a failure remembered, and
+/// [`forget_fetched_image`] with the same `name` to read it again.
+///
+/// ```
+/// use std::sync::Arc;
+/// use frus_core::{loaded_at, DecodeSize, Fetched};
+///
+/// let missing = loaded_at(
+///     "file:nowhere.png",
+///     DecodeSize::FULL,
+///     || Arc::new(|| Err("no such file".to_string())),
+///     |_bytes, _size| Err("never decoded".to_string()),
+/// );
+/// assert!(matches!(missing, Fetched::Loading));
+/// ```
+pub fn loaded_at(
+    name: &str,
+    size: DecodeSize,
+    load: impl FnOnce() -> Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>,
+    decode: fn(&[u8], DecodeSize) -> Result<ImageData, String>,
+) -> Fetched {
+    let fetcher = move || {
+        let load = load();
+        Some(Arc::new(move |name: &str, deliver: Deliver| {
+            let (name, load) = (name.to_string(), load.clone());
+            in_background(Box::new(move || {
+                // Scrolled away while it waited its turn: not worth reading.
+                deliver(if image_wanted(&name) {
+                    load()
+                } else {
+                    Err(IMAGE_FETCH_CANCELLED.to_string())
+                })
+            }));
+        }) as SharedFetcher)
+    };
+    let decode = Box::new(move |bytes: &[u8]| decode(bytes, size));
+    if size.is_full() {
+        fetch(name, name, fetcher, decode)
+    } else {
+        fetch(&sized_key(name, size), name, fetcher, decode)
+    }
 }
 
 /// [`fetched`], at a [`DecodeSize`]: `decode` is handed the size along with the bytes.
@@ -867,10 +917,20 @@ pub fn fetched_at(
     decode: fn(&[u8], DecodeSize) -> Result<ImageData, String>,
 ) -> Fetched {
     if size.is_full() {
-        return fetch(url, url, Box::new(move |bytes| decode(bytes, size)));
+        return fetch(
+            url,
+            url,
+            registered,
+            Box::new(move |bytes| decode(bytes, size)),
+        );
     }
     let key = sized_key(url, size);
-    fetch(&key, url, Box::new(move |bytes| decode(bytes, size)))
+    fetch(
+        &key,
+        url,
+        registered,
+        Box::new(move |bytes| decode(bytes, size)),
+    )
 }
 
 /// The store's key for `url` at a size other than the full one. The full size keeps the
@@ -884,8 +944,20 @@ fn sized_key(url: &str, size: DecodeSize) -> String {
 /// What turns the fetched bytes into pixels.
 type Decoder = Box<dyn Fn(&[u8]) -> Result<ImageData, String> + Send + Sync + 'static>;
 
-/// The store's lookup, and the start of the fetch when `key` is new.
-fn fetch(key: &str, url: &str, decode: Decoder) -> Fetched {
+/// What a fetcher answers through, once.
+type Deliver = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send + 'static>;
+
+/// An [`ImageFetcher`], or what reads one picture of the device.
+type SharedFetcher = Arc<dyn Fn(&str, Deliver) + Send + Sync + 'static>;
+
+/// The store's lookup, and the start of the fetch, with what `fetcher` gives, when `key` is
+/// new.
+fn fetch(
+    key: &str,
+    url: &str,
+    fetcher: impl FnOnce() -> Option<SharedFetcher>,
+    decode: Decoder,
+) -> Fetched {
     let mut guard = FETCHED.lock().unwrap_or_else(|e| e.into_inner());
     let store = guard.get_or_insert_with(HashMap::new);
     let now = CLOCK.fetch_add(1, Ordering::Relaxed);
@@ -897,7 +969,7 @@ fn fetch(key: &str, url: &str, decode: Decoder) -> Fetched {
         known.seen = FRAME.load(Ordering::Relaxed);
         return known.state.clone();
     }
-    let Some(fetcher) = *FETCHER.lock().unwrap_or_else(|e| e.into_inner()) else {
+    let Some(fetcher) = fetcher() else {
         // No fetcher: a build without the network, or a host that never named one.
         // Saying so is an answer; hanging on `Loading` for ever is not.
         let failed = Fetched::Failed("no image fetcher registered".to_string());
@@ -928,8 +1000,9 @@ fn fetch(key: &str, url: &str, decode: Decoder) -> Fetched {
 type SharedDecoder = Arc<dyn Fn(&[u8]) -> Result<ImageData, String> + Send + Sync + 'static>;
 
 /// Hands `url` to the fetcher for the entry `key`, waiting on `ticket`.
-fn start(fetcher: ImageFetcher, key: String, url: String, ticket: u64, decode: SharedDecoder) {
+fn start(fetcher: SharedFetcher, key: String, url: String, ticket: u64, decode: SharedDecoder) {
     let address = url.clone();
+    let again = fetcher.clone();
     fetcher(
         &address,
         Box::new(move |result| match result {
@@ -940,9 +1013,7 @@ fn start(fetcher: ImageFetcher, key: String, url: String, ticket: u64, decode: S
                 let outcome = guarded(|| decode(&bytes));
                 land(key, ticket, outcome);
             })),
-            Err(why) if why == IMAGE_FETCH_CANCELLED => {
-                cancelled(fetcher, key, url, ticket, decode)
-            }
+            Err(why) if why == IMAGE_FETCH_CANCELLED => cancelled(again, key, url, ticket, decode),
             Err(why) => land(key, ticket, Fetched::Failed(why)),
         }),
     );
@@ -951,7 +1022,7 @@ fn start(fetcher: ImageFetcher, key: String, url: String, ticket: u64, decode: S
 /// A fetch the fetcher gave up. Nobody wanted it when it asked; if somebody does again by
 /// now — the image scrolled back in while the answer was on its way — it starts again,
 /// and otherwise the entry is forgotten, to be fetched the next time it is shown.
-fn cancelled(fetcher: ImageFetcher, key: String, url: String, ticket: u64, decode: SharedDecoder) {
+fn cancelled(fetcher: SharedFetcher, key: String, url: String, ticket: u64, decode: SharedDecoder) {
     let restart = {
         let mut guard = FETCHED.lock().unwrap_or_else(|e| e.into_inner());
         let Some(store) = guard.as_mut() else { return };

@@ -327,6 +327,5 @@ The same `save` and `restore` keep a `State` across a reload under `frus run` (`
 implement `Application`: one `Message` type, an `update(&mut self, message)` that is the only
 place state changes, and a `view(&self, theme)` that builds the screen from it. All the logic is
 then a pure function that a test drives message by message, and the `Application` trait has
-hooks `FrusApp` does not offer: `on_lifecycle` (resumed, paused), `accessibility`,
-`high_contrast_theme`, `resolved_locale`. The two mix: components can sit anywhere inside a
+hooks `FrusApp` does not offer: `accessibility`, `high_contrast_theme`, `resolved_locale`. The two mix: components can sit anywhere inside a
 `view`. See the `Application` trait in the API reference.
