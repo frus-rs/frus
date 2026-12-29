@@ -3877,6 +3877,11 @@ fn build_layout_node<'a, Msg>(
                     layout.clear_size(*node, horizontal);
                 }
                 layout.fill_parent(*node, horizontal, parallel);
+                // Here the child is alone, and filling is being the size of this box, as the
+                // reference's `MainAxisSize.max` is under a bound: what it holds may be higher.
+                if parallel && !horizontal {
+                    layout.bound_height(*node);
+                }
             }
         }
         // A **lone** child gives way; several do not.

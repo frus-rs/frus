@@ -159,6 +159,8 @@ mod instance;
 mod interface_thread;
 mod link;
 mod logging;
+#[cfg(windows)]
+mod main_stack;
 // The system's memory signals (milestone 840): Android's levels, the Web's hidden page.
 mod memory_pressure;
 #[cfg_attr(not(android), allow(dead_code))]
@@ -328,6 +330,8 @@ mod share;
 mod simulated;
 mod subscription;
 mod theming;
+#[cfg(all(windows, any(feature = "camera", feature = "video")))]
+mod thread_end;
 #[cfg(windows)]
 mod title_bar;
 // Native views hosted over frus's surface (milestone 802): what the Windows and the web hosts
@@ -822,7 +826,12 @@ pub fn run<A: Application>(mut app: A) -> anyhow::Result<()> {
 
     let proxy = event_loop.create_proxy();
     let mut app = App::new(app, proxy);
-    if let Err(err) = event_loop.run_app(&mut app) {
+    // Where a page is built and laid out: Windows gives the main thread 1 MB of stack.
+    #[cfg(windows)]
+    let ran = main_stack::with_room(|| event_loop.run_app(&mut app));
+    #[cfg(not(windows))]
+    let ran = event_loop.run_app(&mut app);
+    if let Err(err) = ran {
         // The window system went away (or the loop failed otherwise): what was last noted
         // of the window is still the place to open it next time.
         app.keep_last_placement();

@@ -123,7 +123,7 @@ impl Drop for MediaEngine {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Quit);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::thread_end::join(thread);
         }
     }
 }

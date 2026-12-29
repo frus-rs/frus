@@ -209,7 +209,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::thread_end::join(thread);
         }
         log::info!("camera closed");
     }

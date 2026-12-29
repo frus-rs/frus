@@ -341,11 +341,7 @@ impl<Msg> Widget<Msg> for Lottie {
             1.0
         };
         match (self.width, self.height) {
-            (None, None) => Style {
-                width: Dimension::Length(natural.width),
-                height: Dimension::Length(natural.height),
-                ..Default::default()
-            },
+            (None, None) => Style::natural(natural),
             (w, h) => Style {
                 width: length(w),
                 height: length(h),

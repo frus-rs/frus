@@ -1150,9 +1150,8 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
         // reference's `titleLarge`.
         let mut title_style = title_style_of(title_style, theme);
         let action_size = action_size_of(action_size, theme);
-        let foreground = foreground
-            .or(t.foreground)
-            .unwrap_or(theme.scheme.on_surface);
+        let said = foreground.or(t.foreground);
+        let foreground = said.unwrap_or(theme.scheme.on_surface);
         title_style.color = Some(foreground);
         // The bar keeps its height, so the title is capped rather than let out. See
         // [`APP_BAR_MAX_TITLE_SCALE`]: this is the reference's answer for chrome, and the
@@ -1222,10 +1221,15 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
         // Unset, the actions follow the bar's icon theme; set, they part company with
         // the leading slot — a back arrow in the foreground colour beside actions in a
         // muted one, which is the case a separate actions icon theme exists for.
-        // Untold, the actions' glyphs are the scheme's `on_surface_variant`, a step quieter
-        // than the leading's `on_surface` (milestone 611).
+        // Untold, the glyphs follow the bar's foreground when one was given; else the
+        // actions' are the scheme's `on_surface_variant`, a step quieter than the leading's
+        // `on_surface` (milestones 611 and 1038).
+        let leading_icons = icon_theme.or(Some(IconTheme {
+            color: Some(foreground),
+            size: None,
+        }));
         let actions_icons = actions_icon_theme.or(icon_theme).or(Some(IconTheme {
-            color: Some(theme.scheme.on_surface_variant),
+            color: Some(said.unwrap_or(theme.scheme.on_surface_variant)),
             size: None,
         }));
 
@@ -1238,7 +1242,7 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
         let has_leading = leading.is_some();
         let mut pieces: Vec<(Piece, Box<dyn Widget<Msg>>)> = Vec::new();
         if let Some(leading) = leading {
-            pieces.push((Piece::Leading, dress(leading, icon_theme)));
+            pieces.push((Piece::Leading, dress(leading, leading_icons)));
         }
         // The bar's title is the **heading** of the screen it names — the landmark a
         // screen reader's user jumps to — and now that is true of *every* title rather
@@ -2065,6 +2069,21 @@ mod tests {
             glyph_colors(&themed, W).contains(&wanted),
             "the icon theme never reached the glyph"
         );
+    }
+
+    /// Milestone 1038: the glyphs of a bar given a foreground wear it, at both ends, as its
+    /// title does. The arrow of a dark bar over a photograph was grey on black.
+    #[test]
+    fn the_glyphs_follow_the_bars_foreground() {
+        let wanted = Color::rgb(0.9, 0.2, 0.4);
+        let bar = AppBar::<Msg>::new()
+            .title(Text::new("Title"))
+            .width(400.0)
+            .foreground(wanted)
+            .leading(crate::IconButton::new(crate::Icons::STAR).on_press(Msg::A))
+            .action(crate::IconButton::new(crate::Icons::STAR).on_press(Msg::A));
+        let glyphs = glyph_colors(&bar, 400.0);
+        assert_eq!(glyphs, vec![wanted; 2]);
     }
 
     /// Every text in the built bar, as `(the words, their size)`. Composited layers are
