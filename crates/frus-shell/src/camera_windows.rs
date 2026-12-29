@@ -31,7 +31,7 @@ fn platform(what: &str, err: windows::core::Error) -> CameraError {
 }
 
 /// Media Foundation, started once for the process, on a COM thread.
-fn start() -> Result<(), CameraError> {
+pub(super) fn start() -> Result<(), CameraError> {
     unsafe {
         // Already initialised on this thread, in either model, is fine.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

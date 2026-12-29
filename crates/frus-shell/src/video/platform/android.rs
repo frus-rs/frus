@@ -38,7 +38,10 @@ struct Handle {
     vm: JavaVM,
     class: GlobalRef,
     /// The dex's own loader, for the other classes in it.
-    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "audio", feature = "video-recording")),
+        allow(dead_code)
+    )]
     loader: GlobalRef,
 }
 
@@ -147,7 +150,7 @@ fn load(env: &mut JNIEnv, origin: &Origin) -> jni::errors::Result<Handle> {
 
 /// Another class of this dex, `name` in Java's dotted form, loaded through the same loader:
 /// the recorder (milestone 903) rides in it. `None` when the dex could not be loaded.
-#[cfg(feature = "audio")]
+#[cfg(any(feature = "audio", feature = "video-recording"))]
 pub(crate) fn dex_class(name: &str) -> Option<(&'static JavaVM, GlobalRef)> {
     let handle = handle()?;
     let mut env = handle.vm.attach_current_thread_permanently().ok()?;

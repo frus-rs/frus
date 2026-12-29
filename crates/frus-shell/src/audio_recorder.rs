@@ -50,6 +50,7 @@ use std::time::Duration;
 // reads `performance.now()` there and is `std`'s everywhere else.
 use web_time::Instant;
 
+use crate::record_clock::Clock;
 use crate::{AudioPlayer, DataSource};
 
 /// How the sound is recorded.
@@ -195,40 +196,6 @@ struct Session {
     clock: Clock,
 }
 
-/// The time recorded, pauses left out.
-#[derive(Clone, Copy, Debug)]
-struct Clock {
-    /// When the running stretch began; `None` while paused.
-    since: Option<Instant>,
-    /// What the stretches before it added up to.
-    before: Duration,
-}
-
-impl Clock {
-    fn start(now: Instant) -> Self {
-        Self {
-            since: Some(now),
-            before: Duration::ZERO,
-        }
-    }
-
-    fn elapsed(&self, now: Instant) -> Duration {
-        self.before + self.since.map_or(Duration::ZERO, |since| now - since)
-    }
-
-    fn pause(&mut self, now: Instant) {
-        if let Some(since) = self.since.take() {
-            self.before += now - since;
-        }
-    }
-
-    fn resume(&mut self, now: Instant) {
-        if self.since.is_none() {
-            self.since = Some(now);
-        }
-    }
-}
-
 impl AudioRecorder {
     /// A recorder; nothing is opened before [`start`](Self::start).
     pub fn new() -> Self {
@@ -279,7 +246,7 @@ impl AudioRecorder {
         let recording = {
             let mut state = self.lock();
             let session = state.session.as_mut().ok_or(RecordError::NotRecording)?;
-            if session.clock.since.is_none() {
+            if session.clock.is_paused() {
                 return Ok(());
             }
             session.clock.pause(Instant::now());
@@ -293,7 +260,7 @@ impl AudioRecorder {
         let recording = {
             let state = self.lock();
             let session = state.session.as_ref().ok_or(RecordError::NotRecording)?;
-            if session.clock.since.is_some() {
+            if !session.clock.is_paused() {
                 return Ok(());
             }
             session.recording.clone()
@@ -336,7 +303,7 @@ impl AudioRecorder {
         self.lock()
             .session
             .as_ref()
-            .is_some_and(|session| session.clock.since.is_none())
+            .is_some_and(|session| session.clock.is_paused())
     }
 
     /// How long has been recorded so far, pauses left out.
@@ -995,31 +962,12 @@ mod platform {
 
     use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
     use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen::JsValue;
     use wasm_bindgen_futures::JsFuture;
 
     use super::{RecordConfig, RecordError};
+    use crate::js_calls::{call, construct, get};
     use crate::DataSource;
-
-    fn get(target: &JsValue, key: &str) -> Option<JsValue> {
-        Reflect::get(target, &JsValue::from_str(key))
-            .ok()
-            .filter(|value| !value.is_undefined() && !value.is_null())
-    }
-
-    fn call(target: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
-        let function: Function = get(target, method)
-            .ok_or_else(|| JsValue::from_str(method))?
-            .dyn_into()?;
-        function.apply(target, &args.iter().cloned().collect::<Array>())
-    }
-
-    fn construct(class: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
-        let class: Function = get(&js_sys::global(), class)
-            .ok_or_else(|| JsValue::from_str(class))?
-            .dyn_into()?;
-        Reflect::construct(&class, &args.iter().cloned().collect::<Array>())
-    }
 
     fn error_name(error: &JsValue) -> String {
         get(error, "name")
@@ -1234,28 +1182,6 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_clock_leaves_pauses_out() {
-        let t0 = Instant::now();
-        let mut clock = Clock::start(t0);
-        assert_eq!(
-            clock.elapsed(t0 + Duration::from_secs(2)),
-            Duration::from_secs(2)
-        );
-        clock.pause(t0 + Duration::from_secs(3));
-        clock.pause(t0 + Duration::from_secs(4));
-        assert_eq!(
-            clock.elapsed(t0 + Duration::from_secs(9)),
-            Duration::from_secs(3)
-        );
-        clock.resume(t0 + Duration::from_secs(10));
-        clock.resume(t0 + Duration::from_secs(11));
-        assert_eq!(
-            clock.elapsed(t0 + Duration::from_secs(12)),
-            Duration::from_secs(5)
-        );
-    }
 
     #[test]
     fn a_recorder_not_recording_says_so() {

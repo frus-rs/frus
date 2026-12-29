@@ -79,7 +79,8 @@ pub(super) async fn cameras() -> Result<Vec<CameraDescription>, CameraError> {
 /// What the page's only thread holds. frus's web build has one thread, so it is never
 /// touched from another: the camera's types only need to be `Send` to sit beside the native
 /// ones.
-struct PageOnly<T>(T);
+#[derive(Clone, Debug)]
+pub(super) struct PageOnly<T>(pub(super) T);
 
 unsafe impl<T> Send for PageOnly<T> {}
 unsafe impl<T> Sync for PageOnly<T> {}
@@ -254,6 +255,12 @@ impl Session {
             .map(|(_, b)| b)
             .ok_or_else(|| CameraError::Platform("no picture yet".into()))?;
         decode_base64(data).ok_or_else(|| CameraError::Platform("a malformed picture".into()))
+    }
+
+    /// The camera's stream, for the browser's recorder.
+    #[cfg(feature = "video-recording")]
+    pub(super) fn stream(&self) -> &web_sys::MediaStream {
+        &self.page.0.stream
     }
 
     pub(super) fn display_changed(&self) {}

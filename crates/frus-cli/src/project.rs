@@ -179,6 +179,10 @@ impl Project {
                 }
                 continue;
             }
+            // An entry commented out is not one: `# microphone = "…"` in a table of ours.
+            if line.starts_with('#') {
+                continue;
+            }
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
@@ -556,6 +560,16 @@ ratio = 2  # the second table
 camera = "Scans = codes"  # why
 notifications = true
 "#;
+
+    #[test]
+    fn an_entry_commented_out_is_not_read() {
+        let manifest = "[package]\nname = \"a\"\n\n[features]\n# old = []\nnew = []\n\n\
+            [package.metadata.frus.permissions]\ncamera = \"Films.\"\n# microphone = \"Sound.\"\n";
+        let project = Project::from_manifest(Path::new("."), manifest).expect("a manifest");
+        let declared = project.permissions().expect("permissions");
+        assert_eq!(declared.len(), 1, "{declared:?}");
+        assert_eq!(project.features, ["new"]);
+    }
 
     #[test]
     fn the_manifest_names_what_running_needs() {

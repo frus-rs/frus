@@ -1,11 +1,13 @@
 # The camera and code scanning
 
-frus opens the device's camera, shows its preview, takes pictures, hands you its frames, and
-reads QR codes and barcodes from it. Two cargo features turn it on:
+frus opens the device's camera, shows its preview, takes pictures, records videos, hands you
+its frames, and reads QR codes and barcodes from it. Three cargo features turn it on:
 
 ```toml
 [dependencies]
 frus = { version = "0.9", features = ["camera"] }    # the camera
+# or
+frus = { version = "0.9", features = ["video-recording"] }   # the camera, and its videos
 # or
 frus = { version = "0.9", features = ["scanner"] }   # the camera and the QR code reader
 ```
@@ -13,6 +15,7 @@ frus = { version = "0.9", features = ["scanner"] }   # the camera and the QR cod
 | | Android | Windows | Linux | Web | macOS, iOS |
 | --- | --- | --- | --- | --- | --- |
 | Preview, pictures, frames | ✓ Camera2 | ✓ webcams (Media Foundation) | ✓ webcams (V4L2) | ✓ `getUserMedia` | `Unsupported` |
+| Videos, with their sound | ✓ | ✓ | ✓ GStreamer | ✓ `MediaRecorder` | — |
 | Flash, torch, zoom, focus point | ✓ | — | — | — | — |
 | Front and back camera | ✓ | every webcam | every webcam | every camera | — |
 | Reading codes | ✓ | ✓ | ✓ | ✓ | — |
@@ -26,6 +29,7 @@ declare it once and the manifest entry is written for you:
 ```toml
 [package.metadata.frus.permissions]
 camera = "Scans the code on your ticket."
+microphone = "Records the sound of your videos."   # only to record videos with sound
 ```
 
 ## Showing the camera
@@ -130,6 +134,68 @@ on the screen, decode it (`Image::memory`, or `frus::image_cache` for a file) as
 `pause_preview()` and `resume_preview()` close it and open it again. You do not need either
 for the application's lifecycle: **the camera closes by itself when the application goes to
 the background, and opens again when it comes back.**
+
+## Videos
+
+With the `video-recording` feature, the camera records what its preview shows, with the
+microphone's sound:
+
+```rust,no_run
+use frus::{CameraController, VideoPlayerController};
+
+async fn start(camera: &CameraController) -> Result<(), frus::CameraError> {
+    // Asks for the microphone the first time.
+    camera.start_video_recording().await
+}
+
+async fn stop(camera: &CameraController) -> Result<VideoPlayerController, frus::CameraError> {
+    let video = camera.stop_video_recording().await?;
+    // A file of the application's cache folder: keep it, send it, or play it.
+    println!("{:?}, {:?}, {}", video.path(), video.duration(), video.mime_type());
+    Ok(video.player())
+}
+```
+
+While it records, the preview, the pictures, the image stream and the camera's settings go on
+as before. `pause_video_recording()` and `resume_video_recording()` leave a stretch out of the
+file, `is_recording_video()` and `is_video_recording_paused()` say where it stands, and
+`video_recording_elapsed()` is the counter to show.
+
+`start_video_recording_with` takes a `VideoRecordConfig`:
+
+```rust,no_run
+# async fn f(camera: frus::CameraController) -> Result<(), frus::CameraError> {
+let config = frus::VideoRecordConfig {
+    audio: false,                  // no microphone, and no question about it
+    bit_rate: Some(1_500_000),     // lighter to send; by default it follows the size
+    path: Some(frus::app_data_dir().unwrap().join("clip.mp4")), // kept by the application
+    ..Default::default()
+};
+camera.start_video_recording_with(config).await?;
+# Ok(()) }
+```
+
+The size is the preview's: choose it with the `ResolutionPreset`.
+
+- **The file** is an MPEG-4 with H.264 pictures and AAC sound. A browser that cannot write one
+  (Firefox), and a Linux desktop without an H.264 encoder, make a WebM instead:
+  `mime_type()` says which. On the web the video stays in the page's memory: `path()` is `None`,
+  and `bytes()` or `player()` reach it.
+- **Held one way.** The video stands the way the device was held when the recording started.
+  The front camera is recorded as others see the person, not mirrored as its preview is.
+- **Changing cameras** with `set_description` goes on in the same file, except in a browser.
+  The new camera's frames are turned and scaled to fit the picture the file began with.
+- **When the camera closes** (the application goes to the background, `pause_preview()`,
+  `dispose()`), the recording ends and its file is closed there and then, so nothing filmed is
+  lost. `is_recording_video()` is then `false`, and `stop_video_recording()` still hands the
+  video over.
+- **Too fast for the encoder**, a frame is left out rather than kept waiting: the preview never
+  slows down, and the video keeps its length.
+
+On Linux the encoders are GStreamer's plugins: `gstreamer1.0-plugins-good` writes WebM;
+`gstreamer1.0-plugins-ugly` (x264) and `gstreamer1.0-libav` (AAC) write MPEG-4.
+
+frus records; it does not trim, join or filter a video afterwards.
 
 ## The frames themselves
 
