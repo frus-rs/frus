@@ -367,6 +367,19 @@ native code join the package, and its code is cut to what the plugins reach, und
 makers wrote for that. If your plugin reaches a class of the library by reflection only, mention
 it in your code (`Thing.class`), so that it is kept.
 
+#### Running Rust while the application is closed
+
+A service or a receiver of the plugin's, which the system may start with no window, reaches the
+application's Rust through its headless entry points:
+
+```java
+int outcome = dev.frus.plugin.Headless.run(getApplicationContext(), "push", input);
+```
+
+It loads the application, runs `frus::main!(app(), headless: { "push" => on_push })`'s function with
+`input`, and waits: call it from a thread, never from the main one. It answers `DONE`, `RETRY` when
+the function failed, or `NO_ENTRY` when the application declares none of that name.
+
 #### `google-services.json`
 
 Firebase's libraries read which project they belong to from the application's resources. With a

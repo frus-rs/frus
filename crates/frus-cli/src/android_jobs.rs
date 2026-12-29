@@ -166,6 +166,10 @@ mod tests {
             &b"Ldev/frus/FrusJobService;"[..],
             b"nativeRun",
             b"nativeStop",
+            // What `dev.frus.plugin.Headless` calls, by name.
+            b"Ljava/util/concurrent/atomic/AtomicInteger;",
+            // A notification's link.
+            b"Landroid/net/Uri;",
             b"dev.frus.lib_name",
         ] {
             assert!(DEX.windows(name.len()).any(|w| w == name), "{name:?}");

@@ -438,7 +438,7 @@ pub use headless::__register_headless;
 pub use headless::{__headless_android_run, __headless_android_stop};
 pub use headless::{
     cancel_job, is_job_scheduled, run_headless, schedule_job, BackgroundJob, HeadlessContext,
-    HeadlessEntry, JobError, MIN_JOB_PERIOD,
+    HeadlessEntry, JobError, JobNotification, MIN_JOB_PERIOD,
 };
 pub use icon::AppIcon;
 pub use link::{link_among, location_of_link};

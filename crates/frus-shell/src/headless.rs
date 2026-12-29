@@ -182,19 +182,51 @@ impl HeadlessContext {
 
     /// Posts a notification titled `title`, with `body` under it, and returns without waiting:
     /// a tap opens the application. Each entry point has one notification, which a later one
-    /// replaces. On Android 13 and later the person must have allowed notifications, which
-    /// only the application's window can ask.
+    /// replaces; [`post`](Self::post) shows several. On Android 13 and later the person must
+    /// have allowed notifications, which only the application's window can ask.
     pub fn notify(&self, title: &str, body: &str) -> Result<(), JobError> {
+        self.post(JobNotification::new(title).body(body))
+    }
+
+    /// Posts `notification`, as [`notify`](Self::notify) does, with a key and a link of its own
+    /// (milestone 1032):
+    ///
+    /// ```no_run
+    /// # fn on_push(cx: &frus_shell::HeadlessContext) -> Result<(), frus_shell::JobError> {
+    /// use frus_shell::JobNotification;
+    ///
+    /// cx.post(
+    ///     JobNotification::new("Awa")
+    ///         .body("See you at eight")
+    ///         .key("conversation-42")
+    ///         .link("myapp://conversation/42"),
+    /// )
+    /// # }
+    /// ```
+    pub fn post(&self, notification: JobNotification) -> Result<(), JobError> {
+        let JobNotification {
+            title,
+            body,
+            key,
+            link,
+        } = notification;
         #[cfg(android)]
         {
             let handle = self
                 .android
                 .as_ref()
                 .ok_or(JobError::Unsupported("not run by the job service"))?;
-            android::notify(handle, &self.name, title, body)
+            android::notify(
+                handle,
+                key.as_deref().unwrap_or(&self.name),
+                &title,
+                &body,
+                link.as_deref(),
+            )
         }
         #[cfg(all(desktop, feature = "notifications"))]
         {
+            let _ = (key, link);
             crate::SystemNotification::new(title)
                 .body(body)
                 .post_desktop()
@@ -203,6 +235,7 @@ impl HeadlessContext {
         // The browser's, without waiting for the person's answer (milestone 948).
         #[cfg(all(web, feature = "notifications"))]
         {
+            let _ = (key, link);
             let notification = crate::SystemNotification::new(title).body(body);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(err) = notification.show_async().await {
@@ -217,12 +250,54 @@ impl HeadlessContext {
             all(web, feature = "notifications")
         )))]
         {
-            let _ = (title, body);
+            let _ = (title, body, key, link);
             Err(JobError::Unsupported(
                 "notifications from a job need the `notifications` feature on the desktop and \
                  the web, and Android",
             ))
         }
+    }
+}
+
+/// A notification from an entry point, posted by [`HeadlessContext::post`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobNotification {
+    title: String,
+    body: String,
+    key: Option<String>,
+    link: Option<String>,
+}
+
+impl JobNotification {
+    /// A notification titled `title`, with no text under it.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: String::new(),
+            key: None,
+            link: None,
+        }
+    }
+
+    /// The text under the title.
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.body = body.into();
+        self
+    }
+
+    /// Of the notifications with one key, only the last stays: one per conversation, say.
+    /// Without a key, the entry point's name is the key. Android only: elsewhere each
+    /// notification stays.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// The link a tap opens the application with. It arrives as any link that opens it does,
+    /// closed or running. Android only: elsewhere no window of the application is told.
+    pub fn link(mut self, link: impl Into<String>) -> Self {
+        self.link = Some(link.into());
+        self
     }
 }
 
@@ -946,27 +1021,33 @@ mod android {
 
     pub(super) fn notify(
         handle: &Handle,
-        entry: &str,
+        key: &str,
         title: &str,
         body: &str,
+        link: Option<&str>,
     ) -> Result<(), JobError> {
         let mut env = handle.vm.attach_current_thread().map_err(platform)?;
         let class: &JClass = handle.class.as_obj().into();
-        let id = entry.bytes().fold(17i32, |hash, byte| {
+        let id = key.bytes().fold(17i32, |hash, byte| {
             hash.wrapping_mul(31).wrapping_add(byte as i32)
         });
         let title = env.new_string(title).map_err(platform)?;
         let body = env.new_string(body).map_err(platform)?;
+        let link = match link {
+            Some(link) => JObject::from(env.new_string(link).map_err(platform)?),
+            None => JObject::null(),
+        };
         let posted = env
             .call_static_method(
                 class,
                 "notify",
-                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;)I",
+                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
                 &[
                     JValue::Object(handle.context.as_obj()),
                     JValue::Int(id),
                     JValue::Object(&title),
                     JValue::Object(&body),
+                    JValue::Object(&link),
                 ],
             )
             .and_then(|value| value.i());

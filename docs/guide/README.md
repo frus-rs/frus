@@ -34,6 +34,7 @@ the three ways to keep state, `async` work, and how to run on a phone. Then the 
 | [Plugins: write, test and publish one](plugins.md) | A capability frus does not wrap: its calls and events declared once, each platform's side in Java or Kotlin, Swift, JavaScript or Rust, testing, versioning, publishing |
 | [Android and iOS](mobile.md) | The Android project, the back button, links and shares, speed and battery, where iOS stands |
 | [The web](web.md) | Building and hosting, the address bar, text input, fonts, screen readers, what a browser does not allow |
+| [Push messages](push.md) | What a server sends to the application, open or closed: the device's address, topics, notifications |
 | [In-app purchases](purchases.md) | Products, buying, restoring, Google Play, a test store |
 | [Playing and recording sound](audio.md) | A sound from the application, a file or the network: playing, pausing, seeking, looping, the speed, the background; recording from the microphone |
 | [Playing video](video.md) | A clip from the application, a file or the network: the controller, the picture, the progress bar and the default controls; what each platform plays |

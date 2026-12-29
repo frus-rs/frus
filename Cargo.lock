@@ -2054,6 +2054,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frus-push"
+version = "0.9.0"
+dependencies = [
+ "frus",
+ "pollster 0.3.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "frus-shaders"
 version = "0.9.0"
 dependencies = [

@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
+
+//! `frus-push`: messages a server sends to an application, whether it is open or closed. A
+//! plugin for [frus](https://docs.rs/frus) applications.
+//!
+//! On Android they come through Firebase Cloud Messaging. Put the `google-services.json` that
+//! Firebase's console gives beside the application's `Cargo.toml`, and add this crate: `frus
+//! build` and `frus run` do the rest. On the other platforms every call answers an error for now.
+//!
+//! # The device's address
+//!
+//! [`token`] is what the server sends to. It changes at times, so send it at each start, and
+//! again when [`token_changes`] gives another:
+//!
+//! ```no_run
+//! # async fn send_to_my_server(_: &str) {}
+//! # async fn start() -> Result<(), frus_push::PluginError> {
+//! send_to_my_server(&frus_push::token().await?).await;
+//! let mut changes = frus_push::token_changes();
+//! while let Some(Ok(token)) = changes.next().await {
+//!     send_to_my_server(&token).await;
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! # Where a message goes
+//!
+//! | The application | A message with a [`Notification`] | A message with data only |
+//! | --- | --- | --- |
+//! | in front | [`messages`] | [`messages`] |
+//! | behind, or closed | the system shows it; a tap opens the application, and [`opened`] gives it | the `"push"` entry point |
+//!
+//! Android 13 and later show nothing before the person allows it: ask with
+//! `frus::permissions` from the window.
+//!
+//! # While the application is closed
+//!
+//! Declare a headless entry point named [`HEADLESS`]. It runs with no window, for some twenty
+//! seconds at most:
+//!
+//! ```ignore
+//! fn on_push(cx: &frus::HeadlessContext) -> frus::anyhow::Result<()> {
+//!     let message = frus_push::received(cx)?;
+//!     if let Some(text) = message.data.get("text") {
+//!         cx.notify("New message", text)?;
+//!     }
+//!     Ok(())
+//! }
+//!
+//! frus::main!(app(), headless: { "push" => on_push });
+//! ```
+//!
+//! A person who ends the application with *Force stop* in the settings receives nothing until
+//! they open it again: Android decides that.
+
+#![deny(missing_docs)]
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use frus::plugin::PluginError;
+
+/// The name of the headless entry point that receives a message with data only while the
+/// application is not in front: `frus::main!(app, headless: { "push" => on_push })`.
+pub const HEADLESS: &str = "push";
+
+/// A message from the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    /// The message's id, given by the service.
+    pub id: Option<String>,
+    /// Who sent it: the project's number, or the topic (`/topics/news`).
+    pub from: Option<String>,
+    /// When it was sent, in milliseconds since 1970 (UTC).
+    pub sent_at: Option<i64>,
+    /// Of several messages with one key, only the last is delivered to a device that was off.
+    pub collapse_key: Option<String>,
+    /// What the system shows of it.
+    pub notification: Option<Notification>,
+    /// The values the server put in it.
+    pub data: BTreeMap<String, String>,
+}
+
+/// The part of a [`Message`] the system shows. A message [`opened`] gives has none: the system
+/// does not hand it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// Its title.
+    pub title: Option<String>,
+    /// The text under the title.
+    pub body: Option<String>,
+    /// The address of its picture.
+    pub image: Option<String>,
+}
+
+/// The message a [`HEADLESS`] entry point was started for.
+///
+/// # Errors
+///
+/// When the entry point was run for something else: its input is not a message.
+pub fn received(cx: &frus::HeadlessContext) -> frus::anyhow::Result<Message> {
+    read(cx.input())
+}
+
+fn read(input: Option<&str>) -> frus::anyhow::Result<Message> {
+    let input = input.ok_or_else(|| frus::anyhow::anyhow!("no message: the input is empty"))?;
+    serde_json::from_str(input).map_err(|e| frus::anyhow::anyhow!("not a push message: {e}"))
+}
+
+/// What each platform's side answers.
+#[frus::plugin]
+pub trait PushApi {
+    /// The device's address, for the server. Asked of the service the first time, which takes a
+    /// network. The error `not_configured` says that the package has no project: its
+    /// `google-services.json` is missing.
+    async fn token() -> String;
+
+    /// Gives the address up: messages sent to it no longer arrive. The next [`token`] is a new
+    /// one.
+    async fn delete_token();
+
+    /// Receives the messages sent to `topic`, from now on, on this device.
+    async fn subscribe(topic: String);
+
+    /// No longer receives those of `topic`.
+    async fn unsubscribe(topic: String);
+
+    /// The messages that arrive while the application is in front.
+    #[event]
+    fn messages() -> Message;
+
+    /// The message whose notification the person tapped: the one that started the application
+    /// first, then each tap while it runs.
+    #[event]
+    fn opened() -> Message;
+
+    /// Each new address the service gives this device.
+    #[event]
+    fn token_changes() -> String;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `FrusPushService` hands the entry point.
+    #[test]
+    fn a_message_is_read_from_the_entry_point_s_input() {
+        let message = read(Some(
+            r#"{"id":"m1","from":"1234","sent_at":1798550000000,"data":{"text":"hé \"you\""}}"#,
+        ))
+        .unwrap();
+        assert_eq!(message.id.as_deref(), Some("m1"));
+        assert_eq!(message.sent_at, Some(1_798_550_000_000));
+        assert_eq!(message.data["text"], "hé \"you\"");
+        assert_eq!(message.notification, None);
+        let shown = read(Some(
+            r#"{"notification":{"title":"T","body":null},"data":{}}"#,
+        ))
+        .unwrap();
+        assert_eq!(shown.notification.unwrap().title.as_deref(), Some("T"));
+    }
+
+    /// A platform with no side yet answers, and does not keep the application waiting.
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    #[test]
+    fn a_platform_without_push_answers_an_error() {
+        let error = pollster::block_on(token()).unwrap_err();
+        assert_eq!(error.code, "unavailable", "{error}");
+        let first = pollster::block_on(messages().next());
+        assert!(matches!(first, Some(Err(_)) | None), "{first:?}");
+    }
+
+    #[test]
+    fn another_input_is_not_a_message() {
+        assert!(read(None).unwrap_err().to_string().contains("empty"));
+        assert!(read(Some("hello"))
+            .unwrap_err()
+            .to_string()
+            .contains("not a push message"));
+    }
+}

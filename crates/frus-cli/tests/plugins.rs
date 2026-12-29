@@ -233,3 +233,24 @@ fn a_plugin_only_a_test_helper_turns_on_is_left_out() {
     assert!(!out.contains("NFC"), "{out}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Milestone 1032: the Java base of frus's own push plugin is what its declaration gives.
+#[test]
+fn the_push_plugin_s_stubs_follow_its_declaration() {
+    let push = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frus-push");
+    if !push.is_dir() {
+        // In the published crate, which carries no other.
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_frus"))
+        .args(["plugins", "stubs", "--check"])
+        .current_dir(push)
+        .output()
+        .expect("frus runs");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
