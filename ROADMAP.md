@@ -406,7 +406,7 @@ Milestone 292 took a release APK from 286 MB to 4.9 MB by building `--release` a
 
   **Left**, each with its issue:
 
-  - 🟡 Hot reload run end to end on Linux and macOS (#288).
+  - 🟡 Hot reload run end to end on macOS (#288); Linux done, milestone 981.
   - 🟡 Publishing the VS Code extension (#289).
 
 ---

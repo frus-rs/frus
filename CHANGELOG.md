@@ -54,6 +54,9 @@ any release may break.
 - **Bluetooth Low Energy on Linux** (J1027). `frus::ble` scans, connects, reads, writes and
   subscribes there through BlueZ, the system's Bluetooth service. The battery service BlueZ may
   keep to itself is given back, and a device the desktop had connected stays connected.
+- **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
+  than one, the file picker, the camera and video on Linux, text on the web…), and three limits
+  were missing: push notifications, calls and video recording.
 - **The sensors on Linux** (J1030). `frus::sensors` reads the accelerometer, the gyroscope, the
   magnetometer, the barometer and the step counter of tablets and folding laptops from the
   kernel, turned to the screen's axes. It answered `Unsupported`.

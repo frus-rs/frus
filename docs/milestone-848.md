@@ -6,7 +6,7 @@
 of the window. A screen reader could not step into a card as a unit or over a list as a whole, a
 list's items did not know they were items, let alone "3 of 12", a tree view's rows had no level,
 a heading had no level, and on the web a dialog's content was not inside the dialog
-([L-041](../LIMITATIONS.md#l-041-web-accessibility-has-not-been-heard-through-a-screen-reader)).
+([L-041](../LIMITATIONS.md#l-041-web-accessibility-has-been-heard-through-one-screen-reader-only)).
 This milestone gives the tree its shape on every platform, and feeds it to the three bridges:
 AccessKit on the desktop, the virtual view hierarchy on Android, the element layer on the web.
 
