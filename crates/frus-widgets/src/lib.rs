@@ -993,7 +993,7 @@ pub use frus_core::Status as AnimationStatus;
 pub use frus_core::{
     advance_image_frame, cached, cached_at, clear_fetched_images, decoded_at, fetched, fetched_at,
     forget_cached_images, forget_fetched_image, forget_fetched_images, image_cache_budget,
-    image_cache_bytes, image_interest, image_landings, image_seen, image_wanted,
+    image_cache_bytes, image_interest, image_landings, image_seen, image_wanted, loaded_at,
     set_image_cache_budget, trim_image_caches, DecodeSize, Fetched, ImageInterest,
     DEFAULT_IMAGE_CACHE_BYTES, IMAGE_FETCH_CANCELLED,
 };
