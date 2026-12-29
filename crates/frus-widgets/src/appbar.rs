@@ -35,6 +35,7 @@ use crate::dsl::button;
 use crate::flex::Flex;
 use crate::media::MediaQuery;
 use crate::menu::PopupMenuButton;
+use crate::system_ui::icons_on;
 #[cfg(test)]
 use crate::text::Text;
 use crate::theme::Theme;
@@ -756,6 +757,9 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
     }
 
     /// The bar's background color (transparent by default: the parent decides).
+    ///
+    /// The status bar's icons are drawn to be read on an opaque one, whatever the theme is; an
+    /// [`AnnotatedRegion`](crate::AnnotatedRegion) in the bar says otherwise.
     pub fn background(mut self, color: Color) -> Self {
         self.p().background = Some(color);
         self
@@ -1381,6 +1385,7 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
         // **Transparency wins outright.** A caller asking for a bar over an image has
         // already decided; arguing with the background and the elevation it inherited
         // from a theme would only make that decision conditional on the theme.
+        let mut painted = None;
         if !force_material_transparency {
             // Material 3 shows height by **tinting** the surface, not only by casting a
             // shadow: at elevation 3 the tint is 8%, and it is what still reads on a dark
@@ -1391,6 +1396,7 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
             };
             if let Some(color) = surface {
                 chrome = chrome.color(color);
+                painted = Some(color).filter(|color| color.a >= 1.0);
             }
             // A shadow only where a colour is named: the reference's is transparent.
             if let Some(shadow) = shadow_color
@@ -1429,7 +1435,16 @@ impl<Msg: Clone + 'static> AppBar<Msg> {
             Some(space) => Box::new(crate::Stack::new().layer(space).layer(content)),
             None => content,
         };
-        Box::new(chrome.child(content))
+        let bar = chrome.child(content);
+        // The clock and the battery lie over the bar's colour, and not over the theme's
+        // (milestone 1039). A region inside the bar still has the last word.
+        match painted {
+            Some(color) => Box::new(crate::AnnotatedRegion::new(
+                crate::SystemUiOverlayStyle::NONE.status_bar_icons(icons_on(color)),
+                bar,
+            )),
+            None => Box::new(bar),
+        }
     }
 }
 

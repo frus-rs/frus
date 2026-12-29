@@ -37,6 +37,7 @@ use frus_layout::Style;
 
 use crate::interaction::Status;
 use crate::media::Brightness;
+use crate::nested::Nested;
 use crate::theme::Theme;
 use crate::widget::Widget;
 
@@ -239,26 +240,34 @@ pub(crate) fn icons_on(color: Color) -> Brightness {
 /// field, the inner one first.
 pub struct AnnotatedRegion<Msg = crate::callback::Callback> {
     style: SystemUiOverlayStyle,
-    children: Vec<Box<dyn Widget<Msg>>>,
+    child: Nested<Msg>,
 }
 
-impl<Msg> AnnotatedRegion<Msg> {
+impl<Msg: 'static> AnnotatedRegion<Msg> {
     /// Asks for `style` over `child`.
     pub fn new(style: SystemUiOverlayStyle, child: impl Widget<Msg> + 'static) -> Self {
         Self {
             style,
-            children: vec![Box::new(child)],
+            child: Nested::new(child),
         }
     }
 }
 
-impl<Msg: Clone> Widget<Msg> for AnnotatedRegion<Msg> {
+impl<Msg: Clone + 'static> Widget<Msg> for AnnotatedRegion<Msg> {
     fn style(&self) -> Style {
-        Style::default()
+        self.child.style()
+    }
+
+    fn style_themed(&self, theme: &Theme) -> Style {
+        self.child.style_themed(theme)
+    }
+
+    fn fills_flex_share(&self) -> bool {
+        self.child.fills_flex_share()
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
-        &self.children
+        self.child.children()
     }
 
     fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
@@ -402,10 +411,10 @@ impl DeviceOrientations {
 /// freely again rather than restoring the manifest's.
 pub struct PreferredOrientations<Msg = crate::callback::Callback> {
     orientations: DeviceOrientations,
-    children: Vec<Box<dyn Widget<Msg>>>,
+    child: Nested<Msg>,
 }
 
-impl<Msg> PreferredOrientations<Msg> {
+impl<Msg: 'static> PreferredOrientations<Msg> {
     /// Allows `orientations` (the first listed preferred) while `child` is shown.
     pub fn new(
         orientations: impl IntoIterator<Item = DeviceOrientation>,
@@ -413,18 +422,26 @@ impl<Msg> PreferredOrientations<Msg> {
     ) -> Self {
         Self {
             orientations: DeviceOrientations::new(orientations),
-            children: vec![Box::new(child)],
+            child: Nested::new(child),
         }
     }
 }
 
-impl<Msg: Clone> Widget<Msg> for PreferredOrientations<Msg> {
+impl<Msg: Clone + 'static> Widget<Msg> for PreferredOrientations<Msg> {
     fn style(&self) -> Style {
-        Style::default()
+        self.child.style()
+    }
+
+    fn style_themed(&self, theme: &Theme) -> Style {
+        self.child.style_themed(theme)
+    }
+
+    fn fills_flex_share(&self) -> bool {
+        self.child.fills_flex_share()
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
-        &self.children
+        self.child.children()
     }
 
     fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}
@@ -488,15 +505,15 @@ pub enum ContentSensitivity {
 ///   from capturing it.
 pub struct SensitiveContent<Msg = crate::callback::Callback> {
     sensitivity: ContentSensitivity,
-    children: Vec<Box<dyn Widget<Msg>>>,
+    child: Nested<Msg>,
 }
 
-impl<Msg> SensitiveContent<Msg> {
+impl<Msg: 'static> SensitiveContent<Msg> {
     /// Marks `child` as [`ContentSensitivity::Sensitive`].
     pub fn new(child: impl Widget<Msg> + 'static) -> Self {
         Self {
             sensitivity: ContentSensitivity::Sensitive,
-            children: vec![Box::new(child)],
+            child: Nested::new(child),
         }
     }
 
@@ -507,13 +524,21 @@ impl<Msg> SensitiveContent<Msg> {
     }
 }
 
-impl<Msg: Clone> Widget<Msg> for SensitiveContent<Msg> {
+impl<Msg: Clone + 'static> Widget<Msg> for SensitiveContent<Msg> {
     fn style(&self) -> Style {
-        Style::default()
+        self.child.style()
+    }
+
+    fn style_themed(&self, theme: &Theme) -> Style {
+        self.child.style_themed(theme)
+    }
+
+    fn fills_flex_share(&self) -> bool {
+        self.child.fills_flex_share()
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
-        &self.children
+        self.child.children()
     }
 
     fn paint(&self, _bounds: Rect, _status: Status, _theme: &Theme, _scene: &mut Scene) {}

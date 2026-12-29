@@ -522,7 +522,7 @@ mod tests {
         false
     }
 
-    static CLIP: &[u8] = include_bytes!("../../../../frus-demo/assets/texture-demo.mp4");
+    use super::super::trial::{self, CLIP};
 
     /// The real player: the demo's clip opens, plays, seeks, loops, and ends. It needs
     /// GStreamer and its H.264 decoder: CI installs them and runs it with
@@ -606,6 +606,44 @@ mod tests {
             !frus_widgets::textures().contains(texture),
             "released with the player"
         );
+    }
+
+    /// A phone's video, stored lying down, stands up.
+    #[test]
+    #[ignore]
+    fn gstreamer_turns_a_video_as_it_asks() {
+        let first = |clip| {
+            let sink = Sink::new();
+            let _player = open(&DataSource::Asset(clip), sink.clone()).expect("opened");
+            let mut size = (0, 0);
+            let mut texture = None;
+            assert!(follow(
+                &sink,
+                Duration::from_secs(10),
+                |event| match event {
+                    Event::Ready {
+                        width,
+                        height,
+                        texture: t,
+                        ..
+                    } => {
+                        (size, texture) = ((width, height), t);
+                        true
+                    }
+                    Event::Error(why) => panic!("{why}"),
+                    _ => false,
+                }
+            ));
+            let texture = texture.expect("a picture before it plays");
+            let frame = frus_widgets::textures().latest(texture).expect("a picture");
+            (size, frame.plane(0).expect("its luma").data.to_vec())
+        };
+        let (size, upright) = first(CLIP);
+        assert_eq!(size, (320, 240));
+        let (size, turned) = first(trial::turned_clip());
+        assert_eq!(size, (240, 320));
+        let far = trial::distance(&upright, &turned, 320, 240);
+        assert!(far < 3.0, "{far}");
     }
 
     /// Serves the demo's clip at `/clip.mp4`, by ranges, and nothing else.

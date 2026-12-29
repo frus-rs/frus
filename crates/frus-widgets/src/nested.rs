@@ -22,6 +22,7 @@ use std::rc::Rc;
 use frus_core::Insets;
 use frus_layout::Style;
 
+use crate::theme::Theme;
 use crate::widget::Widget;
 
 /// The style of a wrapper that nests a child with style `child`: the child's own, less
@@ -57,6 +58,40 @@ impl<Msg: 'static> Unmargined<Msg> {
             inner: child.clone(),
         });
         (child, node)
+    }
+}
+
+/// The one child of a widget that only **says something** of its subtree, as an
+/// [`AnnotatedRegion`](crate::AnnotatedRegion) does: the widget has its child's box, whatever
+/// the child is. With a box of its own, a child as wide as a share of its parent had nothing to
+/// be a share of, and vanished (milestone 1039).
+pub(crate) struct Nested<Msg> {
+    own: Rc<dyn Widget<Msg>>,
+    node: [Box<dyn Widget<Msg>>; 1],
+}
+
+impl<Msg: 'static> Nested<Msg> {
+    pub(crate) fn new(child: impl Widget<Msg> + 'static) -> Self {
+        let (own, node) = Unmargined::split(Box::new(child));
+        Self { own, node: [node] }
+    }
+}
+
+impl<Msg> Nested<Msg> {
+    pub(crate) fn style(&self) -> Style {
+        nested_box(self.own.style())
+    }
+
+    pub(crate) fn style_themed(&self, theme: &Theme) -> Style {
+        nested_box(self.own.style_themed(theme))
+    }
+
+    pub(crate) fn fills_flex_share(&self) -> bool {
+        self.own.fills_flex_share()
+    }
+
+    pub(crate) fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &self.node
     }
 }
 
