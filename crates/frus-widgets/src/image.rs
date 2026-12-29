@@ -13,7 +13,7 @@
 //! |---|---|
 //! | width and height | that box |
 //! | one of the two | the other from the image's own ratio |
-//! | neither | the image's own size |
+//! | neither | the image's own size, and smaller with its proportions where there is less width |
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -856,11 +856,7 @@ impl Image {
                 aspect_ratio: Some(ratio),
                 ..Default::default()
             },
-            (None, None) => Style {
-                width: Dimension::Length(natural.width),
-                height: Dimension::Length(natural.height),
-                ..Default::default()
-            },
+            (None, None) => Style::natural(natural),
         }
     }
 }
@@ -1383,6 +1379,41 @@ mod tests {
 
         let by_height = asked_box(Image::new(handle(64, 32)).height(8.0));
         assert_eq!((by_height.width, by_height.height), (16.0, 8.0));
+    }
+
+    /// Milestone 1038: held back by the width there is, it keeps its proportions, where its
+    /// box kept the bitmap's height and left a blank above and below the picture.
+    #[test]
+    fn wider_than_the_room_it_keeps_its_proportions() {
+        let r = asked_box(Image::new(handle(1600, 800)));
+        assert_eq!((r.width, r.height), (400.0, 200.0));
+        // In a box of an exact size, it is that size, whatever its proportions.
+        let covers = crate::Stack::<()>::new()
+            .fit(crate::StackFit::Expand)
+            .layer(Image::new(handle(1600, 800)).fit(BoxFit::Cover));
+        assert_eq!(shown(&covers), Rect::new(0.0, 0.0, 400.0, 600.0));
+        // Given a share of a column, it has that length and the column's width.
+        let shares = crate::Flex::<()>::column()
+            .child(crate::Expanded::new(
+                Image::new(handle(1600, 800)).fit(BoxFit::Fill),
+            ))
+            .child(crate::Container::new().height(100.0));
+        assert_eq!(shown(&shares), Rect::new(0.0, 0.0, 400.0, 500.0));
+    }
+
+    /// Where the one image of `root` is painted on a page of 400 by 600.
+    fn shown(root: &dyn Widget<()>) -> Rect {
+        let ui = crate::build_ui(
+            root,
+            frus_core::Size::new(400.0, 600.0),
+            &crate::Runtime::default(),
+            &Theme::default(),
+        );
+        let mut images = ui.scene().primitives().iter().filter_map(|p| match p {
+            Primitive::Image { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        images.next().expect("an image")
     }
 
     /// Both given: that box, ratio or no ratio.

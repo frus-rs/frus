@@ -387,6 +387,20 @@ impl<'a, T> Layout<'a, T> {
         self.tree.set_style(node, style);
     }
 
+    /// Bounds a node by the height its parent hands it: its own content no longer holds it up
+    /// (milestone 1038). A least height it asked for stands.
+    ///
+    /// For a box that fills its parent and is alone in it. Growing starts from the content, so
+    /// a page whose content was higher than the screen came out higher than the screen, and
+    /// what stood at its bottom was out of reach.
+    pub fn bound_height(&mut self, node: NodeId) {
+        let mut style = self.tree.style(node).clone();
+        if matches!(style.min_size.height, taffy::Dimension::Auto) {
+            style.min_size.height = taffy::style_helpers::length(0.0_f32);
+            self.tree.set_style(node, style);
+        }
+    }
+
     /// Makes the **root** of a layout fill one axis of whatever room it is computed in.
     ///
     /// A root has no parent to grow into, so the flex machinery `fill_parent` uses has
@@ -489,6 +503,18 @@ impl<'a, T> Layout<'a, T> {
         {
             let current = self.tree.style(root);
             let mut style = current.clone();
+            // The proportions of a picture and its limit are (milestone 1038): a photo that
+            // covers a page is the page's size, whatever its shape.
+            if style.aspect_ratio.is_some()
+                && style.max_size.width == taffy::Dimension::Percent(1.0)
+                && matches!(style.size.width, taffy::Dimension::Length(_))
+                && matches!(style.size.height, taffy::Dimension::Length(_))
+                && !free_x
+                && !free_y
+            {
+                style.aspect_ratio = None;
+                style.max_size.width = taffy::Dimension::Auto;
+            }
             // A floor of its own is overruled too (milestone 866): a dialog at least 360 wide
             // forced into a window 328 wide is 328 wide, not 360 spilling past both edges.
             let floor = |min: taffy::Dimension, forced: f32| match min {

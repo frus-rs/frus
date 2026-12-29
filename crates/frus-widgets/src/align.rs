@@ -356,6 +356,19 @@ mod tests {
         assert!(at.y > 90.0, "centred in what the title leaves: {at:?}");
     }
 
+    /// Milestone 1038: a page of a body and a bar below it, whose body holds something higher
+    /// than the page. The bar stays at the bottom of the page; the column used to take the
+    /// height of its content, and the bar went out of reach with it.
+    #[test]
+    fn content_higher_than_the_page_does_not_push_the_bar_out() {
+        let tall = Container::<()>::new().width(100.0).height(900.0);
+        let page = Flex::<()>::column()
+            .child(Expanded::new(Center::new(tall)))
+            .child(square());
+        let at = red(&Flex::<()>::column().child(page), Size::new(200.0, 300.0));
+        assert!((at.y - 280.0).abs() < 1.0, "{at:?}");
+    }
+
     /// **In a row beside other children**, the other way round: centred down the row's height,
     /// and as wide as its child, after the label.
     #[test]

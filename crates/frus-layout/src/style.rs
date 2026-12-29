@@ -391,6 +391,43 @@ impl Default for Style {
 }
 
 impl Style {
+    /// The box of something with a size of its own, a picture: that size, and less where there
+    /// is less room across, **with its proportions** (milestone 1038).
+    ///
+    /// Only the width holds it back: in a page less high than it is, it runs past the bottom,
+    /// as any content does. A parent that decides its size overrules the proportions
+    /// ([`Style::overruled`]).
+    pub fn natural(size: frus_core::Size) -> Self {
+        Self {
+            width: Dimension::Length(size.width),
+            height: Dimension::Length(size.height),
+            max_width: Dimension::Percent(1.0),
+            // Alone in a box less high than it is, it gives way rather than run past it.
+            min_height: Dimension::Length(0.0),
+            aspect_ratio: (size.width > 0.0 && size.height > 0.0)
+                .then_some(size.width / size.height),
+            ..Self::default()
+        }
+    }
+
+    /// The same style without the proportions [`Style::natural`] keeps, for a parent that
+    /// decides a side itself. Any other style comes back as it was.
+    pub fn overruled(self) -> Self {
+        let natural = self.aspect_ratio.is_some()
+            && self.max_width == Dimension::Percent(1.0)
+            && matches!(
+                (self.width, self.height),
+                (Dimension::Length(_), Dimension::Length(_))
+            );
+        match natural {
+            true => Self {
+                aspect_ratio: None,
+                ..self
+            },
+            false => self,
+        }
+    }
+
     /// Whether this container is a grid, of equal columns or of tracks.
     pub fn is_grid(&self) -> bool {
         self.grid_columns.is_some() || self.grid_tracks.is_some()

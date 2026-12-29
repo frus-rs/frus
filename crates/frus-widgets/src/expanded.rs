@@ -138,6 +138,8 @@ pub enum FlexFit {
 /// places for the next fix to miss.
 pub(crate) fn flex_item(base: Style, flex: f32, fit: FlexFit) -> Style {
     let tight = fit == FlexFit::Tight;
+    // A picture given a share has the share's length, whatever its proportions.
+    let base = if tight { base.overruled() } else { base };
     let lift = |floor: Dimension| match floor {
         Dimension::Auto => Dimension::Length(0.0),
         asked => asked,

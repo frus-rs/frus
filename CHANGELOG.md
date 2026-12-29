@@ -57,6 +57,17 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Fixed: a deep page no longer ends a Windows program** (J1038). The event loop had the 1 MB of
+  stack Windows gives a program's first thread; it now has 8, as on Linux and macOS.
+- **Fixed: on Windows, a program that keeps a player or a camera to its end closes without an
+  error** (J1038).
+- **Fixed: the bar at the bottom of a page stays there** (J1038) when what is above it, in an
+  `Expanded`, holds something higher than the page.
+- **A picture with no size keeps its proportions** (J1038) where there is less width than it asks
+  for. It kept its full height, with a blank above and below. A page that made room for that blank
+  is shorter now.
+- **An app bar's glyphs follow its `foreground`** (J1038): the arrow back, the menu button and the
+  actions, not the title alone. With no foreground, the leading glyph is the scheme's `on_surface`.
 - **Pictures from the device's files and from memory** (J1036). `Image::file(path)` shows a file
   of the device, and `Image::bytes` a picture whose bytes the application holds (`ImageBytes`): one
   the camera has just taken, or one picked in a browser. They are read, decoded at the size they
