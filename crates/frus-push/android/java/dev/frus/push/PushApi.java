@@ -10,16 +10,31 @@ package dev.frus.push;
  */
 public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     /**
-     * **The web**: your server's public key (VAPID), which [`token`] is made for; set it
-     * before.
-     * Android has no use for it, and answers as if it were set.
+     * Your server's public key (VAPID), which [`token`] is made for in a browser and with
+     * UnifiedPush; set it before. Firebase has no use for it.
      */
     public abstract void setWebKey(String key, dev.frus.plugin.Answer<Void> answer);
 
     /**
+     * The services this device can receive messages through. On Android: Firebase, when the
+     * package has a project and the device has Google Play services, then each installed
+     * UnifiedPush application (ntfy, for example).
+     */
+    public abstract void services(dev.frus.plugin.Answer<java.util.List<Service>> answer);
+
+    /**
+     * Receives through the service `id` from now on, one of [`services`], and remembers it;
+     * `None` lets the plugin choose again. Ask for the [`token`] afterwards: it is another.
+     */
+    public abstract void useService(String id, dev.frus.plugin.Answer<Void> answer);
+
+    /**
      * The device's address, for the server. Asked of the service the first time, which takes a
-     * network. The error `not_configured` says what is missing: the `google-services.json` on
-     * Android, [`set_web_key`] in a browser, where the token is the subscription as JSON.
+     * network. The error `not_configured` says what is missing: on Android the
+     * `google-services.json`
+     * or a UnifiedPush application, in a browser [`set_web_key`].
+     * In a browser and with UnifiedPush the token is the subscription as JSON. `choose_service`
+     * says that several UnifiedPush applications are there and none is the default one.
      * A browser asks the person for permission here, some only after a click.
      */
     public abstract void token(dev.frus.plugin.Answer<String> answer);
@@ -31,8 +46,8 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     public abstract void deleteToken(dev.frus.plugin.Answer<Void> answer);
 
     /**
-     * Receives the messages sent to `topic`, from now on, on this device. A browser has no
-     * topics: the error `unsupported`.
+     * Receives the messages sent to `topic`, from now on, on this device. Only
+     * Firebase has topics; elsewhere the error is `unsupported`.
      */
     public abstract void subscribe(String topic, dev.frus.plugin.Answer<Void> answer);
 
@@ -85,6 +100,21 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
                     return;
                 }
                 setWebKey(key, new dev.frus.plugin.Answer<Void>(frus$result, ENCODE_UNIT));
+                return;
+            }
+            case "services": {
+                services(new dev.frus.plugin.Answer<java.util.List<Service>>(frus$result, ENCODE_LISTSERVICE));
+                return;
+            }
+            case "use_service": {
+                final String id;
+                try {
+                    id = decodeOptString(dev.frus.plugin.PluginValues.arg(frus$call.arguments, "id"), "the argument `id` of `use_service`");
+                } catch (IllegalArgumentException frus$error) {
+                    frus$result.error("codec", frus$error.getMessage(), null);
+                    return;
+                }
+                useService(id, new dev.frus.plugin.Answer<Void>(frus$result, ENCODE_UNIT));
                 return;
             }
             case "token": {
@@ -155,6 +185,29 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
         }
     }
 
+    /** Where messages come from on a device: see [`services`]. */
+    public static final class Service {
+        /**
+         * What [`use_service`] takes: `firebase`, the package of a UnifiedPush application, or
+         * `web`.
+         */
+        public String id;
+        /** Its name, to show a person. */
+        public String name;
+
+        public Service() {}
+
+        public Service(String id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+
+        @Override
+        public String toString() {
+            return "Service {" + "id=" + id + ", " + "name=" + name + "}";
+        }
+    }
+
     /** A message from the server. */
     public static final class Message {
         /** The message's id, given by the service. */
@@ -191,9 +244,8 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     }
 
     /**
-     * The part of a [`Message`] the system shows. On Android a message [`opened`] gives has
-     * none:
-     * the system does not hand it back.
+     * The part of a [`Message`] the system shows. With Firebase a message [`opened`] gives has
+     * none: the system does not hand it back.
      */
     public static final class Notification {
         /** Its title. */
@@ -233,6 +285,14 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
                 }
             };
 
+    private static final dev.frus.plugin.Encoder<java.util.List<Service>> ENCODE_LISTSERVICE =
+            new dev.frus.plugin.Encoder<java.util.List<Service>>() {
+                @Override
+                public Object encode(java.util.List<Service> value) {
+                    return encodeListService(value);
+                }
+            };
+
     private static final dev.frus.plugin.Encoder<Message> ENCODE_MESSAGE =
             new dev.frus.plugin.Encoder<Message>() {
                 @Override
@@ -263,6 +323,20 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
 
     static Notification decodeOptNotification(Object value, String at) {
         return value == null ? null : decodeNotification(value, at);
+    }
+
+    static Object encodeListService(java.util.List<Service> value) {
+        if (value == null) return null;
+        java.util.ArrayList<Object> out = new java.util.ArrayList<Object>(value.size());
+        for (Service item : value) out.add(encodeService(item));
+        return out;
+    }
+
+    static java.util.List<Service> decodeListService(Object value, String at) {
+        java.util.List<?> list = dev.frus.plugin.PluginValues.list(value, at);
+        java.util.ArrayList<Service> out = new java.util.ArrayList<Service>(list.size());
+        for (int i = 0; i < list.size(); i++) out.add(decodeService(list.get(i), at + "[" + i + "]"));
+        return out;
     }
 
     static Object encodeMapString(java.util.Map<String, String> value) {
@@ -323,6 +397,22 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
         out.title = decodeOptString(map.get("title"), at + ".title");
         out.body = decodeOptString(map.get("body"), at + ".body");
         out.image = decodeOptString(map.get("image"), at + ".image");
+        return out;
+    }
+
+    static Object encodeService(Service value) {
+        if (value == null) return null;
+        java.util.LinkedHashMap<String, Object> out = new java.util.LinkedHashMap<String, Object>();
+        out.put("id", value.id);
+        out.put("name", value.name);
+        return out;
+    }
+
+    static Service decodeService(Object value, String at) {
+        java.util.Map<?, ?> map = dev.frus.plugin.PluginValues.map(value, at);
+        Service out = new Service();
+        out.id = dev.frus.plugin.PluginValues.text(map.get("id"), at + ".id");
+        out.name = dev.frus.plugin.PluginValues.text(map.get("name"), at + ".name");
         return out;
     }
 }

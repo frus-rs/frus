@@ -57,6 +57,11 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Push messages without Google** (J1034). `frus-push` also receives through UnifiedPush, by the
+  distributor the person installed (ntfy, Sunup): `services()` lists what the device has and
+  `use_service` chooses. Without its default feature `firebase`, nothing of Google's goes into
+  the package. A plugin keeps such a part under a Cargo feature with
+  `[package.metadata.frus.plugin.features.<name>]`.
 - **Push messages in the browser** (J1033). `frus-push` receives them through Web Push, with the
   page open or closed: `set_web_key` takes the server's public key, `token()` gives the
   subscription, and a tap on the notification reaches `opened()`. A plugin serves a file its page

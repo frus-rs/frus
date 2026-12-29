@@ -80,6 +80,22 @@
       return null;
     },
 
+    async services() {
+      try {
+        supported();
+      } catch {
+        return [];
+      }
+      return [{ id: "web", name: "Web Push" }];
+    },
+
+    async use_service({ id }) {
+      if (id !== null && id !== undefined && id !== "web") {
+        throw fail("unsupported", `a browser has no service "${id}"`);
+      }
+      return null;
+    },
+
     async token() {
       supported();
       if (!key) {

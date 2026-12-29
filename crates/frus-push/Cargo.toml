@@ -1,6 +1,6 @@
 [package]
 name = "frus-push"
-description = "frus — push messages: what a server sends to an application, open or closed (Firebase Cloud Messaging on Android, Web Push in browsers)"
+description = "frus — push messages: what a server sends to an application, open or closed (Firebase or UnifiedPush on Android, Web Push in browsers)"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -19,12 +19,29 @@ serde_json = "1"
 [dev-dependencies]
 pollster.workspace = true
 
-# The Android side: Firebase Cloud Messaging, fetched by the build with all it needs.
+[features]
+default = ["firebase"]
+# Firebase Cloud Messaging on Android. Without it nothing of Google's goes into the package, and
+# messages come through UnifiedPush.
+firebase = []
+
+# The Android side: UnifiedPush, spoken to the distributor the person installed.
 [package.metadata.frus.plugin.android]
 java = ["android/java"]
 handler = "dev.frus.push.FrusPush"
-maven = ["com.google.firebase:firebase-messaging:24.1.2"]
 permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"]
+manifest = [
+    '<queries><package android:name="com.google.android.gms"/><intent><action android:name="org.unifiedpush.android.distributor.REGISTER"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="unifiedpush" android:host="link"/></intent></queries>',
+]
+application = [
+    '<receiver android:name="dev.frus.push.UnifiedPushReceiver" android:exported="true"><intent-filter><action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT"/><action android:name="org.unifiedpush.android.connector.MESSAGE"/><action android:name="org.unifiedpush.android.connector.UNREGISTERED"/><action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED"/><action android:name="org.unifiedpush.android.connector.TEMP_UNAVAILABLE"/></intent-filter></receiver>',
+    '<service android:name="dev.frus.push.RaiseService" android:exported="true"><intent-filter><action android:name="org.unifiedpush.android.connector.RAISE_TO_FOREGROUND"/></intent-filter></service>',
+]
+
+# Firebase, fetched by the build with all it needs.
+[package.metadata.frus.plugin.features.firebase.android]
+java = ["android/firebase"]
+maven = ["com.google.firebase:firebase-messaging:24.1.2"]
 application = [
     '<service android:name="dev.frus.push.FrusPushService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter></service>',
 ]

@@ -6,26 +6,31 @@ package dev.frus.push;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import com.google.android.gms.tasks.OnCompleteListener;
-import com.google.android.gms.tasks.Task;
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.messaging.FirebaseMessaging;
-import com.google.firebase.messaging.RemoteMessage;
 import dev.frus.plugin.Answer;
 import dev.frus.plugin.Emitter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-/** The plugin's Android side, over Firebase Cloud Messaging. */
+/** The plugin's Android side, over Firebase Cloud Messaging or UnifiedPush. */
 public final class FrusPush extends PushApi implements Application.ActivityLifecycleCallbacks {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     /** Who listens, on the main thread only. */
     private static Emitter<PushApi.Message> messages;
     private static Emitter<String> tokens;
+
+    private static final String FIREBASE = "firebase";
+    /** The server's public key, for a registration with UnifiedPush. */
+    private String serverKey;
 
     private Emitter<PushApi.Message> opened;
     /** The id of the last message given to {@code opened}: its intent stays the activity's. */
@@ -36,59 +41,156 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
         ((Application) getContext()).registerActivityLifecycleCallbacks(this);
     }
 
-    private boolean configured(Answer<?> answer) {
-        if (!FirebaseApp.getApps(getContext()).isEmpty()) return true;
-        answer.error("not_configured", "the package has no Firebase project: put"
-                + " google-services.json beside the application's Cargo.toml", null);
-        return false;
+    // --- The service ---
+
+    /** Firebase, or null when the crate is built without it. */
+    private static Firebase firebase() {
+        try {
+            return (Firebase) Class.forName("dev.frus.push.FirebaseSide")
+                    .getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException none) {
+            return null;
+        }
     }
 
-    private static <T> void answer(Task<T> task, final Answer<T> answer) {
-        task.addOnCompleteListener(new OnCompleteListener<T>() {
-            @Override
-            public void onComplete(Task<T> done) {
-                if (done.isSuccessful()) {
-                    answer.success(done.getResult());
-                    return;
-                }
-                Exception why = done.getException();
-                String text = String.valueOf(why == null ? null : why.getMessage());
-                // Google Play services are missing, or cannot reach the network.
-                boolean away = text.contains("SERVICE_NOT_AVAILABLE")
-                        || text.contains("MISSING_INSTANCEID_SERVICE");
-                answer.error(away ? "service_unavailable" : "failed", text, null);
+    /** Firebase when it can work here: a project in the package, and Google Play services. */
+    private static Firebase firebase(Context context) {
+        Firebase firebase = firebase();
+        if (firebase == null || !firebase.configured(context)) return null;
+        try {
+            return context.getPackageManager()
+                    .getApplicationInfo("com.google.android.gms", 0).enabled ? firebase : null;
+        } catch (PackageManager.NameNotFoundException none) {
+            return null;
+        }
+    }
+
+    private static SharedPreferences kept(Context context) {
+        return context.getSharedPreferences("dev.frus.push", Context.MODE_PRIVATE);
+    }
+
+    /**
+     * The service to use: the one chosen, while it is there; else Firebase, the distributor
+     * registered with, or the person's default one. Null, once {@code answer} has the reason,
+     * when there is none.
+     */
+    private String service(UnifiedPush push, Answer<?> answer) {
+        Context context = getContext();
+        List<String> installed = push.distributors();
+        boolean firebase = firebase(context) != null;
+        String chosen = kept(context).getString("service", null);
+        if (FIREBASE.equals(chosen) ? firebase : installed.contains(chosen)) return chosen;
+        if (firebase) return FIREBASE;
+        if (installed.contains(push.current())) return push.current();
+        if (!installed.isEmpty()) {
+            String preferred = push.preferred(installed);
+            if (preferred == null) {
+                answer.error("choose_service", "several UnifiedPush applications are installed:"
+                        + " let the person choose among frus_push::services()", null);
             }
-        });
+            return preferred;
+        }
+        Firebase without = firebase();
+        // Firebase says itself that Google Play services are missing.
+        if (without != null && without.configured(context)) return FIREBASE;
+        answer.error("not_configured", without == null
+                ? "no UnifiedPush application (such as ntfy) is installed"
+                : "the package has no Firebase project (google-services.json beside the"
+                        + " application's Cargo.toml), and no UnifiedPush application (such as"
+                        + " ntfy) is installed", null);
+        return null;
     }
 
-    /** The web's alone. */
+    @Override
+    public void services(Answer<List<PushApi.Service>> answer) {
+        Context context = getContext();
+        List<PushApi.Service> all = new ArrayList<>();
+        if (firebase(context) != null) {
+            all.add(new PushApi.Service(FIREBASE, "Firebase Cloud Messaging"));
+        }
+        PackageManager packages = context.getPackageManager();
+        for (String name : new UnifiedPush(context).distributors()) {
+            String label = name;
+            try {
+                label = packages.getApplicationInfo(name, 0).loadLabel(packages).toString();
+            } catch (PackageManager.NameNotFoundException gone) {
+                // Its package's name will do.
+            }
+            all.add(new PushApi.Service(name, label));
+        }
+        answer.success(all);
+    }
+
+    @Override
+    public void useService(String id, Answer<Void> answer) {
+        Context context = getContext();
+        if (id != null && !(FIREBASE.equals(id) ? firebase(context) != null
+                : new UnifiedPush(context).distributors().contains(id))) {
+            answer.error("unsupported", "this device has no service \"" + id + "\"", null);
+            return;
+        }
+        kept(context).edit().putString("service", id).commit();
+        answer.success(null);
+    }
+
+    /** For UnifiedPush, whose addresses are Web Push's. */
     @Override
     public void setWebKey(String key, Answer<Void> answer) {
+        serverKey = key.trim().replace("=", "");
         answer.success(null);
     }
 
     @Override
     public void token(Answer<String> answer) {
-        if (configured(answer)) answer(FirebaseMessaging.getInstance().getToken(), answer);
+        UnifiedPush push = new UnifiedPush(getContext());
+        String service = service(push, answer);
+        if (service == null) return;
+        if (FIREBASE.equals(service)) {
+            push.unregister();
+            firebase().token(answer);
+        } else {
+            push.token(service, serverKey, answer);
+        }
     }
 
     @Override
     public void deleteToken(Answer<Void> answer) {
-        if (configured(answer)) answer(FirebaseMessaging.getInstance().deleteToken(), answer);
+        UnifiedPush push = new UnifiedPush(getContext());
+        if (push.current() != null) {
+            push.unregister();
+            answer.success(null);
+            return;
+        }
+        String service = service(push, answer);
+        if (FIREBASE.equals(service)) {
+            firebase().deleteToken(answer);
+        } else if (service != null) {
+            // Never registered.
+            answer.success(null);
+        }
+    }
+
+    /** Firebase for a topic, or null once {@code answer} says there is none. */
+    private Firebase topics(Answer<?> answer) {
+        String service = service(new UnifiedPush(getContext()), answer);
+        if (FIREBASE.equals(service)) return firebase();
+        if (service != null) {
+            answer.error("unsupported",
+                    "UnifiedPush has no topics: keep the list of tokens on your server", null);
+        }
+        return null;
     }
 
     @Override
     public void subscribe(String topic, Answer<Void> answer) {
-        if (configured(answer)) {
-            answer(FirebaseMessaging.getInstance().subscribeToTopic(topic), answer);
-        }
+        Firebase firebase = topics(answer);
+        if (firebase != null) firebase.subscribe(topic, answer);
     }
 
     @Override
     public void unsubscribe(String topic, Answer<Void> answer) {
-        if (configured(answer)) {
-            answer(FirebaseMessaging.getInstance().unsubscribeFromTopic(topic), answer);
-        }
+        Firebase firebase = topics(answer);
+        if (firebase != null) firebase.unsubscribe(topic, answer);
     }
 
     // --- What arrives ---
@@ -139,13 +241,9 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
         });
     }
 
-    static PushApi.Message message(RemoteMessage from) {
-        RemoteMessage.Notification shown = from.getNotification();
-        return new PushApi.Message(from.getMessageId(), from.getFrom(),
-                from.getSentTime() == 0 ? null : from.getSentTime(), from.getCollapseKey(),
-                shown == null ? null : new PushApi.Notification(shown.getTitle(), shown.getBody(),
-                        shown.getImageUrl() == null ? null : shown.getImageUrl().toString()),
-                new HashMap<>(from.getData()));
+    /** Firebase's new address, unless messages come through another service. */
+    static void firebaseToken(Context context, String token) {
+        if (new UnifiedPush(context).current() == null) tokenChanged(token);
     }
 
     // --- A notification tapped ---
@@ -170,13 +268,15 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
         opened.success(message);
     }
 
-    /** The message whose notification {@code intent} comes from: Firebase puts it in extras. */
+    /** The message whose notification {@code intent} comes from: Firebase puts it in extras, and so do we. */
     static PushApi.Message tapped(Intent intent) {
         Bundle extras = intent == null ? null : intent.getExtras();
         // Brought back from the list of recent applications: the same intent, not a new tap.
         if (extras == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return null;
         }
+        String ours = extras.getString(Incoming.TAPPED);
+        if (ours != null) return Payload.read(ours.getBytes(StandardCharsets.UTF_8), "");
         String id = extras.getString("google.message_id", extras.getString("message_id"));
         if (id == null) return null;
         Map<String, String> data = new HashMap<>();

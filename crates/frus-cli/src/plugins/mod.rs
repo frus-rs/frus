@@ -415,10 +415,10 @@ pub(crate) fn load_all(project: &Project, targets: &[&str]) -> Result<Vec<Plugin
 }
 
 /// The packages the application's build for `target` compiles, along normal dependencies, as
-/// `(name, version)`: what `cargo tree -e normal` lists, which resolves features as that build
+/// with their features: what `cargo tree -e normal` lists, which resolves features as that build
 /// does. `cargo metadata`'s graph unifies them across the workspace and the dev-dependencies,
 /// so an optional plugin turned on by a test helper or a sibling package would be taken in.
-fn built_packages(project: &Project, target: &str) -> Result<Vec<(String, String)>, String> {
+fn built_packages(project: &Project, target: &str) -> Result<Vec<Built>, String> {
     let output = Command::new("cargo")
         .args([
             "tree",
@@ -429,7 +429,7 @@ fn built_packages(project: &Project, target: &str) -> Result<Vec<(String, String
             "-p",
             &project.package,
         ])
-        .args(["--prefix", "none", "-f", "{p}"])
+        .args(["--prefix", "none", "-f", "{p}\t{f}"])
         .args(project.feature_args())
         .current_dir(&project.root)
         .output()
@@ -443,20 +443,44 @@ fn built_packages(project: &Project, target: &str) -> Result<Vec<(String, String
     Ok(tree_packages(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// `name v1.2.3 (path)` lines, as `cargo tree --prefix none -f {p}` writes them.
-fn tree_packages(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = Vec::new();
+/// A package the build compiles.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Built {
+    pub name: String,
+    pub version: String,
+    /// The features it is compiled with.
+    pub features: Vec<String>,
+}
+
+/// `name v1.2.3 (path)`, a tab and `feature,feature` lines, as `cargo tree --prefix none -f
+/// {p}\t{f}` writes them, with ` (*)` after a package already listed.
+fn tree_packages(text: &str) -> Vec<Built> {
+    let mut found: Vec<Built> = Vec::new();
     for line in text.lines() {
-        let mut words = line.split_whitespace();
+        let (package, features) = line.split_once('\t').unwrap_or((line, ""));
+        let mut words = package.split_whitespace();
         let (Some(name), Some(version)) = (words.next(), words.next()) else {
             continue;
         };
         let Some(version) = version.strip_prefix('v') else {
             continue;
         };
-        let package = (name.to_string(), version.to_string());
-        if !found.contains(&package) {
-            found.push(package);
+        let at = found
+            .iter()
+            .position(|p| p.name == name && p.version == version)
+            .unwrap_or_else(|| {
+                found.push(Built {
+                    name: name.to_string(),
+                    version: version.to_string(),
+                    features: Vec::new(),
+                });
+                found.len() - 1
+            });
+        let features = features.trim_end().trim_end_matches("(*)").trim();
+        for feature in features.split(',').filter(|f| !f.is_empty()) {
+            if !found[at].features.iter().any(|f| f == feature) {
+                found[at].features.push(feature.to_string());
+            }
         }
     }
     found
@@ -467,11 +491,11 @@ fn tree_packages(text: &str) -> Vec<(String, String)> {
 /// up in the application.
 ///
 /// `built`, when given, is what the build really compiles (`cargo tree`): a package of the
-/// graph outside it is left out.
+/// graph outside it is left out, and its features are the ones it says.
 pub(crate) fn walk(
     metadata: &Value,
     app_manifest: &Path,
-    built: Option<&[(String, String)]>,
+    built: Option<&[Built]>,
 ) -> Result<Vec<Plugin>, String> {
     let packages = metadata
         .get("packages")
@@ -529,6 +553,15 @@ pub(crate) fn walk(
         if !reached.contains(&id) {
             continue;
         }
+        // Which of its features are on: the build's word, or the graph's.
+        let mut on: Vec<String> = nodes
+            .iter()
+            .find(|n| n.get("id").and_then(Value::as_str) == Some(&id))
+            .and_then(|n| n.get("features")?.as_array())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|f| f.as_str().map(str::to_string))
+            .collect();
         if let Some(built) = built {
             let name = package
                 .get("name")
@@ -538,8 +571,12 @@ pub(crate) fn walk(
                 .get("version")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if !built.iter().any(|(n, v)| n == name && v == version) {
-                continue;
+            match built
+                .iter()
+                .find(|b| b.name == name && b.version == version)
+            {
+                Some(package) => on.clone_from(&package.features),
+                None => continue,
             }
         }
         let Some(table) = package
@@ -558,7 +595,22 @@ pub(crate) fn walk(
         };
         let manifest = PathBuf::from(text("manifest_path"));
         let root = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut plugin = parse(&text("name"), &text("version"), &root, id == app, table)?;
+        let name = text("name");
+        if let Some(Value::Object(tables)) = table.get("features") {
+            for (feature, _) in tables {
+                if package
+                    .get("features")
+                    .and_then(|f| f.get(feature))
+                    .is_none()
+                {
+                    return Err(format!(
+                        "{name}: [{SECTION}.features.{feature}] names no feature of the crate"
+                    ));
+                }
+            }
+        }
+        let on = |feature: &str| on.iter().any(|f| f == feature);
+        let mut plugin = parse(&name, &text("version"), &root, id == app, table, &on)?;
         // cargo gives no `source` for a package on this machine's disk.
         plugin.local = matches!(package.get("source"), None | Some(Value::Null));
         plugins.push(plugin);
@@ -591,12 +643,16 @@ pub(crate) fn who(plugin: &Plugin) -> String {
 }
 
 /// One package's table, read from the JSON cargo gives for `[package.metadata.frus.plugin]`.
+///
+/// `features` in it holds more platform tables, each under a Cargo feature of the package
+/// (milestone 1034): those of a feature `on` says is on are added to the others.
 pub(crate) fn parse(
     name: &str,
     version: &str,
     root: &Path,
     is_app: bool,
     table: &Value,
+    on: &dyn Fn(&str) -> bool,
 ) -> Result<Plugin, String> {
     let mut plugin = Plugin {
         name: name.to_string(),
@@ -608,6 +664,9 @@ pub(crate) fn parse(
     let at = |part: &str| format!("{name}: [{SECTION}.{part}]");
     for (platform, value) in members(table, &format!("{name}: [{SECTION}]"))? {
         let here = at(platform);
+        if platform == "features" {
+            continue;
+        }
         let entries = members(value, &here)?;
         match platform.as_str() {
             "android" => {
@@ -688,7 +747,61 @@ pub(crate) fn parse(
             }
         }
     }
+    if let Some(features) = table.get("features") {
+        for (feature, tables) in members(features, &at("features"))? {
+            if tables.get("features").is_some() {
+                return Err(format!(
+                    "{}: a feature's tables hold no `features` of their own",
+                    at(&format!("features.{feature}"))
+                ));
+            }
+            // Read even when it is off, so that a mistake shows whatever is on.
+            let more = parse(name, version, root, is_app, tables, on)?;
+            if on(feature) {
+                plugin.add(more);
+            }
+        }
+    }
     Ok(plugin)
+}
+
+impl Plugin {
+    /// Adds what `more` declares; its handlers win.
+    fn add(&mut self, more: Plugin) {
+        let a = more.android;
+        self.android.permissions.extend(a.permissions);
+        self.android.manifest.extend(a.manifest);
+        self.android.application.extend(a.application);
+        self.android.java.extend(a.java);
+        self.android.kotlin.extend(a.kotlin);
+        self.android.dex.extend(a.dex);
+        self.android.jars.extend(a.jars);
+        self.android.maven.extend(a.maven);
+        self.android.repositories.extend(a.repositories);
+        self.android.handler = a.handler.or(self.android.handler.take());
+        for (to, from) in [
+            (&mut self.apple, more.apple),
+            (&mut self.ios, more.ios),
+            (&mut self.macos, more.macos),
+        ] {
+            to.info_plist.extend(from.info_plist);
+            to.entitlements.extend(from.entitlements);
+            to.swift.extend(from.swift);
+            to.objc.extend(from.objc);
+            to.frameworks.extend(from.frameworks);
+            to.handler = from.handler.or(to.handler.take());
+        }
+        self.web.scripts.extend(more.web.scripts);
+        self.web.files.extend(more.web.files);
+        self.web.handler = more.web.handler.or(self.web.handler.take());
+        for (to, from) in [
+            (&mut self.windows, more.windows),
+            (&mut self.linux, more.linux),
+        ] {
+            to.files.extend(from.files);
+            to.handler = from.handler.or(to.handler.take());
+        }
+    }
 }
 
 const ANDROID_KEYS: &[&str] = &[
@@ -936,7 +1049,7 @@ mod tests {
               "linux": {"files": "linux/libping.so"}
             }"#,
         );
-        let plugin = parse("ping", "0.1.0", Path::new("/p"), false, &value).unwrap();
+        let plugin = parse("ping", "0.1.0", Path::new("/p"), false, &value, &|_| true).unwrap();
         assert_eq!(
             plugin.android.permissions,
             ["android.permission.BLUETOOTH_CONNECT"]
@@ -984,8 +1097,17 @@ mod tests {
 
     #[test]
     fn a_mistake_in_the_table_is_named() {
-        let error =
-            |text: &str| parse("ping", "0.1.0", Path::new("/p"), false, &table(text)).unwrap_err();
+        let error = |text: &str| {
+            parse(
+                "ping",
+                "0.1.0",
+                Path::new("/p"),
+                false,
+                &table(text),
+                &|_| true,
+            )
+            .unwrap_err()
+        };
         assert!(error(r#"{"andriod": {}}"#).contains("`andriod`, which is not a platform"));
         assert!(error(r#"{"android": {"permission": []}}"#)
             .contains("`permission`, which frus does not know"));
@@ -1057,16 +1179,90 @@ mod tests {
             .contains("does not list the application"));
     }
 
+    fn built_with(name: &str, version: &str, features: &[&str]) -> Built {
+        Built {
+            name: name.into(),
+            version: version.into(),
+            features: features.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    /// Milestone 1034: a vendor's library in the package only with the crate's feature.
+    #[test]
+    fn a_feature_s_tables_are_added_when_it_is_on() {
+        let metadata = |feature: &str, on: &str| {
+            table(&format!(
+                r#"{{"packages": [
+                  {{"id": "push", "name": "push", "version": "1.0.0", "manifest_path": "/w/push/Cargo.toml",
+                    "features": {{"default": ["vendor"], "vendor": []}},
+                    "metadata": {{"frus": {{"plugin": {{
+                      "android": {{"java": "android/java", "handler": "com.acme.Push"}},
+                      "features": {{"{feature}": {{
+                        "android": {{"java": "android/vendor", "maven": "com.acme:sdk:1.0"}},
+                        "ios": {{"frameworks": "Vendor", "handler": "VendorPush"}},
+                        "web": {{"files": "web/vendor.js"}}
+                      }}}}
+                    }}}}}}}}
+                ], "resolve": {{"nodes": [{{"id": "push", "deps": [], "features": [{on}]}}]}}}}"#
+            ))
+        };
+        let load = |on: &str, built: Option<&[Built]>| {
+            walk(
+                &metadata("vendor", on),
+                Path::new("/w/push/Cargo.toml"),
+                built,
+            )
+            .unwrap()[0]
+                .clone()
+        };
+        let with = load(r#""default", "vendor""#, None);
+        assert_eq!(
+            with.android.java,
+            [
+                PathBuf::from("android/java"),
+                PathBuf::from("android/vendor")
+            ]
+        );
+        assert_eq!(with.android.maven, ["com.acme:sdk:1.0"]);
+        assert_eq!(with.android.handler.as_deref(), Some("com.acme.Push"));
+        assert_eq!(with.ios.frameworks, ["Vendor"]);
+        assert_eq!(with.ios.handler.as_deref(), Some("VendorPush"));
+        assert_eq!(with.web.files, ["web/vendor.js"]);
+        let without = load("", None);
+        assert_eq!(without.android.java, [PathBuf::from("android/java")]);
+        assert!(without.android.maven.is_empty() && without.ios.handler.is_none());
+        // The build's word wins over the graph's, which other packages widen.
+        let built = [built_with("push", "1.0.0", &[])];
+        assert_eq!(load(r#""vendor""#, Some(&built)), without);
+
+        let error = walk(
+            &metadata("vendro", ""),
+            Path::new("/w/push/Cargo.toml"),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("features.vendro") && error.contains("no feature"),
+            "{error}"
+        );
+        let nested = table(r#"{"features": {"a": {"features": {}}}}"#);
+        let error = parse("p", "1", Path::new("/w"), false, &nested, &|_| true).unwrap_err();
+        assert!(error.contains("no `features` of their own"), "{error}");
+        // A mistake in a table that is off shows too.
+        let wrong = table(r#"{"features": {"a": {"android": {"jva": "x"}}}}"#);
+        assert!(parse("p", "1", Path::new("/w"), false, &wrong, &|_| false).is_err());
+    }
+
     #[test]
     fn what_the_build_compiles_narrows_the_graph() {
-        let tree = "app v1.0.0 (/w/app)\nping v0.1.0 (/w/ping)\nserde v1.0.200\nping v0.1.0 (/w/ping) (*)\n\n";
+        let tree = "app v1.0.0 (/w/app)\t\nping v0.1.0 (/w/ping)\tnfc\nserde v1.0.200\tdefault,std\nping v0.1.0 (/w/ping)\tnfc,sim (*)\n\n";
         let built = tree_packages(tree);
         assert_eq!(
             built,
             [
-                ("app".to_string(), "1.0.0".to_string()),
-                ("ping".to_string(), "0.1.0".to_string()),
-                ("serde".to_string(), "1.0.200".to_string())
+                built_with("app", "1.0.0", &[]),
+                built_with("ping", "0.1.0", &["nfc", "sim"]),
+                built_with("serde", "1.0.200", &["default", "std"])
             ]
         );
         // `deep` is in cargo metadata's graph, but not in what is built.

@@ -230,6 +230,22 @@ handler = "battery_plugin::windows::handler"
 | `web` | `scripts` (loaded by the page); `files` (served beside them and not loaded, such as a service worker); `handler` |
 | `windows`, `linux` | `files`; `handler` |
 
+A part an application may not want, such as a vendor's library, goes under a Cargo feature of the
+plugin. The same platform tables, under `features.<name>`, are added when the feature is on:
+
+```toml
+[features]
+default = ["vendor"]
+vendor = []
+
+[package.metadata.frus.plugin.features.vendor.android]
+java = ["android/vendor"]
+maven = ["com.acme:sdk:1.0"]
+```
+
+The rest of the plugin's Java cannot name that code, which may not be there: it finds it with
+`Class.forName`, behind an interface.
+
 `apple` holds what iOS and macOS share, `ios` and `macos` what is theirs. Paths are relative
 to the plugin's `Cargo.toml` and inside it. Every key is checked: a misspelt one is an error
 naming the crate.

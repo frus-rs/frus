@@ -6,7 +6,10 @@
 //!
 //! On Android they come through Firebase Cloud Messaging. Put the `google-services.json` that
 //! Firebase's console gives beside the application's `Cargo.toml`, and add this crate: `frus
-//! build` and `frus run` do the rest. In a browser they come through its own Web Push: give your
+//! build` and `frus run` do the rest. Without Google, they come through UnifiedPush: another
+//! application the person installed, such as ntfy, hands them over ([`services`],
+//! [`use_service`]); without the default feature `firebase`, nothing of Google's goes into the
+//! package. In a browser they come through its own Web Push: give your
 //! server's public key with [`set_web_key`] first. On the other platforms every call answers an
 //! error for now.
 //!
@@ -88,8 +91,8 @@ pub struct Message {
     pub data: BTreeMap<String, String>,
 }
 
-/// The part of a [`Message`] the system shows. On Android a message [`opened`] gives has none:
-/// the system does not hand it back.
+/// The part of a [`Message`] the system shows. With Firebase a message [`opened`] gives has
+/// none: the system does not hand it back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notification {
     /// Its title.
@@ -114,16 +117,38 @@ fn read(input: Option<&str>) -> frus::anyhow::Result<Message> {
     serde_json::from_str(input).map_err(|e| frus::anyhow::anyhow!("not a push message: {e}"))
 }
 
+/// Where messages come from on a device: see [`services`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// What [`use_service`] takes: `firebase`, the package of a UnifiedPush application, or
+    /// `web`.
+    pub id: String,
+    /// Its name, to show a person.
+    pub name: String,
+}
+
 /// What each platform's side answers.
 #[frus::plugin]
 pub trait PushApi {
-    /// **The web**: your server's public key (VAPID), which [`token`] is made for; set it before.
-    /// Android has no use for it, and answers as if it were set.
+    /// Your server's public key (VAPID), which [`token`] is made for in a browser and with
+    /// UnifiedPush; set it before. Firebase has no use for it.
     async fn set_web_key(key: String);
 
+    /// The services this device can receive messages through. On Android: Firebase, when the
+    /// package has a project and the device has Google Play services, then each installed
+    /// UnifiedPush application (ntfy, for example).
+    async fn services() -> Vec<Service>;
+
+    /// Receives through the service `id` from now on, one of [`services`], and remembers it;
+    /// `None` lets the plugin choose again. Ask for the [`token`] afterwards: it is another.
+    async fn use_service(id: Option<String>);
+
     /// The device's address, for the server. Asked of the service the first time, which takes a
-    /// network. The error `not_configured` says what is missing: the `google-services.json` on
-    /// Android, [`set_web_key`] in a browser, where the token is the subscription as JSON.
+    /// network. The error `not_configured` says what is missing: on Android the `google-services.json`
+    /// or a UnifiedPush application, in a browser [`set_web_key`].
+    ///
+    /// In a browser and with UnifiedPush the token is the subscription as JSON. `choose_service`
+    /// says that several UnifiedPush applications are there and none is the default one.
     ///
     /// A browser asks the person for permission here, some only after a click.
     async fn token() -> String;
@@ -132,8 +157,8 @@ pub trait PushApi {
     /// one.
     async fn delete_token();
 
-    /// Receives the messages sent to `topic`, from now on, on this device. A browser has no
-    /// topics: the error `unsupported`.
+    /// Receives the messages sent to `topic`, from now on, on this device. Only
+    /// Firebase has topics; elsewhere the error is `unsupported`.
     async fn subscribe(topic: String);
 
     /// No longer receives those of `topic`.

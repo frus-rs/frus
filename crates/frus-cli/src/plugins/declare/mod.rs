@@ -880,7 +880,15 @@ pub(crate) fn this_crate(here: &Path) -> Result<Plugin, String> {
         .and_then(|m| m.get("frus"))
         .and_then(|f| f.get("plugin"))
     {
-        Some(table) => super::parse(&text("name"), &text("version"), &root, false, table),
+        // Every feature's tables: the stubs do not depend on what an application turns on.
+        Some(table) => super::parse(
+            &text("name"),
+            &text("version"),
+            &root,
+            false,
+            table,
+            &|_| true,
+        ),
         None => Ok(Plugin {
             name: text("name"),
             version: text("version"),
