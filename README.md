@@ -374,7 +374,7 @@ real, open, and written up with where to look and how to know you are done:
 
 | | |
 |---|---|
-| 🟡 [Try hot reload (`frus run`) on Linux or macOS](https://github.com/frus-rs/frus/issues/288) | True hot reload has only been run end to end on Windows. A report of what works is the whole contribution. |
+| 🟡 [Try hot reload (`frus run`) on macOS](https://github.com/frus-rs/frus/issues/288) | True hot reload has been run end to end on Windows and Linux, never on macOS. A report of what works is the whole contribution. |
 | 🟡 The overscroll stretch effect | Current Android stretches the content instead of glowing. A render-target effect, and where to start reading is written down. |
 | 🔴 [An iOS shell](https://github.com/frus-rs/frus/labels/design%20first) | The architecture bets this is a contained job. Nobody has tested the bet. |
 

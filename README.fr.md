@@ -380,7 +380,7 @@ c'est fini :
 
 | | |
 |---|---|
-| 🟡 [Essayer le hot reload (`frus run`) sur Linux ou macOS](https://github.com/frus-rs/frus/issues/288) | Le vrai hot reload n'a été lancé de bout en bout que sous Windows. Un compte rendu de ce qui marche est toute la contribution. |
+| 🟡 [Essayer le hot reload (`frus run`) sur macOS](https://github.com/frus-rs/frus/issues/288) | Le vrai hot reload a été lancé de bout en bout sous Windows et Linux, jamais sous macOS. Un compte rendu de ce qui marche est toute la contribution. |
 | 🟡 L'effet d'étirement en bout de défilement | Les Android récents étirent le contenu au lieu de le faire luire. Un effet par rendu vers texture, et le point de départ est écrit. |
 | 🔴 [Une couche iOS](https://github.com/frus-rs/frus/labels/design%20first) | L'architecture parie que c'est un travail circonscrit. Personne n'a testé le pari. |
 

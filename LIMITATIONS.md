@@ -161,15 +161,21 @@ as welcome. A real use case is the best argument for moving an entry up.
 
 - **Area:** platform: web
 - **Platforms:** Web
-- **Status:** open
-- **What you hit:** Text is painted into a canvas. The semantics tree is projected into the DOM
-  for screen readers, but as words a find does not search, so Ctrl+F finds nothing, search
-  engines and link previews see an empty page, printing gives at best a picture of the
-  viewport, and the browser's translation and reader mode have nothing to work on.
-- **Workaround:** Keep pages that must be indexed or printed as ordinary HTML beside the
-  application.
+- **Status:** partial
+- **What you hit:** Text is painted into a canvas. Up to 0.5.0 the browser had none of it. Since
+  milestone 830 a transparent text layer lies over the canvas: Ctrl+F finds words on screen and
+  scrolled out of view, Ctrl+P prints the page's text, and `frus build web` writes the first
+  screen's text into `index.html` for search engines and link previews. What is left: only the
+  first screen is written there, not every route, and a crawler sees the others only if it runs
+  the page; a site built by hand (without `frus build web`) gets no text in its HTML; a find's
+  highlight is approximate, as the browser measures the words in its own font; a find opened from
+  the browser's menu rather than with Ctrl+F misses the rows of a virtualised list that are not
+  built; a rich text is one paragraph.
+- **Workaround:** Deploy the site `frus build web` makes; give long lists `ListView::item_text`;
+  keep pages whose every route must be indexed as ordinary HTML beside the application.
 - **Evidence:** [#212](https://github.com/frus-rs/frus/issues/212),
-  [docs/milestone-564.md](docs/milestone-564.md)
+  [docs/milestone-564.md](docs/milestone-564.md),
+  [docs/milestone-830.md](docs/milestone-830.md)
 
 ### L-008 A WebGPU device that fails at the surface cannot fall back to WebGL 2
 
@@ -221,18 +227,26 @@ as welcome. A real use case is the best argument for moving an entry up.
 
 ## Platform: desktop (Windows, macOS, Linux)
 
-### L-010 An application has exactly one window
+### L-010 A second window opens on the desktops only
 
 - **Area:** platform: desktop
-- **Platforms:** Windows, macOS, Linux
-- **Status:** open
-- **What you hit:** The shell holds a single window and ignores the window id of every event.
-  A document per window, a detached panel, a settings window or a second view of the same data
-  cannot be opened. The remembered window placement is per program for the same reason.
-- **Workaround:** Draw secondary panels as overlays, dialogs or side sheets inside the window.
+- **Platforms:** Android, iOS, web; macOS not checked
+- **Status:** partial
+- **What you hit:** Up to 0.5.0 an application had exactly one window. Since milestone 827 it
+  lists the windows it wants open (`Application::windows`, `FrusApp::windows`), and since
+  milestone 1021 a window may be a dialog, a popup or a tooltip owned by another. Two windows at
+  once were checked on Windows and Linux. What is left: macOS was not checked, on Android and the
+  web a listed window is not opened (the log says so once), and DevTools answers for the main
+  window only.
+- **Workaround:** On Android and the web, draw secondary panels as overlays, dialogs or side
+  sheets inside the window.
 - **Evidence:** [#218](https://github.com/frus-rs/frus/issues/218),
   [docs/milestone-783.md](docs/milestone-783.md),
-  [crates/frus-shell/src/app.rs](crates/frus-shell/src/app.rs)
+  [crates/frus-shell/src/app.rs](crates/frus-shell/src/app.rs),
+  [docs/milestone-827.md](docs/milestone-827.md),
+  [docs/milestone-944.md](docs/milestone-944.md),
+  [docs/milestone-982.md](docs/milestone-982.md),
+  [docs/milestone-1021.md](docs/milestone-1021.md)
 
 ### L-011 No native macOS menu bar or Dock conventions
 
@@ -246,22 +260,25 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Evidence:** [#60](https://github.com/frus-rs/frus/issues/60),
   [docs/milestone-736.md](docs/milestone-736.md)
 
-### L-012 Video, the camera and native views have no macOS or Linux backend
+### L-012 Video and the camera have no macOS backend, native views no macOS or Linux one
 
 - **Area:** platform: desktop
 - **Platforms:** macOS, Linux (and iOS, see L-001)
-- **Status:** open
-- **What you hit:** `VideoPlayerController` answers `VideoError::Unsupported`, the camera
-  answers `CameraError::Unsupported`, and `PlatformView` / `WebViewWidget` show their stand-in
-  (a labelled box in a debug build, nothing in a release build). They work on Android, Windows
-  and the web.
+- **Status:** partial
+- **What you hit:** On macOS `VideoPlayerController` answers `VideoError::Unsupported` and the
+  camera answers `CameraError::Unsupported`. On macOS and Linux `PlatformView` / `WebViewWidget`
+  show their stand-in (a labelled box in a debug build, nothing in a release build). Linux has the
+  camera since milestone 950 (webcams, through the kernel) and video since milestone 1025 (through
+  GStreamer, which the desktop must have installed).
 - **Workaround:** None on those platforms; check the error and offer something else.
 - **Evidence:** [docs/guide/video.md](docs/guide/video.md),
   [docs/guide/camera.md](docs/guide/camera.md),
   [docs/guide/native-views.md](docs/guide/native-views.md),
   [docs/milestone-797.md](docs/milestone-797.md),
   [docs/milestone-798.md](docs/milestone-798.md),
-  [docs/milestone-802.md](docs/milestone-802.md)
+  [docs/milestone-802.md](docs/milestone-802.md),
+  [docs/milestone-950.md](docs/milestone-950.md),
+  [docs/milestone-1025.md](docs/milestone-1025.md)
 
 ### L-013 Wayland: no global shortcuts and no window position
 
@@ -320,30 +337,76 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Evidence:** [docs/guide/purchases.md](docs/guide/purchases.md),
   [docs/milestone-807.md](docs/milestone-807.md)
 
-### L-017 No system file picker on Android, iOS or the web
+### L-017 No system file picker on iOS
 
 - **Area:** platform: services
-- **Platforms:** Android, iOS, web
-- **Status:** open
-- **What you hit:** `FileDialog` shows the system's dialogs on Windows, macOS and Linux only.
-  Android's picker (the Storage Access Framework) gives content URIs and the browser gives a
-  name and bytes, not paths, so the dialog's `PathBuf` answer does not fit them.
-- **Workaround:** On Android, call the picker through JNI; on the web, use an `<input
-  type="file">` through `web-sys`.
+- **Platforms:** iOS (up to 0.6.0: Android and the web too)
+- **Status:** partial
+- **What you hit:** Since milestone 907 `FilePicker` (feature `file-picker`) shows the system's
+  picker on Android, the web and the desktops, and answers files to read rather than paths. On iOS
+  it answers `PickError::Unsupported`. `FileDialog`, whose answer is a path, stays for the
+  desktops only.
+- **Workaround:** Use `FilePicker` where the application runs on more than the desktops.
 - **Evidence:** [docs/milestone-698.md](docs/milestone-698.md),
-  [crates/frus-shell/src/file_dialog.rs](crates/frus-shell/src/file_dialog.rs)
+  [crates/frus-shell/src/file_dialog.rs](crates/frus-shell/src/file_dialog.rs),
+  [docs/milestone-907.md](docs/milestone-907.md),
+  [docs/milestone-953.md](docs/milestone-953.md),
+  [crates/frus-shell/src/file_picker.rs](crates/frus-shell/src/file_picker.rs)
 
 ### L-018 The camera's flash, zoom and focus point work only on Android
 
 - **Area:** platform: services
-- **Platforms:** Windows, web
+- **Platforms:** Windows, Linux, web
 - **Status:** open
 - **What you hit:** Preview, pictures, frames and code scanning work on Android, Windows webcams
-  and in the browser, but flash, torch, zoom and the focus point answer
-  `CameraError::Unsupported` on webcams and in browsers.
+  and in the browser, but flash, torch, zoom and the focus point answer `CameraError::Unsupported`
+  on webcams and in browsers.
 - **Workaround:** None.
 - **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),
   [docs/milestone-798.md](docs/milestone-798.md)
+
+### L-056 No push notifications
+
+- **Area:** platform: services
+- **Platforms:** All
+- **Status:** open
+- **What you hit:** An application receives nothing from a server while it is closed: there is no
+  Firebase Cloud Messaging, no Apple push and no Web Push. `SystemNotification` shows
+  notifications the running application asks for, and a background job (`schedule_job`) wakes at
+  most every 15 minutes on Android, when the system lets it.
+- **Workaround:** On Android, a plugin can bring Firebase's library and call it from Rust; nothing
+  ready-made exists.
+- **Evidence:** [docs/guide/plugins.md](docs/guide/plugins.md),
+  [docs/milestone-701.md](docs/milestone-701.md),
+  [docs/milestone-828.md](docs/milestone-828.md),
+  [docs/milestone-863.md](docs/milestone-863.md)
+
+### L-057 No audio or video calls
+
+- **Area:** platform: services
+- **Platforms:** All
+- **Status:** open
+- **What you hit:** There is no WebRTC, no echo cancellation and no way to show the system's
+  incoming-call screen.
+- **Workaround:** On Android, a plugin around a calling library, with its picture in a
+  `TextureSurface` or a native view.
+- **Evidence:** [docs/guide/plugins.md](docs/guide/plugins.md),
+  [docs/guide/textures.md](docs/guide/textures.md)
+
+### L-058 The camera records no video
+
+- **Area:** platform: services
+- **Platforms:** All
+- **Status:** open
+- **What you hit:** `CameraController` gives the preview, pictures and the raw frames, but writes
+  no video file, and nothing edits, trims or encodes one. Sound alone is recorded
+  (`AudioRecorder`).
+- **Workaround:** Encode the frames of `start_image_stream` yourself, or bring the platform's
+  recorder with a plugin.
+- **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),
+  [docs/guide/audio.md](docs/guide/audio.md),
+  [crates/frus-shell/src/camera.rs](crates/frus-shell/src/camera.rs)
+
 
 ## Native views and web views
 
@@ -515,8 +578,8 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Platforms:** Android
 - **Status:** open
 - **What you hit:** Going to a page and back leaves graphics memory allocated: 14 to 63 MB after
-  the camera page on the test phone, and up to about 130 MB seen elsewhere. The allocator's
-  block policy is the lever and has not been changed.
+  the camera page on the test phone. The allocator already takes small blocks on a phone
+  (milestone 796, before which it was about 130 MB); what still holds the rest was not found.
 - **Workaround:** None.
 - **Evidence:** [docs/milestone-793.md](docs/milestone-793.md),
   [docs/milestone-806.md](docs/milestone-806.md)
@@ -550,17 +613,20 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Workaround:** Register a face that covers the script in `frus::main!({ .. })`.
 - **Evidence:** [docs/milestone-784.md](docs/milestone-784.md)
 
-### L-033 A missing character is drawn as a box, and nothing says which
+### L-033 A missing character is drawn as a box
 
 - **Area:** text
 - **Platforms:** All
-- **Status:** open
+- **Status:** partial
 - **What you hit:** When no face has a glyph for a character, the face's `.notdef` box is drawn.
-  Nothing in the log names the character, which matters most with subset fonts.
-- **Workaround:** Keep `--notdef-outline` when subsetting so the box shows while you test.
+  Since milestone 823 the log names the character, once, and says what to do; on the screen
+  nothing says which it is.
+- **Workaround:** Read the log; declare the languages the application shows, or keep
+  `--notdef-outline` when subsetting by hand.
 - **Evidence:** [#20](https://github.com/frus-rs/frus/issues/20),
   [docs/milestone-567.md](docs/milestone-567.md),
-  [docs/getting-started.md](docs/getting-started.md)
+  [docs/getting-started.md](docs/getting-started.md),
+  [docs/milestone-823.md](docs/milestone-823.md)
 
 ### L-034 The desktops read every system font at start-up
 
@@ -589,16 +655,19 @@ as welcome. A real use case is the best argument for moving an entry up.
   [docs/milestone-747.md](docs/milestone-747.md),
   [docs/milestone-764.md](docs/milestone-764.md)
 
-### L-036 A text field gets no spell checking and no process-text items
+### L-036 A text field's spell checking and process-text items are Android's only
 
 - **Area:** text
-- **Platforms:** Android, Windows, macOS, Linux
-- **Status:** open
-- **What you hit:** A misspelled word gets no red underline and no suggestions, and the Android
-  selection menu does not offer the entries other applications add (Translate, Search). On
-  Android the soft keyboard's own suggestions still work.
+- **Platforms:** Windows, macOS, Linux, iOS, web
+- **Status:** partial
+- **What you hit:** Since milestone 829 `TextField::spell_check(true)` underlines misspelled words
+  on Android and offers replacements, and the selection bar lists the entries other applications
+  add (Translate, Search). What is left: nothing of it on the desktops, iOS and the web; from
+  Android 11 the other applications' entries show only if the application's manifest declares the
+  query for them; a selection outside a text field does not offer them.
 - **Workaround:** None.
-- **Evidence:** [#214](https://github.com/frus-rs/frus/issues/214)
+- **Evidence:** [#214](https://github.com/frus-rs/frus/issues/214),
+  [docs/milestone-829.md](docs/milestone-829.md)
 
 ## Input
 
@@ -667,24 +736,26 @@ as welcome. A real use case is the best argument for moving an entry up.
   [docs/milestone-811.md](docs/milestone-811.md),
   [crates/frus-widgets/src/ui/semtree.rs](crates/frus-widgets/src/ui/semtree.rs)
 
-### L-041 Web accessibility has not been heard through a screen reader
+### L-041 Web accessibility has been heard through one screen reader only
 
 - **Area:** a11y
 - **Platforms:** Web
 - **Status:** partial
-- **What you hit:** The semantics tree reaches the browser as a layer of elements placed over
-  the canvas, checked against Chromium's computed accessibility tree: roles, names, states,
-  values, boxes, focus, actions and the live region; Firefox was driven at the DOM level. It
-  has not been listened to with a screen reader, Safari was not driven, and no phone was used.
-  Since milestone 848 the elements nest (a list's items in the list, a dialog's content in the
-  dialog: [L-040](#l-040-the-semantics-tree-is-flat)). A custom action (a row's Archive) has no
-  web equivalent and is not offered.
+- **What you hit:** The semantics tree reaches the browser as a layer of elements placed over the
+  canvas, checked against Chromium's computed accessibility tree: roles, names, states, values,
+  boxes, focus, actions and the live region. Since milestone 848 the elements nest (a list's items
+  in the list, a dialog's content in the dialog: [L-040](#l-040-the-semantics-tree-is-flat)), and
+  in milestone 970 the demo's task list was operated by ear with Narrator in Edge. What is left:
+  no other screen reader was heard, Firefox was driven at the DOM level only, Safari was not
+  driven, and no phone was used. A custom action (a row's Archive) has no web equivalent and is
+  not offered.
 - **Workaround:** None.
 - **Evidence:** [#18](https://github.com/frus-rs/frus/issues/18),
   [docs/milestone-564.md](docs/milestone-564.md),
   [docs/milestone-845.md](docs/milestone-845.md),
   [docs/milestone-848.md](docs/milestone-848.md),
-  [docs/milestone-711.md](docs/milestone-711.md)
+  [docs/milestone-711.md](docs/milestone-711.md),
+  [docs/milestone-970.md](docs/milestone-970.md)
 
 ## Widgets and application structure
 
@@ -748,12 +819,15 @@ as welcome. A real use case is the best argument for moving an entry up.
 
 - **Area:** widgets
 - **Platforms:** All
-- **Status:** open
-- **What you hit:** `GoRouter` matches string patterns, so a misspelled location compiles and
-  fails when it is opened, and parameters come back as strings to parse. Fluent messages are
-  looked up by string key: a typo or a missing translation shows up on screen, in one locale.
-- **Workaround:** Keep locations and keys in constants, and test each locale's screens.
-- **Evidence:** [#223](https://github.com/frus-rs/frus/issues/223)
+- **Status:** fixed in 0.6.0
+- **What you hit:** Up to 0.5.0, `GoRouter` matched string patterns only, so a misspelled location
+  compiled and failed when it was opened, and Fluent messages were looked up by string key. Since
+  milestone 826 `#[derive(Routes)]` makes an enum the application's routes, their parameters
+  typed, and `messages!` writes one function per message, so a missing translation or a wrong
+  argument is a compile error. Strings keep working, and are still checked at run time.
+- **Workaround:** None needed: use `#[derive(Routes)]` and `messages!`.
+- **Evidence:** [#223](https://github.com/frus-rs/frus/issues/223),
+  [docs/milestone-826.md](docs/milestone-826.md)
 
 ### L-045 A router shell inside another shell's branch panics
 
@@ -772,19 +846,27 @@ as welcome. A real use case is the best argument for moving an entry up.
   [docs/milestone-851.md](docs/milestone-851.md),
   [crates/frus-widgets/src/router.rs](crates/frus-widgets/src/router.rs)
 
-### L-046 Only a few widgets have an Apple-style look
+### L-046 Some widgets have no Apple-style look
 
 - **Area:** widgets
 - **Platforms:** iOS, macOS
 - **Status:** partial
-- **What you hit:** There are Apple-style colours, a theme, and seven widgets (button, switch,
-  navigation bar, tab bar, alert, action sheet, activity indicator), and scrolling, page
-  transitions and the back swipe follow the platform. The other controls (checkbox, radio,
-  slider, pickers…) have no Apple-style counterpart and no adaptive constructor; the large
-  title does not collapse on scroll.
+- **What you hit:** There are Apple-style colours, a theme, and about thirty widgets: buttons,
+  switch, slider, checkbox, radio, text and search fields, pickers, lists, forms, menus, segmented
+  controls, scrollbar, navigation bars (the large title collapses on scroll), alert, action sheet
+  and activity indicators. Scrolling, page transitions and the back swipe follow the platform. The
+  other widgets (chips, data tables, navigation rails…) keep the Material look, and only some of
+  the Apple-style ones have an adaptive constructor that picks the look from the platform.
 - **Workaround:** Style the controls through their themes.
 - **Evidence:** [#50](https://github.com/frus-rs/frus/issues/50),
-  [docs/milestone-812.md](docs/milestone-812.md)
+  [docs/milestone-812.md](docs/milestone-812.md),
+  [docs/milestone-913.md](docs/milestone-913.md),
+  [docs/milestone-914.md](docs/milestone-914.md),
+  [docs/milestone-916.md](docs/milestone-916.md),
+  [docs/milestone-990.md](docs/milestone-990.md),
+  [docs/milestone-992.md](docs/milestone-992.md),
+  [docs/milestone-995.md](docs/milestone-995.md),
+  [docs/milestone-1002.md](docs/milestone-1002.md)
 
 ### L-047 A data table's cell label stays on one line
 
@@ -833,18 +915,18 @@ as welcome. A real use case is the best argument for moving an entry up.
 
 ## Tooling and hot reload
 
-### L-049 Hot reload has run end to end on Windows only
+### L-049 Hot reload was never tried on macOS
 
 - **Area:** tooling
-- **Platforms:** Linux, macOS
+- **Platforms:** macOS
 - **Status:** partial
-- **What you hit:** `frus run` patches changes into the running application on Windows, Android
-  and the web. On Linux the engine needs OpenSSL's headers and the full run was not seen; on
-  macOS it was never tried.
-- **Workaround:** `frus run --no-hot` restarts on every change instead; please report what you
-  see on #288.
+- **What you hit:** `frus run` patches changes into the running application on Windows, Linux
+  (since milestone 981), Android and the web. On macOS it was never tried.
+- **Workaround:** `frus run --no-hot` restarts on every change instead; please report what you see
+  on #288.
 - **Evidence:** [#288](https://github.com/frus-rs/frus/issues/288),
-  [docs/milestone-677.md](docs/milestone-677.md)
+  [docs/milestone-677.md](docs/milestone-677.md),
+  [docs/milestone-981.md](docs/milestone-981.md)
 
 ### L-050 A hot patch cannot change the shape of live state
 
