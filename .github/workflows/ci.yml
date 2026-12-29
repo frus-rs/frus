@@ -193,13 +193,16 @@ jobs:
 
       # Bluetooth on Linux (milestone 1027): against a BlueZ made for the tests, on a bus of
       # their own. They need the bus's program, so they are ignored elsewhere.
-      - name: Bluetooth and the owner's check on Linux
+      - name: Bluetooth, the owner's check and passkeys on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y --no-install-recommends dbus
           cargo --config ci/cargo.toml test -p frus-shell --features ble --lib -- --ignored bluez
           # Checking the device's owner (milestone 1028), the same way.
           cargo --config ci/cargo.toml test -p frus-shell --features ble --lib -- --ignored owner_
+          # Passkeys (milestone 1029): security keys made for the tests, through the real libfido2.
+          sudo apt-get install -y --no-install-recommends libfido2-1
+          cargo --config ci/cargo.toml test -p frus-shell --features ble,passkeys --lib -- --ignored passkeys_linux
 
       # The clippy job compiles every target of the workspace on Linux, and the GPU job runs
       # the GPU crates' tests there. Nothing else compiles them on these two.

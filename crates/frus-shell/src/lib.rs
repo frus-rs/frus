@@ -90,11 +90,14 @@ mod autofill;
 #[cfg(any(feature = "auth", feature = "passkeys"))]
 mod base64url;
 // The build mode, the flavor, the version and the build-time values (milestone 790).
+// The buses of a Linux desktop, and the notification a check waits with (milestone 1029).
 /// A field's caret through text that mixes directions, through the shell (milestone 747).
 #[cfg(all(test, desktop))]
 mod bidi_caret_tests;
 mod build_info;
 mod cache_dir;
+#[cfg(all(unix, desktop, not(target_os = "macos")))]
+mod desktop_bus;
 // Adding an event to the calendar (milestone 936).
 pub mod calendar;
 #[cfg(feature = "camera")]
@@ -212,12 +215,18 @@ mod ble_windows;
 // Passkeys: creating one and signing in with it (feature `passkeys`, milestone 938).
 #[cfg(all(android, feature = "passkeys"))]
 mod android_passkeys;
+#[cfg(all(unix, desktop, not(target_os = "macos"), feature = "passkeys"))]
+mod fido2;
 #[cfg(feature = "passkeys")]
 pub mod passkeys;
+#[cfg(all(unix, desktop, not(target_os = "macos"), feature = "passkeys"))]
+mod passkeys_linux;
 #[cfg(all(web, feature = "passkeys"))]
 mod passkeys_web;
 #[cfg(all(windows, feature = "passkeys"))]
 mod passkeys_windows;
+#[cfg(all(unix, desktop, not(target_os = "macos"), feature = "passkeys"))]
+mod prompt_linux;
 // Codes that arrive by SMS (features `sms-token` and `sms-code`, milestones 1022 and
 // 1023).
 #[cfg(feature = "sms-token")]

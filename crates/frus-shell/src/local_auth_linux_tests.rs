@@ -9,6 +9,7 @@
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::MutexGuard;
 
 use zbus5::object_server::SignalEmitter;
 use zbus5::zvariant::{ObjectPath, OwnedValue};
@@ -17,14 +18,8 @@ use zbus5 as zbus;
 use zbus5::{fdo, interface};
 
 use super::*;
+use crate::desktop_bus::{BUS, NOTIFICATIONS, NOTIFICATIONS_PATH, TEST_ADDRESS, TEST_TURN};
 use crate::local_auth;
-
-static ADDRESS: Mutex<Option<String>> = Mutex::new(None);
-static TURN: Mutex<()> = Mutex::new(());
-
-pub(super) fn address() -> Option<String> {
-    lock(&ADDRESS).clone()
-}
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -261,7 +256,7 @@ struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        *lock(&ADDRESS) = None;
+        *lock(&TEST_ADDRESS) = None;
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }
@@ -269,7 +264,7 @@ impl Drop for World {
 
 impl World {
     fn new(setup: Setup) -> World {
-        let turn = lock(&TURN);
+        let turn = lock(&TEST_TURN);
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -279,7 +274,7 @@ impl World {
         std::io::BufReader::new(daemon.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        *lock(&ADDRESS) = Some(address.trim().to_string());
+        *lock(&TEST_ADDRESS) = Some(address.trim().to_string());
         let log = Log::default();
         let service = async_io::block_on(async {
             let service = system().await.unwrap();
