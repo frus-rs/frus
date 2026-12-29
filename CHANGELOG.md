@@ -68,6 +68,13 @@ any release may break.
   is shorter now.
 - **An app bar's glyphs follow its `foreground`** (J1038): the arrow back, the menu button and the
   actions, not the title alone. With no foreground, the leading glyph is the scheme's `on_surface`.
+- **Fixed: on Android, a video filmed upright was played lying down** (J1039). The turn a phone
+  writes in its videos is followed, as on the other platforms.
+- **On Android, a video shows its first picture before it plays** (J1039), where it was black.
+- **The status bar's icons are read on the app bar's `background`** (J1039), whatever the theme is:
+  light over a black bar. An `AnnotatedRegion` still decides.
+- **Fixed: `AnnotatedRegion`, `PreferredOrientations` and `SensitiveContent` have their child's box**
+  (J1039). A child as wide as a share of its parent came out with no width in them.
 - **Pictures from the device's files and from memory** (J1036). `Image::file(path)` shows a file
   of the device, and `Image::bytes` a picture whose bytes the application holds (`ImageBytes`): one
   the camera has just taken, or one picked in a browser. They are read, decoded at the size they

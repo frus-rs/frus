@@ -573,4 +573,48 @@ mod tests {
             "released with the player"
         );
     }
+
+    /// A phone's video, stored lying down, stands up. Run by hand, as the test above.
+    #[test]
+    #[ignore]
+    fn media_engine_turns_a_video_as_it_asks() {
+        use super::super::trial;
+        let first = |clip| {
+            let sink = Sink::new();
+            let _player = open(&DataSource::Asset(clip), sink.clone()).expect("opened");
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut open = None;
+            while Instant::now() < deadline {
+                if let std::task::Poll::Ready(events) = sink.poll_take(&mut cx) {
+                    for event in events {
+                        if let Event::Ready {
+                            width,
+                            height,
+                            texture,
+                            ..
+                        } = event
+                        {
+                            open = Some((width, height, texture.expect("pictures")));
+                        }
+                    }
+                }
+                if let Some((width, height, texture)) = open {
+                    if let Some(frame) = frus_widgets::textures().latest(texture) {
+                        let pixels = frame.plane(0).expect("its pixels").data;
+                        let green = pixels.iter().skip(1).step_by(4).copied().collect();
+                        return (width, height, green);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no picture");
+        };
+        let (width, height, upright): (u32, u32, Vec<u8>) = first(trial::CLIP);
+        assert_eq!((width, height), (320, 240));
+        let (width, height, turned) = first(trial::turned_clip());
+        assert_eq!((width, height), (240, 320));
+        let far = trial::distance(&upright, &turned, 320, 240);
+        assert!(far < 6.0, "{far}");
+    }
 }

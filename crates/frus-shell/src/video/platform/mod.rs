@@ -112,6 +112,44 @@ pub(crate) fn asset_file(bytes: &'static [u8]) -> Result<std::path::PathBuf, Vid
     Ok(path)
 }
 
+/// What the players are tried with.
+#[cfg(all(test, any(target_os = "linux", windows)))]
+pub(crate) mod trial {
+    pub(crate) static CLIP: &[u8] = include_bytes!("../../../../frus-demo/assets/texture-demo.mp4");
+
+    /// The demo's clip, saying as a phone's does that it is to be turned a quarter clockwise.
+    pub(crate) fn turned_clip() -> &'static [u8] {
+        let mut clip = CLIP.to_vec();
+        let mut at = 0;
+        while let Some(next) = clip[at..].windows(4).position(|w| w == b"tkhd") {
+            at += next + 4;
+            // The matrix comes before the width and the height, which a sound has none of.
+            let matrix = at + if clip[at] == 1 { 52 } else { 40 };
+            if clip[matrix + 36..matrix + 40] != [0; 4] {
+                let turn: [i32; 9] = [0, 0x1_0000, 0, -0x1_0000, 0, 0, 0, 0, 0x4000_0000];
+                for (i, n) in turn.iter().enumerate() {
+                    clip[matrix + i * 4..][..4].copy_from_slice(&n.to_be_bytes());
+                }
+            }
+        }
+        assert_ne!(clip, CLIP);
+        clip.leak()
+    }
+
+    /// How far `turned` is, on average, from `upright` turned a quarter clockwise: one byte a
+    /// pixel, `width` and `height` being `upright`'s.
+    pub(crate) fn distance(upright: &[u8], turned: &[u8], width: usize, height: usize) -> f64 {
+        let mut sum = 0.0;
+        for y in 0..height {
+            for x in 0..width {
+                let there = turned[x * height + (height - 1 - y)];
+                sum += f64::from(upright[y * width + x].abs_diff(there));
+            }
+        }
+        sum / (width * height) as f64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

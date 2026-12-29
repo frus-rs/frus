@@ -16,7 +16,7 @@
 //! call clears the exception it left.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use jni::sys::{jint, jlong};
 use jni::{JNIEnv, JavaVM};
 
 use crate::{SurfaceFormat, TextureSurface};
-use frus_widgets::YuvColorSpace;
+use frus_widgets::{FrameOrientation, YuvColorSpace};
 
 use super::super::controller::{DataSource, DurationRange, Event, Player, Sink, VideoError};
 
@@ -58,6 +58,8 @@ static HANDLE: OnceLock<Option<Handle>> = OnceLock::new();
 struct Shared {
     sink: Arc<Sink>,
     duration: AtomicU64,
+    /// Quarter turns, clockwise, that stand its pictures upright.
+    turns: AtomicU32,
     surface: Mutex<Option<TextureSurface>>,
 }
 
@@ -197,6 +199,7 @@ pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Playe
     let shared = Arc::new(Shared {
         sink,
         duration: AtomicU64::new(0),
+        turns: AtomicU32::new(0),
         surface: Mutex::new(None),
     });
     // Known before the Java half can report anything.
@@ -329,6 +332,7 @@ const DOWNLOADED: jint = 4;
 const WAITING: jint = 5;
 const END: jint = 6;
 const ERROR: jint = 7;
+const TURN: jint = 8;
 
 /// `FrusVideo.nativeEvent(long, int, long, long)`, on the main thread.
 extern "system" fn native_event(
@@ -375,9 +379,27 @@ extern "system" fn native_event(
         }
         WAITING => clip.sink.send(Event::Buffering(a != 0)),
         END => clip.sink.send(Event::Completed),
+        TURN => {
+            clip.turns
+                .store((a.rem_euclid(360) / 90) as u32, Ordering::Relaxed);
+            // Known late: the pictures from here on.
+            if let Ok(surface) = clip.surface.lock() {
+                if let Some(surface) = surface.as_ref() {
+                    turn(surface, &clip);
+                }
+            }
+        }
         ERROR => clip.sink.send(Event::Error(error_text(a as i32, b as i32))),
         _ => {}
     }
+}
+
+/// The surface's reader gives the pictures as they are stored: the texture turns them.
+fn turn(surface: &TextureSurface, clip: &Shared) {
+    let turns = clip.turns.load(Ordering::Relaxed);
+    surface
+        .texture()
+        .set_orientation(FrameOrientation::new(turns as i32, false));
 }
 
 /// Makes the clip's texture surface at the picture's size and gives it to the player.
@@ -396,6 +418,7 @@ fn attach_surface(
             return None;
         }
     };
+    turn(&surface, clip);
     // High-definition video is BT.709, standard-definition BT.601.
     surface.set_color_space(if height >= 720 {
         YuvColorSpace::Bt709Limited

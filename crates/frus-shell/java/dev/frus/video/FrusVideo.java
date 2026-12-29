@@ -1,6 +1,8 @@
 package dev.frus.video;
 
 import android.media.AudioAttributes;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.os.Build;
@@ -20,7 +22,11 @@ import android.view.Surface;
  *
  * <p>Event kinds: 1 open (a = duration in ms, b = width << 32 | height), 2 size (a = width,
  * b = height), 3 position (a = ms), 4 downloaded (a = percent), 5 waiting (a = 1 or 0),
- * 6 end, 7 error (a = what, b = extra).
+ * 6 end, 7 error (a = what, b = extra), 8 how the pictures are turned (a = degrees, clockwise).
+ *
+ * <p>A phone films upright by turning nothing and saying so in the file. The size this player
+ * gives is the turned one, but the pictures reach the surface as they were stored, with a
+ * transform the surface's reader is not told: the turn is read from the file (milestone 1039).
  */
 public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         MediaPlayer.OnCompletionListener, MediaPlayer.OnErrorListener,
@@ -35,6 +41,10 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
     static final int WAITING = 5;
     static final int END = 6;
     static final int ERROR = 7;
+    static final int TURN = 8;
+
+    /** How long a clip that is ready waits to know how it is turned. */
+    private static final long TURN_WAIT_MS = 1000;
 
     private final long handle;
     private final MediaPlayer player = new MediaPlayer();
@@ -43,6 +53,20 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
     private boolean prepared;
     private boolean playing;
     private float speed = 1f;
+    /** How the clip is turned is known, or it was waited for long enough. */
+    private boolean turnKnown;
+    /** The clip was said to be open. */
+    private boolean announced;
+    /** It was told to play or to go somewhere. */
+    private boolean moved;
+
+    private final Runnable waitedEnough = new Runnable() {
+        @Override
+        public void run() {
+            turnKnown = true;
+            announce();
+        }
+    };
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -90,7 +114,50 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
             p.release();
             throw e;
         }
+        video.readTurn(source);
         return video;
+    }
+
+    /** Reads how the pictures are turned, on a thread of its own: the source may be far. */
+    private void readTurn(final String source) {
+        new Thread("frus-video-turn") {
+            @Override
+            public void run() {
+                final int degrees = turnOf(source);
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (released) {
+                            return;
+                        }
+                        nativeEvent(handle, TURN, degrees, 0);
+                        turnKnown = true;
+                        announce();
+                    }
+                });
+            }
+        }.start();
+    }
+
+    /** 0, 90, 180 or 270; 0 too for a source that cannot be read this way (a playlist). */
+    private static int turnOf(String source) {
+        MediaExtractor file = new MediaExtractor();
+        try {
+            file.setDataSource(source);
+            for (int i = 0; i < file.getTrackCount(); i++) {
+                MediaFormat track = file.getTrackFormat(i);
+                String mime = track.getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")
+                        && track.containsKey(MediaFormat.KEY_ROTATION)) {
+                    return track.getInteger(MediaFormat.KEY_ROTATION);
+                }
+            }
+        } catch (Exception e) {
+            Log.d(TAG, "how the video is turned is unknown: " + e);
+        } finally {
+            file.release();
+        }
+        return 0;
     }
 
     /** Where the pictures go. */
@@ -104,6 +171,7 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         if (released || !prepared) {
             return;
         }
+        moved = true;
         player.start();
         if (speed != 1f) {
             applySpeed();
@@ -129,6 +197,7 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         if (released || !prepared) {
             return;
         }
+        moved = true;
         if (Build.VERSION.SDK_INT >= 26) {
             player.seekTo(ms, MediaPlayer.SEEK_CLOSEST);
         } else {
@@ -179,27 +248,52 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
             playing = false;
         }
         main.removeCallbacks(tick);
+        main.removeCallbacks(waitedEnough);
         player.release();
     }
 
     @Override
     public void onPrepared(MediaPlayer mp) {
-        long duration;
-        long size;
         synchronized (this) {
             if (released) {
                 return;
             }
             prepared = true;
-            duration = Math.max(0, mp.getDuration());
-            size = ((long) mp.getVideoWidth() << 32) | (mp.getVideoHeight() & 0xffffffffL);
+            // A sound has nothing to turn.
+            turnKnown |= mp.getVideoWidth() == 0;
         }
-        nativeEvent(handle, OPEN, duration, size);
+        main.postDelayed(waitedEnough, TURN_WAIT_MS);
+        announce();
+    }
+
+    /** Says that the clip is open, once it is and how it is turned is known. Main thread. */
+    private void announce() {
+        long duration;
+        int width;
+        int height;
+        synchronized (this) {
+            if (released || announced || !prepared || !turnKnown) {
+                return;
+            }
+            announced = true;
+            duration = Math.max(0, player.getDuration());
+            width = player.getVideoWidth();
+            height = player.getVideoHeight();
+        }
+        main.removeCallbacks(waitedEnough);
+        nativeEvent(handle, OPEN, duration, ((long) width << 32) | (height & 0xffffffffL));
+        // The pictures have somewhere to go now. This player draws none before it plays,
+        // unless it is sent somewhere: the first one is asked for. A live stream has none.
+        synchronized (this) {
+            if (!released && !moved && width > 0 && duration > 0) {
+                player.seekTo(0);
+            }
+        }
     }
 
     @Override
     public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
-        if (!released && prepared && width > 0 && height > 0) {
+        if (!released && announced && width > 0 && height > 0) {
             nativeEvent(handle, SIZE, width, height);
         }
     }
