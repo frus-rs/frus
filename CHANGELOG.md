@@ -57,6 +57,13 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **A plugin names a vendor's Android library** (J1031). `maven = ["group:name:version"]` in a
+  plugin's Android table fetches the library with all it depends on, without Gradle, and cuts its
+  code to what is used; `repositories` adds a repository of the vendor's. With one of Firebase's
+  libraries, the application's `google-services.json` goes into its package.
+- **Fixed: `with_env` gives the activity on Android** (J1031). It gave the `Application`, so a
+  debug build with a Java plugin ended at the plugin's first call, and `getActivity()` was not an
+  activity. `run_on_main_thread` too.
 - **The sensors on Linux** (J1030). `frus::sensors` reads the accelerometer, the gyroscope, the
   magnetometer, the barometer and the step counter of tablets and folding laptops from the
   kernel, turned to the screen's axes. It answered `Unsupported`.

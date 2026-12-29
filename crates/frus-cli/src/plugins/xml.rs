@@ -94,6 +94,10 @@ impl Reader<'_> {
             if rest.starts_with("<!--") {
                 let end = rest.find("-->").ok_or("a comment is never closed")?;
                 self.at += end + 3;
+            } else if rest.starts_with("<![CDATA[") {
+                // Text, whatever it looks like.
+                let end = rest.find("]]>").ok_or("a CDATA section is never closed")?;
+                self.at += end + 3;
             } else if rest.starts_with("<?") || rest.starts_with("<!") {
                 let end = rest.find('>').ok_or("a declaration is never closed")?;
                 self.at += end + 1;
@@ -221,6 +225,16 @@ mod tests {
             a.canonical(),
             r#"<service android:exported="false" android:name="a.B"/>"#
         );
+    }
+
+    #[test]
+    fn what_a_cdata_section_holds_is_text() {
+        let a = one("<a><![CDATA[ <b> & </c> > ]]><d/></a>").unwrap();
+        assert_eq!(a.children.len(), 1);
+        assert_eq!(a.children[0].name, "d");
+        assert!(one("<a><![CDATA[ </a>")
+            .unwrap_err()
+            .contains("never closed"));
     }
 
     #[test]

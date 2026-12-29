@@ -68,6 +68,14 @@ pub(crate) fn first_in_process(app: &AndroidApp) -> bool {
     first
 }
 
+/// The activity that runs the loop, `None` before there is one.
+pub(crate) fn running_activity() -> Option<AndroidApp> {
+    RUNNING_ACTIVITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// Hands the window links are woken through — or takes it away, with the surface.
 pub(crate) fn set_window(window: Option<Arc<Window>>) {
     *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = window;
@@ -116,11 +124,7 @@ pub(crate) fn hand_over(app: &AndroidApp) {
     if let Some(link) = link {
         queue_link(link);
     }
-    let running = RUNNING_ACTIVITY
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if let Some(running) = running {
+    if let Some(running) = running_activity() {
         bring_forward(app, &running);
     }
     wake();
