@@ -390,19 +390,18 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Evidence:** [docs/guide/plugins.md](docs/guide/plugins.md),
   [docs/guide/textures.md](docs/guide/textures.md)
 
-### L-058 The camera records no video
+### L-058 Videos are recorded, not edited
 
 - **Area:** platform: services
 - **Platforms:** All
-- **Status:** open
-- **What you hit:** `CameraController` gives the preview, pictures and the raw frames, but writes
-  no video file, and nothing edits, trims or encodes one. Sound alone is recorded
-  (`AudioRecorder`).
-- **Workaround:** Encode the frames of `start_image_stream` yourself, or bring the platform's
-  recorder with a plugin.
+- **Status:** partial
+- **What you hit:** The camera records videos with sound on Android, Windows, Linux and the web
+  (`CameraController::start_video_recording`), not on macOS and iOS, which have no camera yet.
+  Nothing trims, joins, filters or compresses a video afterwards.
+- **Workaround:** Pause and resume the recording to leave a stretch out; choose the size and the
+  bit rate before filming. To edit, bring the platform's own tools with a plugin.
 - **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),
-  [docs/guide/audio.md](docs/guide/audio.md),
-  [crates/frus-shell/src/camera.rs](crates/frus-shell/src/camera.rs)
+  [crates/frus-shell/src/camera_recorder.rs](crates/frus-shell/src/camera_recorder.rs)
 
 
 ## Native views and web views

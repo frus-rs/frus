@@ -283,6 +283,11 @@ mod audio;
 // Recording from the microphone (feature `audio`, milestone 903).
 #[cfg(feature = "audio")]
 mod audio_recorder;
+// What the sound's recorder and the camera's share (milestone 1035).
+#[cfg(all(web, any(feature = "audio", feature = "video-recording")))]
+mod js_calls;
+#[cfg(any(feature = "audio", feature = "video-recording"))]
+mod record_clock;
 // Picking files and photos everywhere (feature `file-picker`, milestone 907).
 #[cfg(all(feature = "file-picker", target_os = "android"))]
 mod android_picker;
@@ -414,6 +419,9 @@ pub use camera::{
     CameraImageFormat, CameraLensDirection, CameraPlane, CameraPreview, FlashMode, Picture,
     ResolutionPreset,
 };
+/// Recording videos (feature `video-recording`, milestone 1035).
+#[cfg(feature = "video-recording")]
+pub use camera::{VideoRecordConfig, VideoRecording};
 pub use command::Command;
 pub use data_dir::app_data_dir;
 #[cfg(all(desktop, feature = "file-dialogs"))]

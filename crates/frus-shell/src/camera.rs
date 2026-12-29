@@ -41,6 +41,9 @@
 //!   flash, zoom or focus, as on Windows.
 //! - **macOS, iOS**: not yet; everything answers [`CameraError::Unsupported`].
 //!
+//! With the `video-recording` feature it records videos too
+//! (`CameraController::start_video_recording`, milestone 1035).
+//!
 //! Nothing runs while no camera is open: no thread, no texture, no timer.
 
 use std::fmt;
@@ -61,6 +64,11 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "camera_linux.rs"]
 mod platform;
+#[cfg(feature = "video-recording")]
+#[path = "camera_recorder.rs"]
+mod recorder;
+#[cfg(feature = "video-recording")]
+pub use recorder::{VideoRecordConfig, VideoRecording};
 #[cfg(not(any(android, windows, web, target_os = "linux")))]
 mod platform {
     //! No camera here yet.
@@ -203,6 +211,17 @@ pub enum CameraError {
     NotInitialized,
     /// The platform refused, with its reason.
     Platform(String),
+    /// The person did not allow the microphone, for a video with sound; the status says whether
+    /// asking again can help.
+    MicrophoneDenied(crate::PermissionStatus),
+    /// The device has no microphone, or none is free, for a video with sound.
+    NoMicrophone,
+    /// A video is already being recorded with this camera.
+    AlreadyRecording,
+    /// No video is being recorded.
+    NotRecording,
+    /// The recording was stopped before the camera gave any picture.
+    NothingRecorded,
 }
 
 impl fmt::Display for CameraError {
@@ -215,6 +234,13 @@ impl fmt::Display for CameraError {
             CameraError::NotFound => f.write_str("no such camera"),
             CameraError::NotInitialized => f.write_str("the camera is not initialized"),
             CameraError::Platform(why) => f.write_str(why),
+            CameraError::MicrophoneDenied(status) => {
+                write!(f, "the microphone permission was not granted ({status:?})")
+            }
+            CameraError::NoMicrophone => f.write_str("no microphone is available"),
+            CameraError::AlreadyRecording => f.write_str("a video is already being recorded"),
+            CameraError::NotRecording => f.write_str("no video is being recorded"),
+            CameraError::NothingRecorded => f.write_str("nothing was recorded"),
         }
     }
 }
@@ -364,23 +390,46 @@ impl Default for Settings {
 
 type StreamFn = Box<dyn FnMut(&CameraImage<'_>) + Send>;
 
-/// Where a session hands its frames: the image stream, when one is listening.
+/// Where a session hands its frames: the image stream when one is listening, and the
+/// recording going on.
 #[derive(Default)]
 pub(crate) struct Sink {
     listening: AtomicBool,
     stream: Mutex<Option<StreamFn>>,
+    #[cfg(all(feature = "video-recording", not(web)))]
+    recording: AtomicBool,
+    #[cfg(all(feature = "video-recording", not(web)))]
+    recorder: Mutex<Option<Arc<recorder::Active>>>,
 }
 
 impl Sink {
     /// Whether anything wants the frames: the backends skip reading them otherwise.
+    #[cfg_attr(not(android), allow(dead_code))]
     pub(crate) fn wants_frames(&self) -> bool {
+        #[cfg(all(feature = "video-recording", not(web)))]
+        if self.recording.load(Ordering::Acquire) {
+            return true;
+        }
         self.listening.load(Ordering::Acquire)
     }
 
-    /// Hands `image` to the image stream.
+    /// Gives the frames to a recording, or no longer. Waits for the frame being written.
+    #[cfg(all(feature = "video-recording", not(web)))]
+    fn record(&self, recorder: Option<Arc<recorder::Active>>) {
+        self.recording.store(recorder.is_some(), Ordering::Release);
+        *lock(&self.recorder) = recorder;
+    }
+
+    /// Hands `image` to the recording and the image stream.
     #[cfg_attr(not(any(android, windows, web, target_os = "linux")), allow(dead_code))]
     pub(crate) fn deliver(&self, image: &CameraImage<'_>) {
-        if !self.wants_frames() {
+        #[cfg(all(feature = "video-recording", not(web)))]
+        if self.recording.load(Ordering::Acquire) {
+            if let Some(recorder) = lock(&self.recorder).as_ref() {
+                recorder.frame(image);
+            }
+        }
+        if !self.listening.load(Ordering::Acquire) {
             return;
         }
         if let Ok(mut stream) = self.stream.lock() {
@@ -427,6 +476,8 @@ struct Inner {
     suspended: AtomicBool,
     /// Whether pictures are taken: a scanner's camera opens no JPEG stream.
     stills: AtomicBool,
+    #[cfg(feature = "video-recording")]
+    recording: Mutex<recorder::Slot>,
 }
 
 impl fmt::Debug for CameraController {
@@ -469,6 +520,8 @@ impl CameraController {
                 sink: Arc::default(),
                 suspended: AtomicBool::new(false),
                 stills: AtomicBool::new(true),
+                #[cfg(feature = "video-recording")]
+                recording: Mutex::default(),
             }),
         }
     }
@@ -584,7 +637,7 @@ impl CameraController {
 
     /// Whether an image stream is listening.
     pub fn is_streaming_images(&self) -> bool {
-        self.inner.sink.wants_frames()
+        self.inner.sink.listening.load(Ordering::Acquire)
     }
 
     /// The flash mode set.
@@ -641,7 +694,17 @@ impl CameraController {
     }
 
     /// Switches to another camera — the front one, say — keeping the preview's texture.
+    ///
+    /// A video being recorded goes on with the new camera, in the same file; not in a browser,
+    /// whose recorder keeps to one camera: there this answers [`CameraError::Unsupported`]
+    /// until the recording is stopped.
     pub async fn set_description(&self, description: CameraDescription) -> Result<(), CameraError> {
+        #[cfg(all(feature = "video-recording", web))]
+        if self.is_recording_video() {
+            return Err(CameraError::Unsupported(
+                "a browser records one camera: stop the recording first",
+            ));
+        }
         *lock(&self.inner.description) = description;
         {
             let mut settings = lock(&self.inner.settings);
@@ -650,6 +713,10 @@ impl CameraController {
         }
         if self.is_initialized() {
             self.inner.close_session();
+            #[cfg(all(feature = "video-recording", not(web)))]
+            if let Some(recorder) = lock(&self.inner.sink.recorder).as_ref() {
+                recorder.camera_changed();
+            }
             self.open().await
         } else {
             Ok(())
@@ -661,6 +728,8 @@ impl CameraController {
     ///
     /// [`resume_preview`]: Self::resume_preview
     pub fn pause_preview(&self) {
+        #[cfg(feature = "video-recording")]
+        self.inner.end_recording();
         self.inner.close_session();
     }
 
@@ -758,6 +827,8 @@ impl Inner {
         allow(clippy::drop_non_drop)
     )]
     fn close(&self) {
+        #[cfg(feature = "video-recording")]
+        self.end_recording();
         self.close_session();
         let preview = lock(&self.preview).take();
         drop(preview);
@@ -891,16 +962,22 @@ pub(crate) fn nv12_to_jpeg(y: &[u8], uv: &[u8], width: u32, height: u32, pitch: 
     out
 }
 
-/// Saves a picture's bytes in the cache folder's `camera` folder; `None` where there is no
-/// disk, or when it cannot be written (the bytes are still handed back).
-fn save_picture(bytes: &[u8]) -> Option<std::path::PathBuf> {
+/// A new file's path in the cache folder's `camera` folder; `None` where there is no disk.
+fn cache_file(kind: &str, extension: &str) -> Option<std::path::PathBuf> {
+    // First: a page has no disk, and no `std` clock to ask below.
     let folder = crate::cache_dir::app_cache_dir()?.join("camera");
-    std::fs::create_dir_all(&folder).ok()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or_default();
-    let path = folder.join(format!("CAP_{stamp}.jpg"));
+    Some(folder.join(format!("{kind}_{stamp}.{extension}")))
+}
+
+/// Saves a picture's bytes in the cache folder; `None` where there is no disk, or when it
+/// cannot be written (the bytes are still handed back).
+fn save_picture(bytes: &[u8]) -> Option<std::path::PathBuf> {
+    let path = cache_file("CAP", "jpg")?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
     match std::fs::write(&path, bytes) {
         Ok(()) => Some(path),
         Err(err) => {
@@ -941,6 +1018,8 @@ pub(crate) fn lifecycle(resumed: bool) {
         if !resumed {
             if lock(&inner.session).is_some() {
                 log::info!("camera: closed while the application is in the background");
+                #[cfg(feature = "video-recording")]
+                inner.end_recording();
                 inner.close_session();
                 inner.suspended.store(true, Ordering::Release);
             }

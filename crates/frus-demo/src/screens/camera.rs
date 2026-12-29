@@ -2,7 +2,7 @@
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
 //! The camera screen (milestone 798): the preview, a picture, the torch, the zoom and the
-//! other camera; and a code scanner.
+//! other camera; a video, recorded then played (milestone 1035); and a code scanner.
 //!
 //! The camera opens when the screen does (asking for the permission the first time) and
 //! closes when it is left, or when the scanner takes over: the scanner opens a camera of its
@@ -10,8 +10,9 @@
 
 use crate::prelude::*;
 use frus_shell::{
-    available_cameras, BarcodeCapture, CameraController, CameraLensDirection, CameraPreview,
-    FlashMode, ResolutionPreset, Scanner,
+    available_cameras, BarcodeCapture, CameraController, CameraError, CameraLensDirection,
+    CameraPreview, FlashMode, ResolutionPreset, Scanner, VideoControls, VideoPlayer,
+    VideoPlayerController, VideoRecordConfig,
 };
 use frus_widgets::{column, row, Button, StateHandle};
 
@@ -33,8 +34,43 @@ pub(crate) struct CameraState {
     camera: Option<CameraController>,
     status: String,
     picture: Option<(ImageHandle, String)>,
+    video: Option<VideoPlayerController>,
     scanned: Option<String>,
     scans: u32,
+}
+
+/// Starts a video, without its sound where the person keeps the microphone.
+async fn record(camera: &CameraController) -> Result<(), CameraError> {
+    match camera.start_video_recording().await {
+        Err(CameraError::MicrophoneDenied(_) | CameraError::NoMicrophone) => {
+            let silent = VideoRecordConfig {
+                audio: false,
+                ..Default::default()
+            };
+            camera.start_video_recording_with(silent).await
+        }
+        started => started,
+    }
+}
+
+/// Stops the video, and opens it to be played.
+async fn stop(camera: &CameraController) -> Result<(String, VideoPlayerController), String> {
+    let video = camera
+        .stop_video_recording()
+        .await
+        .map_err(|err| err.to_string())?;
+    let player = video.player();
+    player.initialize().await.map_err(|err| err.to_string())?;
+    let about = format!(
+        "{:.1} s of {}{}",
+        video.duration().as_secs_f32(),
+        video.mime_type(),
+        video
+            .path()
+            .map(|p| format!(", {}", p.display()))
+            .unwrap_or_default()
+    );
+    Ok((about, player))
 }
 
 impl StatefulWidget for CameraPage {
@@ -241,8 +277,43 @@ impl State for CameraState {
                     }
                 })
             };
+            let film = handle.async_callback({
+                let camera = camera.clone();
+                move |state| {
+                    let camera = camera.clone();
+                    async move {
+                        if camera.is_recording_video() {
+                            let stopped = stop(&camera).await;
+                            state.set_state(|s| match stopped {
+                                Ok((about, player)) => {
+                                    s.status = about;
+                                    s.video = Some(player);
+                                }
+                                Err(err) => s.status = err,
+                            });
+                        } else {
+                            state.set_state(|s| s.video = None);
+                            let started = record(&camera).await;
+                            state.set_state(|s| {
+                                s.status = match started {
+                                    Ok(()) => "Recording a video".into(),
+                                    Err(err) => err.to_string(),
+                                }
+                            });
+                        }
+                    }
+                }
+            });
             controls = controls
                 .child(Button::new("Take a picture").on_press(shoot))
+                .child(
+                    Button::new(if camera.is_recording_video() {
+                        "Stop the video"
+                    } else {
+                        "Record a video"
+                    })
+                    .on_press(film),
+                )
                 .child(
                     Button::new("Torch")
                         .variant(Variant::Outlined)
@@ -296,6 +367,15 @@ impl State for CameraState {
                 ]
                 .gap(8.0),
             );
+        }
+        if let (Mode::Camera, Some(video)) = (self.mode, self.video.as_ref()) {
+            details = details
+                .child(
+                    Container::new()
+                        .height(180.0)
+                        .child(VideoPlayer::new(video).into_widget()),
+                )
+                .child(VideoControls::new(video).into_widget());
         }
         let Size { width, height } = surface();
         let router = cx.router();

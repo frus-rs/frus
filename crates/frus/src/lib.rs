@@ -75,7 +75,7 @@ pub struct GuideTesting;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/guide/textures.md")]
 pub struct GuideTextures;
-#[cfg(all(doctest, feature = "camera", feature = "scanner"))]
+#[cfg(all(doctest, feature = "video-recording", feature = "scanner"))]
 #[doc = include_str!("../../../docs/guide/camera.md")]
 pub struct GuideCamera;
 #[cfg(all(doctest, feature = "video"))]
@@ -476,6 +476,10 @@ pub use frus_shell::{
     decode_luma, Barcode, BarcodeCapture, BarcodeFormat, DetectionSpeed, Scanner,
     ScannerController, ScannerState,
 };
+/// **Recording videos from the camera** (feature `video-recording`, milestone 1035): what
+/// `CameraController::start_video_recording_with` takes, and what `stop_video_recording` gives.
+#[cfg(feature = "video-recording")]
+pub use frus_shell::{VideoRecordConfig, VideoRecording};
 
 /// Asking the person for the camera, the microphone, the location, notifications
 /// (milestone 730).

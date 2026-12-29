@@ -151,14 +151,14 @@ jobs:
         run: >
           cargo --config ci/cargo.toml test -p frus -p frus-shell --features
           "frus/net frus/json frus/testing frus/sqlite frus/auth frus/camera frus/scanner
-          frus/video frus/audio frus/purchases frus/sms-code frus/ble"
+          frus/video frus/video-recording frus/audio frus/purchases frus/sms-code frus/ble"
 
       # Built together, a feature that forgot a dependency borrows it from another. So each
       # is also compiled alone, without generating code.
       - name: Each optional feature compiles alone
         shell: bash
         run: |
-          for feature in net json testing sqlite auth camera scanner video audio purchases sms-token sms-code ble; do
+          for feature in net json testing sqlite auth camera scanner video video-recording audio purchases sms-token sms-code ble; do
             echo "::group::$feature"
             cargo --config ci/cargo.toml check -p frus-shell --all-targets --features "$feature"
             echo "::endgroup::"
@@ -189,7 +189,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
-          cargo --config ci/cargo.toml test -p frus-shell --features audio --lib -- --ignored gstreamer
+          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording --lib -- --ignored gstreamer
 
       # Bluetooth on Linux (milestone 1027): against a BlueZ made for the tests, on a bus of
       # their own. They need the bus's program, so they are ignored elsewhere.

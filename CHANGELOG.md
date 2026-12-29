@@ -57,6 +57,11 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Videos from the camera** (J1035). With the `video-recording` feature,
+  `CameraController::start_video_recording` records what the preview shows, with the microphone's
+  sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
+  changes. `stop_video_recording` gives the file, its length and a player for it.
+- **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
 - **Push messages without Google** (J1034). `frus-push` also receives through UnifiedPush, by the
   distributor the person installed (ntfy, Sunup): `services()` lists what the device has and
   `use_service` chooses. Without its default feature `firebase`, nothing of Google's goes into

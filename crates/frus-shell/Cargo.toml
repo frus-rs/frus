@@ -107,6 +107,11 @@ camera = [
     "web-sys/MediaStreamConstraints",
     "web-sys/MediaStreamTrack",
 ]
+# Recording videos from the camera: `CameraController::start_video_recording` (milestone 1035).
+# The platform's encoders do the work (Android's MediaCodec, Windows' Media Foundation, the
+# browser's MediaRecorder, Linux's GStreamer opened at run time). Turns `camera` and `video` on;
+# off by default.
+video-recording = ["camera", "video"]
 # Reading QR codes from the camera: `Scanner` (milestone 798). rxing, pure Rust; its QR reader
 # alone is about 0.5 MB of a release build.
 scanner = ["camera", "dep:rxing", "dep:async-channel"]

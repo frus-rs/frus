@@ -11,8 +11,11 @@
 //!
 //! Only what the two callers use is declared here, from GStreamer 1.0's stable C interface.
 
-// The recorder's part.
-#![cfg_attr(not(feature = "audio"), allow(dead_code))]
+// The recorders' part.
+#![cfg_attr(
+    not(all(feature = "audio", feature = "video-recording")),
+    allow(dead_code)
+)]
 
 use std::ffi::{c_char, c_double, c_int, c_uint, c_ulong, c_void, CStr, CString};
 use std::ptr::null_mut;
@@ -178,6 +181,11 @@ api! {
     gst: gst_sample_get_caps(Ptr) -> Ptr;
     gst: gst_buffer_map(Ptr, *mut MapInfo, c_int) -> c_int;
     gst: gst_buffer_unmap(Ptr, *mut MapInfo);
+    gst: gst_buffer_new_allocate(Ptr, usize, Ptr) -> Ptr;
+    gst: gst_buffer_fill(Ptr, usize, *const c_void, usize) -> usize;
+    app: gst_app_src_push_buffer(Ptr, Ptr) -> c_int;
+    app: gst_app_src_end_of_stream(Ptr) -> c_int;
+    app: gst_app_src_get_current_level_bytes(Ptr) -> u64;
     app: gst_app_sink_set_caps(Ptr, Ptr);
     app: gst_app_sink_set_callbacks(Ptr, *mut AppSinkCallbacks, Ptr, Ptr);
     app: gst_app_sink_pull_preroll(Ptr) -> Ptr;
@@ -302,7 +310,7 @@ impl Api {
         unsafe {
             let ptr = (self.gst_parse_launch)(description.as_ptr(), &mut error);
             // An error may come with a pipeline made as far as it could be.
-            let pipeline = (!ptr.is_null()).then_some(Object { api: self, ptr });
+            let pipeline = (!ptr.is_null()).then(|| Object { api: self, ptr });
             match pipeline {
                 Some(pipeline) if error.is_null() => Ok(pipeline),
                 _ => Err(self.take_error(error)),
@@ -444,7 +452,39 @@ impl Object {
         let ptr = unsafe {
             (self.api.gst_bus_timed_pop_filtered)(self.ptr, longest.as_nanos() as u64, kinds)
         };
-        (!ptr.is_null()).then_some(Message { api: self.api, ptr })
+        (!ptr.is_null()).then(|| Message { api: self.api, ptr })
+    }
+
+    /// The element called `name` of this pipeline.
+    pub(crate) fn element(&self, name: &CStr) -> Option<Object> {
+        // SAFETY: a pipeline and a NUL-terminated name; the reference is ours.
+        let ptr = unsafe { (self.api.gst_bin_get_by_name)(self.ptr, name.as_ptr()) };
+        (!ptr.is_null()).then(|| Object { api: self.api, ptr })
+    }
+
+    /// Hands a copy of `data` to this `appsrc`; `false` once it takes no more.
+    pub(crate) fn push(&self, data: &[u8]) -> bool {
+        // SAFETY: an `appsrc`; the buffer is as long as `data`, and given away.
+        unsafe {
+            let buffer = (self.api.gst_buffer_new_allocate)(null_mut(), data.len(), null_mut());
+            if buffer.is_null() {
+                return false;
+            }
+            (self.api.gst_buffer_fill)(buffer, 0, data.as_ptr().cast(), data.len());
+            (self.api.gst_app_src_push_buffer)(self.ptr, buffer) == FLOW_OK
+        }
+    }
+
+    /// The bytes this `appsrc` was given that nothing has taken yet.
+    pub(crate) fn waiting(&self) -> u64 {
+        // SAFETY: an `appsrc`.
+        unsafe { (self.api.gst_app_src_get_current_level_bytes)(self.ptr) }
+    }
+
+    /// Says this `appsrc` gets nothing more.
+    pub(crate) fn end(&self) {
+        // SAFETY: an `appsrc`.
+        unsafe { (self.api.gst_app_src_end_of_stream)(self.ptr) };
     }
 
     /// Calls `probe` with every buffer that leaves the element called `name`.
@@ -452,13 +492,8 @@ impl Object {
     /// # Safety
     /// `user` must stay valid until the pipeline's state is `STATE_NULL` again.
     pub(crate) unsafe fn watch_output(&self, name: &CStr, probe: Probe, user: Ptr) {
-        let element = (self.api.gst_bin_get_by_name)(self.ptr, name.as_ptr());
-        if element.is_null() {
+        let Some(element) = self.element(name) else {
             return;
-        }
-        let element = Object {
-            api: self.api,
-            ptr: element,
         };
         let pad = (self.api.gst_element_get_static_pad)(element.ptr, c"src".as_ptr());
         if !pad.is_null() {
@@ -613,7 +648,7 @@ pub(crate) unsafe fn probed(info: Ptr, read: impl FnOnce(&[u8])) -> c_int {
 }
 
 /// Whether some plugin has the element `factory`.
-#[cfg(feature = "audio")]
+#[cfg(any(feature = "audio", feature = "video-recording"))]
 pub(crate) fn has(api: &'static Api, factory: &CStr) -> bool {
     match api.make(factory) {
         // Floating: this drops its only reference.
