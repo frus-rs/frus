@@ -1,0 +1,30 @@
+[package]
+name = "frus-push"
+description = "frus — push messages: what a server sends to an application, open or closed (Firebase Cloud Messaging on Android)"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["frus", "plugin", "push", "notifications", "firebase"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE", "/src/**", "/android/**"]
+
+[dependencies]
+frus = { path = "../frus", version = "0.9" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+pollster.workspace = true
+
+# The Android side: Firebase Cloud Messaging, fetched by the build with all it needs.
+[package.metadata.frus.plugin.android]
+java = ["android/java"]
+handler = "dev.frus.push.FrusPush"
+maven = ["com.google.firebase:firebase-messaging:24.1.2"]
+permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"]
+application = [
+    '<service android:name="dev.frus.push.FrusPushService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter></service>',
+]

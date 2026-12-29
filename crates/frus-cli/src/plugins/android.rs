@@ -348,6 +348,10 @@ pub(crate) const RUNTIME: &[(&str, &str)] = &[
         include_str!("../../java/dev/frus/plugin/FrusPlugin.java"),
     ),
     (
+        "Headless.java",
+        include_str!("../../java/dev/frus/plugin/Headless.java"),
+    ),
+    (
         "PluginCall.java",
         include_str!("../../java/dev/frus/plugin/PluginCall.java"),
     ),

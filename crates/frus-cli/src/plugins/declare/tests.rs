@@ -378,7 +378,8 @@ fn java_world(src: &Path) {
         std::fs::write(path, text).unwrap();
     };
     for (name, text) in crate::plugins::android::RUNTIME {
-        if *name != "PluginRuntime.java" {
+        // Those two reach into Android, which these tests have not.
+        if !["PluginRuntime.java", "Headless.java"].contains(name) {
             write(&format!("dev/frus/plugin/{name}"), text);
         }
     }

@@ -365,21 +365,17 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),
   [docs/milestone-798.md](docs/milestone-798.md)
 
-### L-056 No push notifications
+### L-056 Push messages on Android only
 
 - **Area:** platform: services
-- **Platforms:** All
+- **Platforms:** iOS, macOS, Windows, Linux, Web
 - **Status:** open
-- **What you hit:** An application receives nothing from a server while it is closed: there is no
-  Firebase Cloud Messaging, no Apple push and no Web Push. `SystemNotification` shows
-  notifications the running application asks for, and a background job (`schedule_job`) wakes at
-  most every 15 minutes on Android, when the system lets it.
-- **Workaround:** On Android, a plugin can bring Firebase's library and call it from Rust; nothing
-  ready-made exists.
-- **Evidence:** [docs/guide/plugins.md](docs/guide/plugins.md),
-  [docs/milestone-701.md](docs/milestone-701.md),
-  [docs/milestone-828.md](docs/milestone-828.md),
-  [docs/milestone-863.md](docs/milestone-863.md)
+- **What you hit:** The `frus-push` plugin receives a server's messages on Android, through
+  Firebase Cloud Messaging, on devices with Google Play services. Elsewhere its calls answer an
+  error: there is no Apple push and no Web Push yet.
+- **Workaround:** While the application is open, a WebSocket. Closed, nothing off Android.
+- **Evidence:** [docs/guide/push.md](docs/guide/push.md),
+  [docs/milestone-1032.md](docs/milestone-1032.md)
 
 ### L-057 No audio or video calls
 

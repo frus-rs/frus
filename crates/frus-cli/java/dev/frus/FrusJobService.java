@@ -16,10 +16,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.util.Log;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Runs a frus application's headless entry points with no window (milestone 828).
@@ -90,6 +92,20 @@ public class FrusJobService extends JobService {
             // The library never loaded: nothing runs.
         }
         return true;
+    }
+
+    /** Tells apart the runs that are no job of the scheduler's. */
+    private static final AtomicInteger RUNS = new AtomicInteger(Integer.MIN_VALUE);
+
+    /**
+     * Runs the entry point {@code name} for a service or a receiver of a plugin's, and waits for
+     * it: 0 done, 1 to retry later, 2 no such entry (milestone 1032). Never on the main thread.
+     * {@code dev.frus.plugin.Headless} calls it by name.
+     */
+    public static int run(Context context, String name, String input) throws Exception {
+        System.loadLibrary(library(context));
+        return nativeRun(context, name, input, context.getFilesDir().getAbsolutePath(),
+                RUNS.getAndIncrement());
     }
 
     /** The application's native library, named by the service's meta-data. */
@@ -180,6 +196,11 @@ public class FrusJobService extends JobService {
      * application's window can do). A tap opens the application.
      */
     public static int notify(Context context, int id, String title, String body) {
+        return notify(context, id, title, body, null);
+    }
+
+    /** The same, a tap opening the application with {@code link} unless it is null. */
+    public static int notify(Context context, int id, String title, String body, String link) {
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) {
@@ -206,6 +227,9 @@ public class FrusJobService extends JobService {
         Intent launch =
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch != null) {
+            if (link != null) {
+                launch.setAction(Intent.ACTION_VIEW).setData(Uri.parse(link));
+            }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 23) {

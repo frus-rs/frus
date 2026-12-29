@@ -57,6 +57,13 @@ any release may break.
 - **`LIMITATIONS.md` brought up to date.** Twelve entries said less than frus does (more windows
   than one, the file picker, the camera and video on Linux, text on the web…), and three limits
   were missing: push notifications, calls and video recording.
+- **Push messages on Android** (J1032). The new `frus-push` crate, a plugin over Firebase Cloud
+  Messaging: the device's `token()`, `messages()` while the application is in front, `opened()` for
+  a tapped notification, topics, and the headless entry point `push` for a message with data only
+  while the application is behind or closed.
+- **A background job's notification has a key and a link** (J1032). `HeadlessContext::post` with
+  `JobNotification`: one notification per conversation, and a tap that opens the right page. A
+  plugin's Java runs an entry point with `dev.frus.plugin.Headless`.
 - **A plugin names a vendor's Android library** (J1031). `maven = ["group:name:version"]` in a
   plugin's Android table fetches the library with all it depends on, without Gradle, and cuts its
   code to what is used; `repositories` adds a repository of the vendor's. With one of Firebase's
