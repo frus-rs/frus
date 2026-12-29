@@ -6,9 +6,10 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
 | Platform | Service |
 | --- | --- |
 | Android | Firebase Cloud Messaging (devices with Google Play services) |
-| iOS, macOS, Windows, Linux, the web | not yet: every call answers an error |
+| The web | the browser's own Web Push, with no account to open |
+| iOS, macOS, Windows, Linux | not yet: every call answers an error |
 
-## Setting it up
+## Setting it up on Android
 
 1. Add the crate: `cargo add frus-push`.
 2. In [Firebase's console](https://console.firebase.google.com), add an Android application with
@@ -19,6 +20,24 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
    (`frus::permissions`): Android 13 and later show nothing without it.
 
 `frus build` and `frus run` fetch Firebase's library: there is no Gradle project to touch.
+
+## Setting it up on the web
+
+1. Add the crate: `cargo add frus-push`. `frus build web` and `frus run` serve its service worker,
+   the script a browser starts when a message arrives.
+2. Make a pair of keys (VAPID) for your server, once: `npx web-push generate-vapid-keys`. The
+   private key stays on the server.
+3. Give the application the public one before it asks for the token:
+
+```rust,ignore
+frus_push::set_web_key("BGYQ…".into()).await?;
+let token = frus_push::token().await?;
+```
+
+- The browser asks the person for permission at that `token()`. Firefox and Safari ask only after a
+  click or a key, so call it from a button.
+- The page needs an `https://` address; `localhost` works too.
+- On an iPhone or an iPad, only a site the person added to the home screen has Web Push.
 
 ## The device's address
 
@@ -39,11 +58,17 @@ async fn register() -> Result<(), frus_push::PluginError> {
 `delete_token()` gives it up, at sign-out for example. `subscribe("news")` receives what the server
 sends to a topic, without the server keeping a list of tokens.
 
+On the web the token is the subscription as JSON (`endpoint` and `keys`), which the Web Push
+libraries of every server language take as it is. There are no topics there: `subscribe` answers
+`unsupported`, and the server keeps its list of tokens.
+
 | Error | When |
 | --- | --- |
-| `not_configured` | the package was built without `google-services.json` |
-| `service_unavailable` | no Google Play services, or no network |
-| `failed` | anything else Firebase answers; the message says what |
+| `not_configured` | Android: the package was built without `google-services.json`. The web: `set_web_key` was not called |
+| `denied` | the web: the person refused the notifications |
+| `service_unavailable` | Android: no Google Play services. Either: no network |
+| `unsupported` | the web: this browser or address has no Web Push, or a topic was asked for |
+| `failed` | anything else the service answers; the message says what |
 
 ## Where a message goes
 
@@ -62,11 +87,16 @@ while let Some(Ok(message)) = messages.next().await {
 }
 ```
 
+**On the web** a browser wants something shown for each message that arrives while no page of yours
+is visible. So one with data only is shown too, with the site's name as its title and the data's
+`text`, if there is one, as its text; the `push` entry point does not run there. A tap brings the
+page to the front, or opens it, and `opened()` gives the message.
+
 `opened()` gives first the message whose tap started the application, then each later tap. Android
 does not hand the title and the text back: put what you need, such as the conversation's id, in the
 data.
 
-## While the application is closed
+## While the application is closed (Android)
 
 A message with data only runs a headless entry point named `push`, with no window:
 
@@ -102,7 +132,7 @@ frus::main!(app(), headless: { "push" => on_push });
 
 ## Sending one
 
-From your server, with Firebase's HTTP API:
+**To Android**, from your server, with Firebase's HTTP API:
 
 ```json
 {"message": {
@@ -113,3 +143,20 @@ From your server, with Firebase's HTTP API:
 ```
 
 Firebase's console sends one with a notification, by hand, which is enough for a first try.
+
+**To a browser**, with a Web Push library for your server's language, which encrypts and signs. In
+Node:
+
+```js
+webpush.setVapidDetails("mailto:you@example.com", publicKey, privateKey);
+await webpush.sendNotification(JSON.parse(token), JSON.stringify({
+  notification: { title: "Ana", body: "See you at eight" },
+  data: { conversation: "42" },
+  collapse_key: "conversation-42",
+}));
+```
+
+The text sent is JSON with any of `id`, `from`, `sent_at`, `collapse_key`, `notification` (`title`,
+`body`, `image`) and `data`. Two notifications with one `collapse_key` replace each other. Anything
+but a JSON object arrives as the data's `text`. The service answers 404 or 410 once a token is no
+longer good: forget it.

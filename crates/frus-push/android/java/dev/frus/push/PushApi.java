@@ -10,9 +10,17 @@ package dev.frus.push;
  */
 public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     /**
+     * **The web**: your server's public key (VAPID), which [`token`] is made for; set it
+     * before.
+     * Android has no use for it, and answers as if it were set.
+     */
+    public abstract void setWebKey(String key, dev.frus.plugin.Answer<Void> answer);
+
+    /**
      * The device's address, for the server. Asked of the service the first time, which takes a
-     * network. The error `not_configured` says that the package has no project: its
-     * `google-services.json` is missing.
+     * network. The error `not_configured` says what is missing: the `google-services.json` on
+     * Android, [`set_web_key`] in a browser, where the token is the subscription as JSON.
+     * A browser asks the person for permission here, some only after a click.
      */
     public abstract void token(dev.frus.plugin.Answer<String> answer);
 
@@ -22,7 +30,10 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
      */
     public abstract void deleteToken(dev.frus.plugin.Answer<Void> answer);
 
-    /** Receives the messages sent to `topic`, from now on, on this device. */
+    /**
+     * Receives the messages sent to `topic`, from now on, on this device. A browser has no
+     * topics: the error `unsupported`.
+     */
     public abstract void subscribe(String topic, dev.frus.plugin.Answer<Void> answer);
 
     /** No longer receives those of `topic`. */
@@ -65,6 +76,17 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     @Override
     public final void onCall(dev.frus.plugin.PluginCall frus$call, dev.frus.plugin.PluginResult frus$result) {
         switch (frus$call.method) {
+            case "set_web_key": {
+                final String key;
+                try {
+                    key = dev.frus.plugin.PluginValues.text(dev.frus.plugin.PluginValues.arg(frus$call.arguments, "key"), "the argument `key` of `set_web_key`");
+                } catch (IllegalArgumentException frus$error) {
+                    frus$result.error("codec", frus$error.getMessage(), null);
+                    return;
+                }
+                setWebKey(key, new dev.frus.plugin.Answer<Void>(frus$result, ENCODE_UNIT));
+                return;
+            }
             case "token": {
                 token(new dev.frus.plugin.Answer<String>(frus$result, ENCODE_STRING));
                 return;
@@ -169,9 +191,9 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     }
 
     /**
-     * The part of a [`Message`] the system shows. A message [`opened`] gives has none: the
-     * system
-     * does not hand it back.
+     * The part of a [`Message`] the system shows. On Android a message [`opened`] gives has
+     * none:
+     * the system does not hand it back.
      */
     public static final class Notification {
         /** Its title. */

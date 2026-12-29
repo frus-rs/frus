@@ -6,7 +6,9 @@
 //!
 //! On Android they come through Firebase Cloud Messaging. Put the `google-services.json` that
 //! Firebase's console gives beside the application's `Cargo.toml`, and add this crate: `frus
-//! build` and `frus run` do the rest. On the other platforms every call answers an error for now.
+//! build` and `frus run` do the rest. In a browser they come through its own Web Push: give your
+//! server's public key with [`set_web_key`] first. On the other platforms every call answers an
+//! error for now.
 //!
 //! # The device's address
 //!
@@ -30,6 +32,9 @@
 //! | --- | --- | --- |
 //! | in front | [`messages`] | [`messages`] |
 //! | behind, or closed | the system shows it; a tap opens the application, and [`opened`] gives it | the `"push"` entry point |
+//!
+//! In a browser every message that arrives with no page visible is shown, one with data only
+//! too, and the entry point does not run.
 //!
 //! Android 13 and later show nothing before the person allows it: ask with
 //! `frus::permissions` from the window.
@@ -83,8 +88,8 @@ pub struct Message {
     pub data: BTreeMap<String, String>,
 }
 
-/// The part of a [`Message`] the system shows. A message [`opened`] gives has none: the system
-/// does not hand it back.
+/// The part of a [`Message`] the system shows. On Android a message [`opened`] gives has none:
+/// the system does not hand it back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notification {
     /// Its title.
@@ -112,16 +117,23 @@ fn read(input: Option<&str>) -> frus::anyhow::Result<Message> {
 /// What each platform's side answers.
 #[frus::plugin]
 pub trait PushApi {
+    /// **The web**: your server's public key (VAPID), which [`token`] is made for; set it before.
+    /// Android has no use for it, and answers as if it were set.
+    async fn set_web_key(key: String);
+
     /// The device's address, for the server. Asked of the service the first time, which takes a
-    /// network. The error `not_configured` says that the package has no project: its
-    /// `google-services.json` is missing.
+    /// network. The error `not_configured` says what is missing: the `google-services.json` on
+    /// Android, [`set_web_key`] in a browser, where the token is the subscription as JSON.
+    ///
+    /// A browser asks the person for permission here, some only after a click.
     async fn token() -> String;
 
     /// Gives the address up: messages sent to it no longer arrive. The next [`token`] is a new
     /// one.
     async fn delete_token();
 
-    /// Receives the messages sent to `topic`, from now on, on this device.
+    /// Receives the messages sent to `topic`, from now on, on this device. A browser has no
+    /// topics: the error `unsupported`.
     async fn subscribe(topic: String);
 
     /// No longer receives those of `topic`.

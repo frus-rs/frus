@@ -61,6 +61,12 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
         });
     }
 
+    /** The web's alone. */
+    @Override
+    public void setWebKey(String key, Answer<Void> answer) {
+        answer.success(null);
+    }
+
     @Override
     public void token(Answer<String> answer) {
         if (configured(answer)) answer(FirebaseMessaging.getInstance().getToken(), answer);

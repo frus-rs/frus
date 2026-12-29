@@ -90,6 +90,7 @@ fn meter() -> Plugin {
         web: Web {
             scripts: vec!["web/meter.js".into()],
             handler: Some("MeterWeb".into()),
+            ..Web::default()
         },
         ..Plugin::default()
     }
@@ -974,6 +975,7 @@ fn shapes_plugin(root: &Path) -> Plugin {
         web: Web {
             scripts: vec!["web/shapes.js".into()],
             handler: Some("ShapesWeb".into()),
+            ..Web::default()
         },
         ..Plugin::default()
     }
@@ -1295,6 +1297,7 @@ fn untagged_plugin(root: &Path) -> Plugin {
         web: Web {
             scripts: vec!["web/untagged.js".into()],
             handler: Some("UntaggedWeb".into()),
+            ..Web::default()
         },
         ..Plugin::default()
     }

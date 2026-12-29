@@ -1,6 +1,6 @@
 [package]
 name = "frus-push"
-description = "frus — push messages: what a server sends to an application, open or closed (Firebase Cloud Messaging on Android)"
+description = "frus — push messages: what a server sends to an application, open or closed (Firebase Cloud Messaging on Android, Web Push in browsers)"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 keywords = ["frus", "plugin", "push", "notifications", "firebase"]
-include = ["/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE", "/src/**", "/android/**"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE", "/src/**", "/android/**", "/web/**"]
 
 [dependencies]
 frus = { path = "../frus", version = "0.9" }
@@ -28,3 +28,9 @@ permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.INTE
 application = [
     '<service android:name="dev.frus.push.FrusPushService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter></service>',
 ]
+
+# The web side: the browser's own Web Push, received by a service worker.
+[package.metadata.frus.plugin.web]
+scripts = ["web/frus_push.js"]
+files = ["web/frus_push_worker.js"]
+handler = "FrusPushWeb"

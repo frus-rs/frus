@@ -49,33 +49,15 @@ pub(crate) fn page_of(plugins: &[Plugin]) -> Result<Page, String> {
                 ));
                 continue;
             }
-            let relative = Path::new(script);
-            if relative.is_absolute()
-                || relative
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(format!(
-                    "{} {}: the web script `{script}` must be an https:// address or a path \
-                     inside the crate",
-                    plugin.name, plugin.version
-                ));
-            }
-            let file = plugin.root.join(relative);
-            if !file.is_file() {
-                return Err(format!(
-                    "{} {} declares the web script {}, which is not there",
-                    plugin.name,
-                    plugin.version,
-                    file.display()
-                ));
-            }
-            let url = format!("{PREFIX}/{}/{}", plugin.name, script.replace('\\', "/"));
+            let (file, url) = own_file(plugin, script, "script")?;
             page.head.push_str(&format!(
                 "<script src=\"./{}\"></script>\n",
                 crate::permissions::xml_escape(&url)
             ));
             page.files.push((file, url));
+        }
+        for file in &plugin.web.files {
+            page.files.push(own_file(plugin, file, "file")?);
         }
         if let Some(handler) = &plugin.web.handler {
             names.push(format!("{:?}:{:?}", plugin.name, handler));
@@ -90,6 +72,38 @@ pub(crate) fn page_of(plugins: &[Plugin]) -> Result<Page, String> {
         ));
     }
     Ok(page)
+}
+
+/// Where `path`, a file `plugin` declares, is, and where the page finds it. `kind` names it in
+/// the errors.
+fn own_file(plugin: &Plugin, path: &str, kind: &str) -> Result<(PathBuf, String), String> {
+    let relative = Path::new(path);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        let or = if kind == "script" {
+            "an https:// address or "
+        } else {
+            ""
+        };
+        return Err(format!(
+            "{} {}: the web {kind} `{path}` must be {or}a path inside the crate",
+            plugin.name, plugin.version
+        ));
+    }
+    let file = plugin.root.join(relative);
+    if !file.is_file() {
+        return Err(format!(
+            "{} {} declares the web {kind} {}, which is not there",
+            plugin.name,
+            plugin.version,
+            file.display()
+        ));
+    }
+    let url = format!("{PREFIX}/{}/{}", plugin.name, path.replace('\\', "/"));
+    Ok((file, url))
 }
 
 /// `html` with `head` at the end of its `<head>` (or at the top when it has none).
@@ -128,6 +142,7 @@ mod tests {
             web: Web {
                 scripts: scripts.iter().map(|s| s.to_string()).collect(),
                 handler: handler.map(str::to_string),
+                ..Web::default()
             },
             ..Plugin::default()
         }
@@ -198,5 +213,33 @@ mod tests {
             assert!(error.contains("p 0.1.0"), "{error}");
         }
         assert_eq!(page_of(&[]).unwrap(), Page::default());
+    }
+
+    /// Milestone 1033: a file beside the scripts is served, and the page does not load it.
+    #[test]
+    fn a_file_is_served_without_a_tag() {
+        let dir = std::env::temp_dir().join(format!("frus-web-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        std::fs::write(dir.join("web/worker.js"), "").unwrap();
+        let mut with_file = plugin(&dir, "push", &[], None);
+        with_file.web.files = vec!["web/worker.js".into()];
+        let page = page_of(&[with_file.clone()]).unwrap();
+        assert_eq!(page.head, "");
+        assert_eq!(
+            page.files,
+            [(
+                dir.join("web/worker.js"),
+                "frus-plugins/push/web/worker.js".to_string()
+            )]
+        );
+        for file in ["https://cdn.example/worker.js", "../x.js", "web/none.js"] {
+            with_file.web.files = vec![file.into()];
+            let error = page_of(&[with_file.clone()]).unwrap_err();
+            assert!(
+                error.contains("push 0.1.0") && error.contains("web file"),
+                "{error}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

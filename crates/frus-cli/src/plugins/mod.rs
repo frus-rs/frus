@@ -167,6 +167,9 @@ pub(crate) struct Apple {
 pub(crate) struct Web {
     /// Scripts the page loads: an `https://` address, or a file of the plugin.
     pub scripts: Vec<String>,
+    /// Files of the plugin served beside its scripts and not loaded by the page: a service
+    /// worker, an image (milestone 1033).
+    pub files: Vec<String>,
     /// The object answering the plugin's named calls and events (milestone 863): the global
     /// name a script of the plugin defines, `pingPlugin`. Recorded in the page's
     /// `globalThis.__frusPlugins`.
@@ -656,8 +659,9 @@ pub(crate) fn parse(
                 for (key, value) in entries {
                     match key.as_str() {
                         "scripts" => plugin.web.scripts = strings(value, &here, key)?,
+                        "files" => plugin.web.files = strings(value, &here, key)?,
                         "handler" => plugin.web.handler = Some(handler(value, &here, false)?),
-                        _ => return Err(unknown(&here, key, &["scripts", "handler"])),
+                        _ => return Err(unknown(&here, key, &["scripts", "files", "handler"])),
                     }
                 }
             }
@@ -863,6 +867,7 @@ pub(crate) fn describe(plugins: &[Plugin], platform: Platform) -> String {
             }
             Platform::Web => {
                 lines.extend(list("scripts", &plugin.web.scripts));
+                lines.extend(list("files", &plugin.web.files));
                 lines.extend(list("handler", plugin.web.handler.as_slice()));
             }
             Platform::Windows | Platform::Linux => {
@@ -926,7 +931,7 @@ mod tests {
               "ios": {"entitlements": {"com.apple.developer.nfc.readersession.formats": ["TAG"]},
                       "swift": ["ios/Sources"], "frameworks": ["CoreNFC"]},
               "macos": {"objc": "macos/src", "handler": "PingPlugin"},
-              "web": {"scripts": ["https://cdn.example/sdk.js"], "handler": "pingPlugin"},
+              "web": {"scripts": ["https://cdn.example/sdk.js"], "files": ["web/w.js"], "handler": "pingPlugin"},
               "windows": {"files": ["windows/ping.dll"], "handler": "ping_plugin::windows::handler"},
               "linux": {"files": "linux/libping.so"}
             }"#,
@@ -948,6 +953,7 @@ mod tests {
         assert_eq!(plugin.ios.frameworks, ["CoreNFC"]);
         assert_eq!(plugin.macos.objc, [PathBuf::from("macos/src")]);
         assert_eq!(plugin.web.scripts.len(), 1);
+        assert_eq!(plugin.web.files, ["web/w.js"]);
         assert_eq!(plugin.windows.files, [PathBuf::from("windows/ping.dll")]);
         assert_eq!(plugin.linux.files, [PathBuf::from("linux/libping.so")]);
         assert_eq!(
