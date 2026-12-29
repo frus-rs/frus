@@ -16,6 +16,9 @@
 //! | neither | the image's own size |
 
 use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use frus_core::{
     Alignment, AlignmentGeometry, BoxFit, Color, Curve, DecodeSize, FilterQuality, ImageHandle,
@@ -118,6 +121,90 @@ fn decodes_quickly(_bytes: &[u8]) -> bool {
 enum Origin {
     Memory(&'static [u8]),
     Network(String),
+    /// On the device: the name it has in the store, and what reads it.
+    Device(String, Read),
+}
+
+/// Reads a picture's bytes, on a decoding thread.
+type Read = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// A picture's file **held in memory** (milestone 1036): what a camera, a file picker or a
+/// server handed the application, for [`Image::bytes`].
+///
+/// Make it once, where the bytes arrive, and keep it with the screen's state. Its clones are
+/// the same picture, decoded once for them all; two made from the same bytes are two.
+///
+/// ```
+/// use frus_widgets::{Image, ImageBytes};
+///
+/// let photo = ImageBytes::from(vec![0x89, b'P', b'N', b'G']);
+/// assert_eq!(photo.len(), 4);
+/// let shown = Image::bytes(&photo).width(240.0);
+/// # let _ = shown;
+/// ```
+#[derive(Clone)]
+pub struct ImageBytes {
+    bytes: Arc<[u8]>,
+    id: u64,
+}
+
+impl ImageBytes {
+    /// The picture's width and height in pixels, upright, read from its header without decoding
+    /// it: what a message says of its photograph, so that the place it takes is known before it
+    /// arrives. `None` when it is not a picture this build reads.
+    ///
+    /// ```
+    /// use frus_widgets::ImageBytes;
+    ///
+    /// // A PNG of 3 pixels by 2, up to where its pixels begin.
+    /// let png = b"\x89PNG\r\n\x1a\n\
+    ///     \0\0\0\x0dIHDR\0\0\0\x03\0\0\0\x02\x08\0\0\0\0\xb8\x1f\x39\xc6\
+    ///     \0\0\0\x0bIDAT";
+    /// assert_eq!(ImageBytes::from(png.to_vec()).dimensions(), Some((3, 2)));
+    /// assert_eq!(ImageBytes::from(b"words".to_vec()).dimensions(), None);
+    /// ```
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        #[cfg(feature = "images")]
+        return frus_image::dimensions(&self.bytes);
+        #[cfg(not(feature = "images"))]
+        None
+    }
+}
+
+impl From<Vec<u8>> for ImageBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            bytes: bytes.into(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+impl std::ops::Deref for ImageBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl PartialEq for ImageBytes {
+    /// The same picture: one is a clone of the other.
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl std::fmt::Debug for ImageBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageBytes({} bytes)", self.bytes.len())
+    }
+}
+
+/// The name of a file's picture in the store.
+fn file_name(path: &Path) -> String {
+    format!("file:{}", path.display())
 }
 
 /// Physical pixels are asked for in steps of this many, so a picture whose box animates
@@ -331,6 +418,58 @@ impl Image {
         Self::from_origin(Origin::Network(url.as_ref().to_string()))
     }
 
+    /// An image **from a file of the device** (milestone 1036): a photo the camera took, a
+    /// download, what the person picked.
+    ///
+    /// ```no_run
+    /// use frus_widgets::Image;
+    ///
+    /// let photo = Image::file("/data/user/0/com.example/files/photo.jpg").width(240.0);
+    /// # let _ = photo;
+    /// ```
+    ///
+    /// The file is read and decoded on a background thread the first time it is shown, at the
+    /// size it is shown at, and kept as [`Image::network`]'s pictures are, under the same
+    /// budget; until then the image is [`State::Loading`]. A file that is missing or holds no
+    /// picture is [`State::Failed`], and is not read again. When a file's contents change,
+    /// [`Image::forget_file`] has it read again.
+    ///
+    /// A page has no files: on the web this fails. Show the bytes with [`Image::bytes`].
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        Self::device(
+            file_name(&path),
+            Arc::new(move || {
+                std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))
+            }),
+        )
+    }
+
+    /// Forgets the picture read from `path`, so that the next [`Image::file`] reads it again.
+    ///
+    /// ```
+    /// frus_widgets::Image::forget_file("avatar.png");
+    /// ```
+    pub fn forget_file(path: impl AsRef<Path>) {
+        frus_core::forget_fetched_image(&file_name(path.as_ref()));
+    }
+
+    /// An image from the bytes of a picture's file **the application holds** (milestone 1036):
+    /// what `take_picture` or a picked file's `read` gave. See [`ImageBytes`]. For bytes built
+    /// into the program, [`Image::memory`].
+    pub fn bytes(bytes: &ImageBytes) -> Self {
+        let held = bytes.bytes.clone();
+        Self::device(
+            format!("bytes:{}", bytes.id),
+            Arc::new(move || Ok(held.to_vec())),
+        )
+    }
+
+    fn device(name: String, read: Read) -> Self {
+        frus_core::image_seen(&name);
+        Self::from_origin(Origin::Device(name, read))
+    }
+
     /// The pixels, resolving them on the first ask.
     fn source(&self) -> &Source {
         self.source.get_or_init(|| {
@@ -349,6 +488,13 @@ impl Image {
                     frus_core::Fetched::Ready(handle) => Source::Ready(handle),
                     frus_core::Fetched::Failed(why) => Source::Failed(why),
                 },
+                Some(Origin::Device(name, read)) => {
+                    match frus_core::loaded_at(name, size, || read.clone(), decode_at) {
+                        frus_core::Fetched::Loading => Source::Loading,
+                        frus_core::Fetched::Ready(handle) => Source::Ready(handle),
+                        frus_core::Fetched::Failed(why) => Source::Failed(why),
+                    }
+                }
                 // Built from pixels, and those were put in the cell at construction.
                 None => Source::Failed("no image".to_string()),
             }
@@ -644,7 +790,7 @@ impl Image {
         if !matches!(self.source(), Source::Loading) {
             return;
         }
-        if let Some(Origin::Network(url)) = &self.origin {
+        if let Some(Origin::Network(url) | Origin::Device(url, _)) = &self.origin {
             self.interest
                 .get_or_init(|| frus_core::image_interest(url, self.decode_size()));
         }
@@ -1731,6 +1877,49 @@ mod tests {
             // The same address at its own size is another entry, and another fetch.
             let full = decoded(|| Image::network("https://example.com/big.png"));
             assert_eq!(full.width(), 1000);
+        }
+
+        /// Milestone 1036: a file of the device and bytes held by the application, neither of
+        /// which needs a fetcher.
+        #[test]
+        fn a_file_and_held_bytes_are_shown() {
+            let _guard = serialised();
+            frus_core::set_image_fetcher(never);
+            let path = std::env::temp_dir().join("frus-image-é.png");
+            std::fs::write(&path, png()).unwrap();
+            let handle = decoded(|| Image::file(&path));
+            assert_eq!((handle.width(), handle.height()), (2, 2));
+
+            // Kept: the file may go. Forgotten: it is read again.
+            std::fs::write(&path, big_png(100, 50)).unwrap();
+            assert_eq!(decoded(|| Image::file(&path)).width(), 2);
+            Image::forget_file(&path);
+            assert_eq!(decoded(|| Image::file(&path)).width(), 100);
+            std::fs::remove_file(&path).unwrap();
+
+            let small = ImageBytes::from(png().to_vec());
+            let large = ImageBytes::from(big_png(1000, 500).to_vec());
+            assert_eq!(decoded(|| Image::bytes(&small)).width(), 2);
+            let shown = decoded(|| Image::bytes(&large.clone()).size(40.0, 40.0));
+            assert_eq!(
+                (shown.width(), shown.height()),
+                (128, 64),
+                "at its box's size"
+            );
+            assert_eq!(large, large.clone());
+            assert_ne!(small, ImageBytes::from(png().to_vec()));
+        }
+
+        #[test]
+        fn a_missing_file_says_which() {
+            let _guard = serialised();
+            let missing = || Image::file("/nowhere/frus.png");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while missing().state() == State::Loading {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(missing().error().unwrap().contains("frus.png"));
         }
 
         /// The answers a held fetcher was asked for, to give them when a test says so.

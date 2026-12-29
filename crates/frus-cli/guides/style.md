@@ -338,9 +338,21 @@ fn controls(on: bool) -> Vec<Box<dyn Widget>> {
 ## Icons and pictures
 
 `Icon::new(Icons::NAME)` draws one of the bundled Material symbols; `.size()` and `.color()`
-change it. `Image::network(url)` shows a picture from the network,
-`Image::memory(bytes)` one already in memory, and `asset!("photo.png")` one embedded in the
-program from a file beside the source. `.fit(BoxFit::Cover)` fills its box.
+change it. `Image::network(url)` shows a picture from the network, `asset!("photo.png")` one
+embedded in the program from a file beside the source, and `Image::file(path)` a file of the
+device (a download, a photo the person picked). `.fit(BoxFit::Cover)` fills its box.
+
+A picture whose bytes the application holds, such as one the camera has just taken or one picked
+in a browser, which has no files, is an `ImageBytes`: make it once, keep it with the screen's
+state, and show it with `Image::bytes`.
+
+```rust
+use frus::{Image, ImageBytes};
+
+let photo = ImageBytes::from(vec![0u8; 16]); // what `take_picture` or `PickedFile::read` gave
+let shown = Image::bytes(&photo).width(240.0);
+# let _ = shown;
+```
 
 `frus::embed_asset!("assets/logo.png")` embeds a file named from the crate's root, as the
 bytes `Image::memory`, `SvgPicture::memory`, `Lottie::memory` and

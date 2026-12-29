@@ -123,6 +123,22 @@ secrets in the Android Keystore and the network's state are in
 Safe areas, the keyboard, the system bars' colours and locking the orientation are in
 [The screen](screen.md). Screen readers (TalkBack) are in [Accessibility](accessibility.md).
 
+## Foreground and background
+
+`FrusApp::on_lifecycle` tells the application when it comes to the front and when it leaves the
+screen: the place to stop what is not worth doing while nobody looks, and to start it again.
+
+```rust
+use frus::{text, FrusApp, Lifecycle};
+
+let app = FrusApp::from_fn(|_| Box::new(text("Messages"))).on_lifecycle(|state| match state {
+    Lifecycle::Resumed => frus::log::info!("ask the server for news"),
+    Lifecycle::Paused => frus::log::info!("stop asking"),
+    _ => {}
+});
+# let _ = app;
+```
+
 ## Speed and battery
 
 A frus application draws nothing while nothing moves: an idle screen costs no frames. An

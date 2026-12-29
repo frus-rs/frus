@@ -74,6 +74,8 @@ serde = { version = "1" }
 serde_json = { version = "1" }
 # An image that cannot be decoded says so in the console, once.
 log.workspace = true
+# Today's date on the web, where the standard library's clock ends the program (milestone 1036).
+web-time = "1"
 
 [dev-dependencies]
 # The preferences' examples derive their values.

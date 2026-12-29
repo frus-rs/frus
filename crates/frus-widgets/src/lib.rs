@@ -620,7 +620,8 @@ pub use iconbutton::{
 };
 pub use icons::{AnimatedIconData, AnimatedIcons, IconData, IconStyle, Icons};
 pub use image::{
-    Image, ImageIcon, ImagePlaceholder, State as ImageState, IMAGE_FADE, QUICK_DECODE_PIXELS,
+    Image, ImageBytes, ImageIcon, ImagePlaceholder, State as ImageState, IMAGE_FADE,
+    QUICK_DECODE_PIXELS,
 };
 pub use ime::{Capitalization, Ime, KeyboardType, TextInputAction, WebInput};
 pub use ink::{InkStyle, InkWell, Ripples};

@@ -31,7 +31,7 @@ use frus_widgets::{
     SizedBox, StatefulWidget, StatelessWidget, Theme, ThemeMode, Widget,
 };
 
-use crate::application::{Application, LocationStrategy};
+use crate::application::{Application, Lifecycle, LocationStrategy};
 use crate::command::Command;
 use crate::subscription::Subscription;
 
@@ -79,6 +79,7 @@ pub struct FrusApp {
     icon: crate::AppIcon,
     on_start: Option<Box<dyn FnOnce()>>,
     on_share: Option<Box<dyn Fn(crate::SharedContent)>>,
+    on_lifecycle: Option<Box<dyn Fn(Lifecycle)>>,
     tray: Option<Box<dyn Fn() -> crate::Tray<Callback>>>,
     taskbar: Option<Box<dyn Fn() -> crate::Taskbar>>,
     shortcuts: Option<Box<dyn Fn() -> Vec<crate::GlobalShortcut<Callback>>>>,
@@ -161,6 +162,7 @@ impl FrusApp {
             icon: crate::AppIcon::Frus,
             on_start: None,
             on_share: None,
+            on_lifecycle: None,
             tray: None,
             taskbar: None,
             shortcuts: None,
@@ -322,6 +324,31 @@ impl FrusApp {
     /// ```
     pub fn on_share(mut self, receive: impl Fn(crate::SharedContent) + 'static) -> Self {
         self.on_share = Some(Box::new(receive));
+        self
+    }
+
+    /// Tells `changed` when the application comes to the foreground, loses the focus, goes to
+    /// the background or is about to end (milestone 1036): see [`Lifecycle`]. The place to stop
+    /// what is not worth doing while nobody looks, and to start it again.
+    ///
+    /// ```
+    /// use frus_shell::{FrusApp, Lifecycle};
+    /// use frus_widgets::text;
+    ///
+    /// let app = FrusApp::from_fn(|_| Box::new(text("Messages"))).on_lifecycle(|state| {
+    ///     match state {
+    ///         Lifecycle::Resumed => frus_shell::log::info!("ask the server for news"),
+    ///         Lifecycle::Paused => frus_shell::log::info!("stop asking"),
+    ///         _ => {}
+    ///     }
+    /// });
+    /// # let _ = app;
+    /// ```
+    ///
+    /// It is told once per change, `Resumed` at the start included. On a desktop and in a
+    /// browser a window without the focus is `Inactive`: it may still be in view.
+    pub fn on_lifecycle(mut self, changed: impl Fn(Lifecycle) + 'static) -> Self {
+        self.on_lifecycle = Some(Box::new(changed));
         self
     }
 
@@ -622,6 +649,12 @@ impl Application for FrusApp {
         Command::none()
     }
 
+    fn on_lifecycle(&mut self, state: Lifecycle) {
+        if let Some(changed) = &self.on_lifecycle {
+            changed(state);
+        }
+    }
+
     fn on_share(&mut self, shared: crate::SharedContent) -> Command<Callback> {
         if let Some(receive) = &self.on_share {
             receive(shared);
@@ -744,6 +777,18 @@ mod tests {
     /// A window-sized target: a tap anywhere lands on it.
     fn target(on_tap: impl Into<Callback>) -> Box<dyn Widget> {
         Box::new(Container::new().width(SIDE).height(SIDE).on_click(on_tap))
+    }
+
+    /// Milestone 1036: the application is told of the foreground and the background.
+    #[test]
+    fn a_change_of_lifecycle_reaches_the_application() {
+        let seen: Rc<RefCell<Vec<Lifecycle>>> = Rc::default();
+        let told = seen.clone();
+        let mut app = FrusApp::from_fn(|_| Box::new(frus_widgets::text("Messages")))
+            .on_lifecycle(move |state| told.borrow_mut().push(state));
+        Application::on_lifecycle(&mut app, Lifecycle::Resumed);
+        Application::on_lifecycle(&mut app, Lifecycle::Paused);
+        assert_eq!(*seen.borrow(), [Lifecycle::Resumed, Lifecycle::Paused]);
     }
 
     /// **What goes around the pages reaches the router from the first frame** (milestone

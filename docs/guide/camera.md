@@ -128,7 +128,7 @@ async fn shoot(camera: &CameraController) -> Result<(), frus::CameraError> {
 ```
 
 On Android the JPEG is the camera's own, turned upright by its EXIF orientation. To show it
-on the screen, decode it (`Image::memory`, or `frus::image_cache` for a file) as any picture.
+on the screen, keep an `ImageBytes::from(picture.bytes)` and give it to `Image::bytes`.
 
 `set_description(other)` switches to another camera (the front one) and keeps the preview;
 `pause_preview()` and `resume_preview()` close it and open it again. You do not need either

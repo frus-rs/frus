@@ -91,8 +91,9 @@ impl CalendarDate {
 
     /// Today, by the system clock (UTC).
     pub fn today() -> Self {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        // Not the standard library's clock: it panics in a browser.
+        let secs = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         Self::from_days(secs.div_euclid(86_400))
