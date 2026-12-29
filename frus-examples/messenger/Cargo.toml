@@ -1,0 +1,106 @@
+[package]
+name = "messenger"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+# A standalone project: without this, Cargo walks up to the frus repository's own
+# workspace (this folder sits inside it) and refuses to build a non-member. The server and
+# what the two say to each other are crates of their own.
+[workspace]
+members = ["protocol", "server"]
+
+# Library: `rlib` for the desktop binary, `cdylib` (the `.so`) for Android.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# This points at the frus checkout the example sits in; outside it, use the published crate
+# instead, with the same features.
+frus = { path = "../../crates/frus", features = [
+    "net",             # the server, and the pictures it keeps
+    "json",            # what is said to it
+    "sqlite",          # the conversations, kept on the device
+    "video-recording", # the camera, its pictures and its videos
+    "audio",           # voice messages
+    "file-picker",     # photos and videos already on the device
+] }
+messenger-protocol = { path = "protocol" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-channel = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `std::time::Instant` does not exist in a browser.
+web-time = "1"
+
+[dev-dependencies]
+frus = { path = "../../crates/frus", features = ["testing"] }
+messenger-server = { path = "server" }
+
+# Web (wasm): the `frus::main!` macro generates the `#[wasm_bindgen(start)]` entry point.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+# Why the application asks: the person reads these words.
+[package.metadata.frus.permissions]
+camera = "Takes the photos and films the videos you send."
+microphone = "Records your voice messages and the sound of your videos."
+
+# --- Android packaging (cargo-apk) ---
+#
+#     frus run -d android                  # build, install and start on the device
+#     frus build apk                       # the APK you ship
+[package.metadata.android]
+package = "com.example.messenger"
+build_targets = ["aarch64-linux-android"]
+# The launch theme lives here — see `res/values/styles.xml`.
+resources = "res"
+
+[package.metadata.android.application]
+label = "Messenger"
+icon = "@mipmap/ic_launcher"
+# NoActionBar launch theme: no white flash before the first frame, and no 56 dp
+# action bar eating into the safe area.
+theme = "@style/LaunchTheme"
+
+# The configuration changes followed in place (see frus-demo's manifest).
+[package.metadata.android.application.activity]
+config_changes = "orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|mcc|mnc|touchscreen|navigation|colorMode|fontWeightAdjustment|grammaticalGender"
+
+# The activity enters frus first (milestone 762): frus then answers Android's request for the
+# application's saved state itself, on every Android version, so state restoration works
+# before Android 10 too. Needs a frus newer than 0.5.0, which defines that function.
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.func_name"
+value = "frus_native_activity_on_create"
+
+[package.metadata.android.sdk]
+min_sdk_version = 24
+target_sdk_version = 34
+
+# `frus run` builds in debug: the dependencies (the renderer, the text shaper, frus)
+# are optimised so that it stays smooth; this crate is not, so it rebuilds quickly.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The Web build: smallest code first (see README.md, "Web").
+#
+#     cargo build --lib --target wasm32-unknown-unknown --profile web-release
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

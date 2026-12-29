@@ -497,6 +497,7 @@ jobs:
           - { name: forms, dir: frus-examples/forms }
           - { name: hello_world, dir: frus-examples/hello_world }
           - { name: http, dir: frus-examples/http }
+          - { name: messenger, dir: frus-examples/messenger }
           - { name: navigation, dir: frus-examples/navigation }
           - { name: notes, dir: frus-examples/notes }
           - { name: websocket, dir: frus-examples/websocket }
