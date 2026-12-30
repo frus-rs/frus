@@ -89,7 +89,7 @@ mod log_interceptor;
 mod options;
 mod params;
 mod response;
-mod tls;
+pub(crate) mod tls;
 mod transformer;
 
 use std::future::IntoFuture;

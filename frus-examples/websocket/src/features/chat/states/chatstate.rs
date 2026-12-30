@@ -6,9 +6,23 @@
 
 use std::time::Duration;
 
-use crate::features::chat::controllers::connection::{Connection, Event};
+use frus::WebSocket;
+
 use crate::features::chat::controllers::reconnect::backoff;
 use crate::models::message::{Kind, Message, TimeOfDay};
+
+/// What a connection reports, in the order it happens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The server accepted: messages can go both ways.
+    Connected,
+    /// The server sent a message.
+    Received(String),
+    /// The server closed the connection. Carries its reason, if it gave one.
+    Closed(Option<String>),
+    /// The connection could not be made, or broke. Nothing more will come from it.
+    Failed(String),
+}
 
 /// Where the connection stands — what the status chip shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,8 +59,8 @@ pub struct ChatState {
     /// ignored — the one guard against a late event from a previous connection.
     pub session: u64,
     next_id: u64,
-    /// The live connection, if any. Dropping it closes the socket.
-    connection: Option<Connection>,
+    /// The live connection, if any: a copy of the one the page's task reads.
+    connection: Option<WebSocket>,
 }
 
 impl ChatState {
@@ -80,7 +94,7 @@ impl ChatState {
     }
 
     /// Keeps the connection opened for the current session.
-    pub fn attach(&mut self, connection: Connection) {
+    pub fn attach(&mut self, connection: WebSocket) {
         self.connection = Some(connection);
     }
 
@@ -152,16 +166,6 @@ impl ChatState {
         }
     }
 
-    /// A future that ends when the live connection does, or at once without one. The Web
-    /// page waits on it: see `browser.rs`.
-    #[cfg(target_arch = "wasm32")]
-    pub fn watch(&self) -> crate::features::chat::controllers::connection::Watch {
-        use crate::features::chat::controllers::connection::Watch;
-        self.connection
-            .as_ref()
-            .map_or_else(Watch::none, |connection| connection.watch())
-    }
-
     // --- Sending -------------------------------------------------------------------------
 
     pub fn set_draft(&mut self, text: String) {
@@ -188,7 +192,8 @@ impl ChatState {
     pub fn send_draft(&mut self, at: TimeOfDay) {
         if let Some(text) = self.take_draft(at) {
             if let Some(connection) = &self.connection {
-                connection.send(text);
+                // If it is closed already, the task is about to say why.
+                let _ = connection.send(text);
             }
         }
     }

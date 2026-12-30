@@ -87,7 +87,7 @@ mod back_closes_overlays_tests;
 mod auth;
 #[cfg(any(android, test))]
 mod autofill;
-#[cfg(any(feature = "auth", feature = "passkeys"))]
+#[cfg(any(feature = "auth", feature = "passkeys", all(feature = "net", not(web))))]
 mod base64url;
 // The build mode, the flavor, the version and the build-time values (milestone 790).
 // The buses of a Linux desktop, and the notification a check waits with (milestone 1029).
@@ -173,6 +173,9 @@ pub mod dio;
 /// Cross-platform `fetch` HTTP helper (behind the `net` feature).
 #[cfg(feature = "net")]
 pub mod net;
+// WebSockets (milestone 1042).
+#[cfg(feature = "net")]
+mod web_socket;
 // NFC tags (milestone 934).
 pub mod nfc;
 #[cfg(web)]
@@ -523,6 +526,11 @@ pub use purchases::{
 pub use video::{
     DataSource, DurationRange, VideoControls, VideoControlsStyle, VideoError, VideoPlayer,
     VideoPlayerController, VideoPlayerValue, VideoProgressColors, VideoProgressIndicator,
+};
+/// A connection that stays open (feature `net`, milestone 1042): [`WebSocket`].
+#[cfg(feature = "net")]
+pub use web_socket::{
+    WebSocket, WebSocketClose, WebSocketError, WebSocketMessage, WebSocketOptions,
 };
 
 /// The size the disk cache of network images is kept under by default.

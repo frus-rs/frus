@@ -28,7 +28,7 @@ the three ways to keep state, `async` work, and how to run on a phone. Then the 
 
 | Page | What it covers |
 | --- | --- |
-| [Talking to a server](network.md) | Requests, JSON, loading a screen's data, sending a form |
+| [Talking to a server](network.md) | Requests, JSON, loading a screen's data, sending a form, a WebSocket |
 | [Pictures, a database and signing in](data.md) | Network images cached on disk, SQLite with migrations and transactions, OAuth 2 / OpenID Connect sign-in with PKCE |
 | [The system around the application](platform.md) | The window, file dialogs, dropped files, notifications, the tray, the taskbar, global shortcuts, the icon, permissions, preferences, secrets |
 | [Plugins: write, test and publish one](plugins.md) | A capability frus does not wrap: its calls and events declared once, each platform's side in Java or Kotlin, Swift, JavaScript or Rust, testing, versioning, publishing |

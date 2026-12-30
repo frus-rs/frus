@@ -515,6 +515,13 @@ pub use frus_shell::{
 #[cfg(feature = "net")]
 pub use frus_shell::dio;
 
+// **A connection that stays open** (feature `net`, milestone 1042): text and bytes both ways,
+// the same on the desktop, on Android, on iOS and in a browser.
+#[cfg(feature = "net")]
+pub use frus_shell::{
+    WebSocket, WebSocketClose, WebSocketError, WebSocketMessage, WebSocketOptions,
+};
+
 #[cfg(all(feature = "net", not(target_arch = "wasm32")))]
 pub use frus_shell::DEFAULT_DISK_CACHE_BYTES;
 /// **The cache of network images** (feature `net`, milestone 795): `frus::image_cache()`

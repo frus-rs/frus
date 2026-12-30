@@ -59,7 +59,19 @@ global-shortcuts = ["dep:global-hotkey"]
 # as it brings the Secret Service's D-Bus client on Linux and Security.framework's bindings on
 # Apple systems.
 secure-store = ["dep:security-framework", "dep:secret-service"]
-net = ["dep:ureq", "dep:async-lock", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-roots"]
+net = [
+    "dep:ureq",
+    "dep:async-lock",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:webpki-roots",
+    # `WebSocket` (milestone 1042): its handshake's hash, and its queue of messages.
+    "dep:ring",
+    "dep:async-channel",
+    "web-sys/BinaryType",
+    "web-sys/CloseEvent",
+    "web-sys/WebSocket",
+]
 json = ["net", "dep:serde_json"]
 # A SQLite database in the application's data folder: `database()` (milestone 795). Off by
 # default: SQLite is compiled in (rusqlite's `bundled`), about a megabyte of native code.
@@ -231,7 +243,11 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 # SQLite (feature `sqlite`): compiled from its amalgamation by `bundled`, so every platform
 # has the same version and nothing is to be installed.
 rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
-# The sign-in's hashing and random bytes (feature `auth`): the TLS stack's own crate.
+# The fallback when the system's certificates cannot be read (an Android run without an activity,
+# a Linux without a CA bundle): the bundled Mozilla roots. Already in the tree through ureq.
+webpki-roots = { version = "1", optional = true }
+# The sign-in's hashing and random bytes (feature `auth`), and the hash of a WebSocket's
+# handshake (feature `net`): the TLS stack's own crate.
 ring = { version = "0.17", optional = true }
 
 # The reader's preferred languages, everywhere but Android and the Web — Windows,
@@ -487,9 +503,6 @@ jni = "0.21"
 # The Java VM a texture surface's `android.view.Surface` is made in (milestone 793); already
 # in the tree through winit.
 ndk-context = "0.1"
-# `dio`'s fallback when the system trust store cannot be asked (a run without an activity):
-# the bundled Mozilla roots. Already in the tree through ureq.
-webpki-roots = { version = "1", optional = true }
 
 # `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
 # The security key made for the passkeys' tests on Linux (milestone 1029). Both are already in the
@@ -501,6 +514,8 @@ ring = "0.17"
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# The server the WebSocket client is tested against (milestone 1042): written by others.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 # The animation speed is process-wide, so its test is a binary of its own; it drives the
 # windowless driver, hence the feature.

@@ -1,7 +1,6 @@
 //! Tests for `websocket::features::chat::states::chatstate`, moved out of `src/` (milestone 664).
 
 use std::time::Duration;
-use websocket::features::chat::controllers::connection::Event;
 use websocket::features::chat::states::chatstate::*;
 use websocket::models::message::{Kind, TimeOfDay};
 

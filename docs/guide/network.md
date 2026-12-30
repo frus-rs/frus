@@ -316,8 +316,8 @@ fn post_list() -> Box<dyn Widget> {
 
 To load again — a "Retry" button, a pull to refresh — make the key a counter and add one to it.
 `FutureBuilder::new(key, make, build)` is the same thing as a widget, for a part of a screen
-built from data of its own; `use_stream` and `StreamBuilder` follow a stream of values, such as
-the messages of a WebSocket.
+built from data of its own; `use_stream` and `StreamBuilder` follow a stream of values and show
+the latest one.
 
 ## Sending: an `async` handler
 
@@ -394,6 +394,117 @@ its way, the task ends with it and the answer changes nothing. A `StatefulWidget
 same thing with `cx.async_callback(|state| async move { … })` and changes its state with
 `state.set_state(..)`; the getting-started guide shows both, and how to cancel a task that a
 newer one replaces.
+
+## A connection that stays open: `WebSocket`
+
+A chat, a live score, a document edited by several people: the server speaks when it has
+something to say, and nobody asks it again and again. `WebSocket` is the same on the desktop,
+on Android, on iOS and in a browser.
+
+```rust
+use frus::{WebSocket, WebSocketError, WebSocketMessage};
+
+async fn talk() -> Result<(), WebSocketError> {
+    let socket = WebSocket::connect("wss://example.com/chat").await?;
+    socket.send("hello")?;
+    while let Some(message) = socket.next().await {
+        match message? {
+            WebSocketMessage::Text(text) => println!("{text}"),
+            WebSocketMessage::Binary(bytes) => println!("{} bytes", bytes.len()),
+        }
+    }
+    // Closed by one side or the other; a connection that broke is an error above.
+    println!("{:?}", socket.close_reason());
+    Ok(())
+}
+```
+
+- **Sending never waits.** The message is queued. `buffered_amount()` says how much has not
+  gone, for a sender of large things.
+- **A copy is the same connection**: one task reads while a button sends. It closes when the
+  last copy is dropped, or with `close()`.
+- **Nothing reconnects by itself**: only the application knows what it missed. Wait a moment
+  after `WebSocketError::Connection`, longer each time, and connect again.
+- **A quiet connection costs nothing**: no thread wakes until something comes.
+
+In a page, a task owned by its state reads the messages, and ends with the page:
+
+```rust
+use frus::{
+    column, Button, State, StateContext, StatefulWidget, Text, WebSocket, WebSocketMessage, Widget,
+};
+
+struct Chat;
+
+#[derive(Default)]
+struct ChatState {
+    socket: Option<WebSocket>,
+    lines: Vec<String>,
+}
+
+impl StatefulWidget for Chat {
+    type State = ChatState;
+    fn create_state(&self) -> ChatState {
+        ChatState::default()
+    }
+}
+
+impl State for ChatState {
+    type Widget = Chat;
+
+    fn init_state(&mut self, cx: &StateContext<Self>) {
+        let page = cx.handle();
+        page.clone().spawn(async move {
+            let Ok(socket) = WebSocket::connect("wss://example.com/chat").await else {
+                return page.set_state(|state| state.lines.push("Not connected".into()));
+            };
+            page.set_state(|state| state.socket = Some(socket.clone()));
+            while let Some(Ok(WebSocketMessage::Text(text))) = socket.next().await {
+                page.set_state(|state| state.lines.push(text));
+            }
+            page.set_state(|state| state.socket = None);
+        });
+    }
+
+    fn build(&self, cx: &StateContext<Self>) -> Box<dyn Widget> {
+        let say = cx.callback(|state: &mut ChatState| {
+            if let Some(socket) = &state.socket {
+                let _ = socket.send("hello");
+            }
+        });
+        Box::new(column![
+            Text::new(self.lines.join("\n")),
+            Button::new("Say hello").on_press(say),
+        ])
+    }
+}
+```
+
+`WebSocketOptions` says more before connecting:
+
+```rust,no_run
+# async fn run() -> Result<(), frus::WebSocketError> {
+use std::time::Duration;
+
+let socket = frus::WebSocketOptions::new("wss://example.com/chat")
+    .protocol("chat.v2")
+    .header("Authorization", "Bearer …")
+    .ping_interval(Duration::from_secs(30))
+    .connect()
+    .await?;
+# Ok(()) }
+```
+
+- **`ping_interval`** notices a network that went away without a word, such as a phone that
+  left the Wi-Fi. Without it, only sending something does. It is off unless asked, as each ping
+  wakes a phone's radio.
+- **A browser** adds no header: `connect` then answers `Invalid`. Put a short-lived token in
+  the address, or in the first message. It pings by itself, limits the size of a message
+  itself, and says neither why a connection failed nor the server's status.
+- **Not there yet**: compression, and going through a proxy.
+
+The [`websocket` example](https://github.com/frus-rs/frus/tree/master/frus-examples/websocket)
+is a whole chat, with the waits between two tries.
 
 ## Work that is not waiting
 
