@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use frus_widgets::{ExternalTexture, FrameOrientation, TextureId};
+use frus_widgets::{ExternalTexture, FrameOrientation, TextureId, YuvColorSpace};
 
 use super::{
     choose_size, lock, picture_degrees, preview_orientation, CameraDescription, CameraError,
@@ -468,6 +468,8 @@ impl Preview {
         let surface =
             TextureSurface::readable_with_texture(texture, size.0, size.1, SurfaceFormat::Yuv420)
                 .map_err(|e| CameraError::Platform(e.to_string()))?;
+        // What Android's cameras give in this format: JPEG's colours, over the full range.
+        surface.set_color_space(YuvColorSpace::Bt601Full);
         let surface = Arc::new(surface);
         *slot = Some((surface.clone(), size));
         Ok(surface)

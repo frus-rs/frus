@@ -231,7 +231,8 @@ frus records; it does not trim, join or filter a video afterwards.
 the time of the call: copy what you keep, and return quickly, or frames are dropped. The
 frame says its layout (`Yuv420` on Android, `Nv12` on Windows, `Nv12` or `Rgba8` on Linux,
 `Rgba8` on the web), its
-planes with their strides, and how it must turn to stand upright.
+planes with their strides, and how it must turn to stand upright. The colours are BT.601's: over
+the full range (0 to 255) in `Yuv420`, over the limited one (16 to 235) in `Nv12`.
 
 ```rust,no_run
 use frus::CameraController;

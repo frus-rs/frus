@@ -260,9 +260,11 @@ pub struct Picture {
 /// The layout of a [`CameraImage`]'s pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CameraImageFormat {
-    /// YUV 4:2:0 in three planes, Y then U then V, each with its own strides (Android).
+    /// YUV 4:2:0 in three planes, Y then U then V, each with its own strides (Android). BT.601
+    /// over the full range, 0 to 255, as in a JPEG.
     Yuv420,
-    /// NV12: Y, then U and V interleaved (Windows).
+    /// NV12: Y, then U and V interleaved (Windows, Linux). BT.601 over the limited range, 16 to
+    /// 235.
     Nv12,
     /// 8-bit RGBA, one plane (the web).
     Rgba8,

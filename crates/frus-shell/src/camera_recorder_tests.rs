@@ -72,7 +72,7 @@ fn a_frame_of_the_files_shape_is_copied_as_it_is() {
     for format in [CameraImageFormat::Yuv420, CameraImageFormat::Nv12] {
         let mut out = Vec::new();
         frame.with(format, FrameOrientation::UPRIGHT, |image| {
-            fit(image, 0, (6, 4), 8, &mut out)
+            fit(image, 0, (6, 4), 8, false, &mut out)
         });
         assert_eq!(out.len(), 8 * 6, "{format:?}");
         assert_eq!(out[..6], [0, 1, 2, 3, 4, 5], "{format:?}");
@@ -89,7 +89,7 @@ fn half_a_turn_is_the_same_picture_upside_down() {
     let picture = |turns| {
         let mut out = Vec::new();
         frame.with(CameraImageFormat::Yuv420, FrameOrientation::UPRIGHT, |i| {
-            fit(i, turns, (6, 6), 8, &mut out)
+            fit(i, turns, (6, 6), 8, false, &mut out)
         });
         out
     };
@@ -146,7 +146,7 @@ fn the_colours_come_out_in_order_whatever_the_layout() {
             orientation: FrameOrientation::UPRIGHT,
         };
         let mut out = Vec::new();
-        fit(&image, 0, (4, 4), 4, &mut out);
+        fit(&image, 0, (4, 4), 4, false, &mut out);
         assert_eq!(out[16..], expected, "{name}");
     }
 }
@@ -156,7 +156,7 @@ fn an_odd_frame_loses_its_last_row_and_column() {
     let frame = Frame::new(7, 5);
     let mut out = Vec::new();
     frame.with(CameraImageFormat::Nv12, FrameOrientation::UPRIGHT, |i| {
-        fit(i, 0, (6, 4), 8, &mut out)
+        fit(i, 0, (6, 4), 8, false, &mut out)
     });
     assert_eq!(out[..6], [0, 1, 2, 3, 4, 5]);
     assert_eq!(out[8..14], [7, 8, 9, 10, 11, 12]);
@@ -170,7 +170,7 @@ fn another_cameras_frame_is_turned_into_the_files_picture() {
     let turned = |turns, size: (u32, u32)| {
         let mut out = Vec::new();
         frame.with(CameraImageFormat::Nv12, FrameOrientation::UPRIGHT, |i| {
-            fit(i, turns, size, size.0 as usize, &mut out)
+            fit(i, turns, size, size.0 as usize, false, &mut out)
         });
         out.truncate((size.0 * size.1) as usize);
         out
@@ -185,14 +185,14 @@ fn a_frame_of_another_shape_is_scaled_onto_black() {
     let frame = Frame::new(4, 2);
     let mut out = Vec::new();
     frame.with(CameraImageFormat::Nv12, FrameOrientation::UPRIGHT, |i| {
-        fit(i, 0, (4, 4), 4, &mut out)
+        fit(i, 0, (4, 4), 4, false, &mut out)
     });
     assert_eq!(out[..4], [16; 4], "black above");
     assert_eq!(out[4..12], [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(out[12..16], [16; 4], "black below");
     // Twice as large: each pixel four times.
     frame.with(CameraImageFormat::Nv12, FrameOrientation::UPRIGHT, |i| {
-        fit(i, 0, (8, 4), 8, &mut out)
+        fit(i, 0, (8, 4), 8, false, &mut out)
     });
     assert_eq!(out[..8], [0, 0, 1, 1, 2, 2, 3, 3]);
     assert_eq!(out[24..32], [4, 4, 5, 5, 6, 6, 7, 7]);
@@ -216,7 +216,7 @@ fn colours_become_yuv() {
             orientation: FrameOrientation::UPRIGHT,
         };
         let mut out = Vec::new();
-        fit(&image, 0, (2, 2), 4, &mut out);
+        fit(&image, 0, (2, 2), 4, false, &mut out);
         let got = [out[0], out[8], out[9]];
         for (got, expected) in got.iter().zip(expected) {
             assert!(got.abs_diff(expected) <= 1, "{rgb:?}: {got:?}, {expected}");
@@ -425,4 +425,35 @@ pub(super) fn spec(name: &str, audio: Option<u32>) -> Spec {
         bit_rate: 800_000,
         audio,
     }
+}
+
+#[test]
+fn full_range_becomes_limited() {
+    assert_eq!([0, 128, 255].map(limited_luma), [16, 126, 235]);
+    assert_eq!([0, 128, 255].map(limited_chroma), [16, 128, 240]);
+
+    // A white picture with a colour: copied, turned, and scaled on black bars.
+    let (y, u, v) = ([255u8; 16], [0u8; 4], [255u8; 4]);
+    let plane = |bytes, row_stride| CameraPlane {
+        bytes,
+        row_stride,
+        pixel_stride: 1,
+    };
+    let planes = [plane(&y[..], 4), plane(&u[..], 2), plane(&v[..], 2)];
+    let image = CameraImage {
+        width: 4,
+        height: 4,
+        format: CameraImageFormat::Yuv420,
+        planes: &planes,
+        orientation: FrameOrientation::UPRIGHT,
+    };
+    let mut out = Vec::new();
+    for turns in 0..4 {
+        fit(&image, turns, (4, 4), 4, true, &mut out);
+        assert_eq!(out[..16], [235; 16], "{turns} turns");
+        assert_eq!(out[16..], [16, 240, 16, 240, 16, 240, 16, 240]);
+    }
+    out.clear();
+    fit(&image, 0, (8, 4), 8, true, &mut out);
+    assert_eq!(out[..8], [16, 16, 235, 235, 235, 235, 16, 16], "black bars");
 }

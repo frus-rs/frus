@@ -572,7 +572,16 @@ impl Active {
         let turns = *feed
             .turns
             .get_or_insert_with(|| (4 + upright_turns(image.orientation) - feed.file_turns) % 4);
-        fit(image, turns, feed.size, feed.stride, &mut feed.picture);
+        // Android's camera gives full-range BT.601; the others the limited range of a video.
+        let full = cfg!(android);
+        fit(
+            image,
+            turns,
+            feed.size,
+            feed.stride,
+            full,
+            &mut feed.picture,
+        );
         match encoder.frame(&feed.picture, at) {
             Ok(()) => {
                 feed.frames += 1;
@@ -672,7 +681,7 @@ fn upright_turns(orientation: FrameOrientation) -> u32 {
     }
 }
 
-/// A pixel's colour, as limited-range BT.601.
+/// A pixel's colour in BT.601: limited range from RGB, the camera's own from YUV.
 #[cfg(not(web))]
 fn yuv(image: &CameraImage<'_>, x: u32, y: u32) -> [u8; 3] {
     let sample = |plane: usize, x: usize, y: usize, offset: usize, missing: u8| {
@@ -735,16 +744,33 @@ fn half_turn(plane: &mut [u8], stride: usize, width: usize, size: usize) {
     }
 }
 
+/// Full-range luma brought into the limited range (16 to 235).
+#[cfg(not(web))]
+fn limited_luma(y: u8) -> u8 {
+    // 219 / 255, in 65536ths: a shape the compiler turns into vector instructions.
+    ((u32::from(y) * 56_284 + 0x8000 + (16 << 16)) >> 16) as u8
+}
+
+/// A full-range colour difference brought into the limited range (16 to 240, about 128).
+#[cfg(not(web))]
+fn limited_chroma(c: u8) -> u8 {
+    // 224 / 255 about 128, in 65536ths.
+    ((u32::from(c) * 57_569 + 1_052_560) >> 16) as u8
+}
+
 /// `image`, turned clockwise by `turns` quarters, in an NV12 picture of `size` with rows
-/// `stride` bytes apart. One of another shape is scaled to fit, on black.
+/// `stride` bytes apart. One of another shape is scaled to fit, on black. The picture is of
+/// the limited range; `full` says that the YUV samples of `image` are not.
 #[cfg(not(web))]
 fn fit(
     image: &CameraImage<'_>,
     turns: u32,
     (width, height): (u32, u32),
     stride: usize,
+    full: bool,
     out: &mut Vec<u8>,
 ) {
+    let full = full && image.format != CameraImageFormat::Rgba8;
     let (w, h) = (width as usize, height as usize);
     let luma_len = stride * h;
     out.resize(luma_len + stride * (h / 2), 0);
@@ -810,6 +836,14 @@ fn fit(
             half_turn(luma, stride, w, 1);
             half_turn(chroma, stride, w, 2);
         }
+        if full {
+            for row in luma.chunks_exact_mut(stride) {
+                row[..w].iter_mut().for_each(|y| *y = limited_luma(*y));
+            }
+            for row in chroma.chunks_exact_mut(stride) {
+                row[..w].iter_mut().for_each(|c| *c = limited_chroma(*c));
+            }
+        }
         return;
     }
 
@@ -839,7 +873,10 @@ fn fit(
             3 => (sw - 1 - ry, rx),
             _ => (rx, ry),
         };
-        yuv(image, x, y)
+        match yuv(image, x, y) {
+            [y, u, v] if full => [limited_luma(y), limited_chroma(u), limited_chroma(v)],
+            limited => limited,
+        }
     };
     for y in 0..h {
         for x in 0..w {
