@@ -831,6 +831,22 @@ impl<Msg: Clone + 'static> Widget<Msg> for Carousel<Msg> {
         }
     }
 
+    // The width of a parent that has none of its own yet is nothing: it is asked for, and the
+    // style's is what stands where it is not granted.
+    fn fill_axes(&self, _theme: &crate::theme::Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width == Dimension::Percent(1.0),
+            vertical: false,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width == Dimension::Percent(1.0),
+            vertical: false,
+        }
+    }
+
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         self.children.get_or_init(|| vec![self.make()])
     }

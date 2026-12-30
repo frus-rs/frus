@@ -1507,6 +1507,22 @@ impl<Msg: 'static> Widget<Msg> for WebViewWidget<Msg> {
         }
     }
 
+    // The whole of a parent that has no size of its own yet is nothing: the room is asked
+    // for, and the style's is what stands where none is granted.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width.is_none(),
+            vertical: false,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.width.is_none(),
+            vertical: false,
+        }
+    }
+
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         &self.fallback
     }

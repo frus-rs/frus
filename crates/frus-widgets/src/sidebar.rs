@@ -541,6 +541,22 @@ impl<Msg: Clone + 'static> Widget<Msg> for Sidebar<Msg> {
         }
     }
 
+    // The whole of a parent that has no size of its own yet is nothing: the room is asked
+    // for, and the style's is what stands where none is granted.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.has_body,
+            vertical: self.has_body,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.has_body,
+            vertical: self.has_body,
+        }
+    }
+
     fn build_themed(&self, theme: &Theme) {
         let _ = self.built.get_or_init(|| vec![self.build(theme)]);
     }

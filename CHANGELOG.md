@@ -79,6 +79,11 @@ any release may break.
   from its height; it now reads what the file says. The camera's preview and recordings were too
   contrasted, their full-range pictures taken for limited ones. A recorded video now says its
   standard, on Windows too: a 720p one played with the greens and reds of another.
+- **Fixed: a camera preview, a video or a texture alone in a page showed nothing** (J1048), and so
+  did an `AspectRatio` and a `Sidebar` with a body: under a parent with no size of its own, as the
+  application's root or a column, they now take the room there is. A `DraggableScrollableSheet` and
+  an `OverflowBox` stood in the wrong place there, and the title of a large sliver app bar could end
+  in "…" with room to spare.
 - **Fixed: a film held in the application, asked for twice at once** (J1045), could fail to open the
   first time.
 - **Fixed: a picture that landed while a frame was drawn** (J1044) stayed away until something else
