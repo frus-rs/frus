@@ -82,6 +82,7 @@ public final class FrusVideoReducer {
     private final MediaExtractor pictures = new MediaExtractor();
     private MediaExtractor sound;
     private MediaFormat pictureFormat;
+    private MediaFormat decoded;
     private MediaFormat soundFormat;
     private MediaCodec decoder;
     private MediaCodec encoder;
@@ -96,6 +97,7 @@ public final class FrusVideoReducer {
     private boolean writing;
     private boolean picturesRead;
     private boolean picturesDrawn;
+    private boolean coloured;
     private long moved;
 
     private ByteBuffer copy;
@@ -172,20 +174,21 @@ public final class FrusVideoReducer {
         int rate = Math.max(1, Math.min(120,
                 number(pictureFormat, MediaFormat.KEY_FRAME_RATE, 30)));
         encoder = pictureEncoder(newWidth, newHeight, bits, rate);
-        canvas = new Canvas(encoder.createInputSurface(), width, height, newWidth, newHeight);
+        int light = number(pictureFormat, MediaFormat.KEY_COLOR_TRANSFER, 0);
+        boolean bright = light == MediaFormat.COLOR_TRANSFER_ST2084
+                || light == MediaFormat.COLOR_TRANSFER_HLG;
+        // The decoder turns the colours of a bright picture itself: they are not read raw then.
+        canvas = new Canvas(encoder.createInputSurface(), width, height, newWidth, newHeight,
+                !bright);
         encoder.start();
         width = newWidth;
         height = newHeight;
 
         // Turned by the players, as before: not here too.
         pictureFormat.setInteger(MediaFormat.KEY_ROTATION, 0);
-        if (Build.VERSION.SDK_INT >= 31) {
-            int light = number(pictureFormat, MediaFormat.KEY_COLOR_TRANSFER, 0);
-            if (light == MediaFormat.COLOR_TRANSFER_ST2084
-                    || light == MediaFormat.COLOR_TRANSFER_HLG) {
-                pictureFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST,
-                        MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-            }
+        if (bright && Build.VERSION.SDK_INT >= 31) {
+            pictureFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST,
+                    MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         }
         decoder = MediaCodec.createDecoderByType(pictureFormat.getString(MediaFormat.KEY_MIME));
         decoder.configure(pictureFormat, canvas.input, null, 0);
@@ -213,6 +216,11 @@ public final class FrusVideoReducer {
         format.setInteger(MediaFormat.KEY_BIT_RATE, bits);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, rate);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        // An encoder makes these numbers of what is drawn, whatever the size, and some then write
+        // that a large picture has the others: said here, the file tells the truth.
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_PAL);
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         Exception refused = null;
         for (MediaCodecInfo one : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
                 .getCodecInfos()) {
@@ -317,6 +325,10 @@ public final class FrusVideoReducer {
         if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
             return false;
         }
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            decoded = decoder.getOutputFormat();
+            return true;
+        }
         if (index < 0) {
             return true;
         }
@@ -325,6 +337,11 @@ public final class FrusVideoReducer {
         boolean end = (info.flags & END) != 0;
         decoder.releaseOutputBuffer(index, shown);
         if (shown) {
+            if (!coloured) {
+                coloured = true;
+                canvas.colours(colour(MediaFormat.KEY_COLOR_STANDARD),
+                        colour(MediaFormat.KEY_COLOR_RANGE));
+            }
             canvas.draw(time);
             at = Math.max(at, time);
         }
@@ -333,6 +350,12 @@ public final class FrusVideoReducer {
             picturesDrawn = true;
         }
         return true;
+    }
+
+    /** What the file says of its colours, or else the decoder; 0 when neither does. */
+    private int colour(String key) {
+        int said = number(pictureFormat, key, 0);
+        return said != 0 || decoded == null ? said : number(decoded, key, 0);
     }
 
     /** Copies the sound up to where the pictures are, so that the file holds them side by side. */
@@ -516,7 +539,26 @@ public final class FrusVideoReducer {
                 + "void main(){gl_FragColor=vec4(((read(-0.25,-0.25)+read(0.25,-0.25)"
                 + "+read(-0.25,0.25)+read(0.25,0.25))*0.25).rgb,1.0);}";
 
+        /**
+         * The same, from the numbers the film has: a graphics driver may take those of a large
+         * picture for those of a small one, and every colour is then a little off.
+         */
+        private static final String RAW_PLACE = "#version 300 es\nuniform mat4 turn;in vec4 at;"
+                + "out vec2 from;void main(){gl_Position=at;"
+                + "from=(turn*vec4(at.xy*0.5+0.5,0.0,1.0)).xy;}";
+        private static final String RAW_COLOR = "#version 300 es\n"
+                + "#extension GL_EXT_YUV_target:require\n"
+                + "precision highp float;in vec2 from;out vec4 color;uniform vec2 reach;"
+                + "uniform __samplerExternal2DY2YEXT film;uniform mat3 colours;uniform vec3 none;"
+                + "vec3 read(float x,float y){return texture(film,from+reach*vec2(x,y)).rgb;}"
+                + "void main(){vec3 met=(read(-0.25,-0.25)+read(0.25,-0.25)"
+                + "+read(-0.25,0.25)+read(0.25,0.25))*0.25;"
+                + "color=vec4(clamp(colours*(met-none),0.0,1.0),1.0);}";
+
         final Surface input;
+        private final boolean large;
+        private boolean raw;
+        private int program;
         private final SurfaceTexture texture;
         private final HandlerThread thread = new HandlerThread("frus-video-pictures");
         private final Surface output;
@@ -527,9 +569,11 @@ public final class FrusVideoReducer {
         private EGLSurface surface = EGL14.EGL_NO_SURFACE;
         private boolean arrived;
 
-        Canvas(Surface output, int fromWidth, int fromHeight, int width, int height)
-                throws IOException {
+        Canvas(Surface output, int fromWidth, int fromHeight, int width, int height,
+                boolean plain) throws IOException {
             this.output = output;
+            large = Math.max(fromWidth, fromHeight) > 1024
+                    || Math.min(fromWidth, fromHeight) > 576;
             display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
             int[] version = new int[2];
             check(EGL14.eglInitialize(display, version, 0, version, 1));
@@ -540,16 +584,27 @@ public final class FrusVideoReducer {
             int[] count = new int[1];
             check(EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0)
                     && count[0] > 0);
-            context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
-                    new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            for (int one = 3; one >= 2 && context.equals(EGL14.EGL_NO_CONTEXT); one--) {
+                context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                        new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, one, EGL14.EGL_NONE}, 0);
+            }
             surface = EGL14.eglCreateWindowSurface(display, configs[0], output,
                     new int[] {EGL14.EGL_NONE}, 0);
             check(EGL14.eglMakeCurrent(display, surface, surface, context));
 
-            int program = GLES20.glCreateProgram();
-            GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, PLACE));
-            GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, COLOR));
-            GLES20.glLinkProgram(program);
+            String can = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            if (plain && can != null && can.contains("GL_EXT_YUV_target")) {
+                try {
+                    program = program(RAW_PLACE, RAW_COLOR);
+                    raw = true;
+                } catch (IOException e) {
+                    // It says it can and cannot: as without it.
+                    program = 0;
+                }
+            }
+            if (!raw) {
+                program = program(PLACE, COLOR);
+            }
             GLES20.glUseProgram(program);
             turnAt = GLES20.glGetUniformLocation(program, "turn");
             GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "reach"),
@@ -582,6 +637,49 @@ public final class FrusVideoReducer {
                 throw new IOException("the device's graphics refused ("
                         + Integer.toHexString(EGL14.eglGetError()) + ")");
             }
+        }
+
+        /**
+         * How to read the film's numbers: the standard and the range as MediaFormat has them, 0
+         * when nobody says. A large picture is then of high definition.
+         */
+        void colours(int standard, int range) {
+            if (!raw) {
+                return;
+            }
+            float red = 0.299f;
+            float blue = 0.114f;
+            if (standard == MediaFormat.COLOR_STANDARD_BT2020) {
+                red = 0.2627f;
+                blue = 0.0593f;
+            } else if (standard == MediaFormat.COLOR_STANDARD_BT709 || (standard == 0 && large)) {
+                red = 0.2126f;
+                blue = 0.0722f;
+            }
+            float green = 1 - red - blue;
+            boolean full = range == MediaFormat.COLOR_RANGE_FULL;
+            float light = full ? 1 : 255f / 219;
+            float tint = full ? 1 : 255f / 224;
+            float[] to = {light, light, light,
+                    0, -2 * blue * (1 - blue) / green * tint, 2 * (1 - blue) * tint,
+                    2 * (1 - red) * tint, -2 * red * (1 - red) / green * tint, 0};
+            GLES20.glUniformMatrix3fv(GLES20.glGetUniformLocation(program, "colours"), 1, false,
+                    to, 0);
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "none"),
+                    full ? 0 : 16f / 255, 128f / 255, 128f / 255);
+        }
+
+        private static int program(String place, String colour) throws IOException {
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, place));
+            GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, colour));
+            GLES20.glLinkProgram(program);
+            int[] made = new int[1];
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, made, 0);
+            if (made[0] == 0) {
+                throw new IOException(GLES20.glGetProgramInfoLog(program));
+            }
+            return program;
         }
 
         private static int shader(int kind, String text) throws IOException {
