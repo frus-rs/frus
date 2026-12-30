@@ -39,7 +39,7 @@ fn the_system_reads_what_this_crate_does_not() {
 
     frus_image::set_system_decoder(SystemDecoder {
         upright: false,
-        dimensions: |bytes| (bytes.last() == Some(&1)).then_some((400, 300)),
+        dimensions: |bytes| matches!(bytes.last(), Some(1 | 2)).then_some((400, 300)),
         decode: read,
     });
     assert_eq!(dimensions(&photo), Some((400, 300)));
@@ -71,6 +71,11 @@ fn the_system_reads_what_this_crate_does_not() {
     ] {
         assert!(error.message().contains("HEIC"), "{error}");
     }
+    // The system reads the kind, but not this one: the file is at fault.
+    let mut damaged = photo.clone();
+    *damaged.last_mut().unwrap() = 2;
+    let error = decode(&damaged).unwrap_err();
+    assert!(error.message().contains("damaged"), "{error}");
     // A picture this crate reads is never the system's.
     let mut png = Vec::new();
     image::RgbImage::new(3, 2)

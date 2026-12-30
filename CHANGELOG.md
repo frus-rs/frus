@@ -75,6 +75,10 @@ any release may break.
   system's own decoder and encoder, says how far it is, and leaves out the place it was filmed at.
   Android, Windows, Linux and the web, where it takes as long as the video lasts; the messenger's
   videos go through it.
+- **HEIC pictures on Linux** (J1049). With the `images` feature, `Image` and `ImageReduction` read a
+  HEIC through the system's libheif and its HEVC decoder, when both are installed (on Debian and
+  Ubuntu, `libheif1` and `libheif-plugin-libde265`), upright and with the wide colours of a phone
+  brought to sRGB. Without them, the error says what to install.
 - **Fixed: the colours of films on Android** (J1047). The player guessed a film's colour standard
   from its height; it now reads what the file says. The camera's preview and recordings were too
   contrasted, their full-range pictures taken for limited ones. A recorded video now says its

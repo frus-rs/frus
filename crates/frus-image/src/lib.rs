@@ -97,6 +97,21 @@ fn sniff(bytes: &[u8]) -> Sniffed {
     }
 }
 
+/// What to install for a HEIC, where the system can be given a decoder of it.
+#[cfg(all(avif_platform, target_os = "linux"))]
+macro_rules! heic_on_linux {
+    () => {
+        "install libheif with its HEVC decoder (on Debian and Ubuntu, `libheif1` and \
+         `libheif-plugin-libde265`), which a frus application then uses, or "
+    };
+}
+#[cfg(all(avif_platform, not(target_os = "linux")))]
+macro_rules! heic_on_linux {
+    () => {
+        ""
+    };
+}
+
 /// Why this build cannot read `bytes`, when the reason is the build rather than the bytes:
 /// a format whose decoder is a feature left off, or one no build reads. `None` for every
 /// other case, which the decoder itself then judges.
@@ -114,14 +129,20 @@ fn not_in_this_build(bytes: &[u8]) -> Option<DecodeError> {
         }
         #[cfg(avif)]
         Sniffed::Heif if !avif::is_avif(bytes) => {
-            "this is a HEIC picture, which frus does not decode: convert it to AVIF, WebP, JPEG \
-             or PNG"
+            concat!(
+                "this is a HEIC picture, which frus does not decode: ",
+                heic_on_linux!(),
+                "convert it to AVIF, WebP, JPEG or PNG"
+            )
         }
         #[cfg(all(not(avif), avif_platform))]
         Sniffed::Heif => {
-            "this is an AVIF or HEIC picture, and this build decodes neither: for AVIF, turn on \
-             the `avif` feature (`features = [\"avif\"]` on the frus dependency); convert a \
-             HEIC to AVIF, WebP, JPEG or PNG"
+            concat!(
+                "this is an AVIF or HEIC picture, and this build decodes neither: for AVIF, turn \
+                 on the `avif` feature (`features = [\"avif\"]` on the frus dependency); for HEIC, ",
+                heic_on_linux!(),
+                "convert it to AVIF, WebP, JPEG or PNG"
+            )
         }
         #[cfg(not(avif_platform))]
         Sniffed::Heif => {

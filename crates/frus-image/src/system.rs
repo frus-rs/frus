@@ -31,7 +31,7 @@ static SYSTEM: OnceLock<SystemDecoder> = OnceLock::new();
 /// and some Android phones write their photographs as HEIC, whose compression is covered by
 /// patents: frus holds no decoder of it, and the system often does.
 ///
-/// `frus-shell` calls it on Android and on Windows. The first call stands.
+/// `frus-shell` calls it on Android, on Windows and on Linux. The first call stands.
 pub fn set_system_decoder(decoder: SystemDecoder) {
     let _ = SYSTEM.set(decoder);
 }
@@ -95,7 +95,7 @@ pub(crate) fn dimensions(system: &SystemDecoder, bytes: &[u8]) -> Option<(u32, u
 }
 
 /// The system's reading of `bytes`, upright, at least as large as `size` asks. The error is the
-/// one this build gives when the system does not read it either.
+/// one this build gives when the system does not read its kind either.
 pub(crate) fn decode(
     system: &SystemDecoder,
     bytes: &[u8],
@@ -112,8 +112,16 @@ pub(crate) fn decode(
             image::RgbaImage::from_raw(width, height, picture.rgba().to_vec())
         })
         .ok_or_else(|| {
+            // It reads the kind, so this file is at fault, not the build.
+            let known = (system.dimensions)(bytes).is_some();
             not_in_this_build(bytes)
-                .unwrap_or_else(|| DecodeError("the system could not read it".to_owned()))
+                .filter(|_| !known)
+                .unwrap_or_else(|| {
+                    DecodeError(
+                        "the system could not read this HEIC or AVIF picture: it may be damaged"
+                            .to_owned(),
+                    )
+                })
         })?;
     for turn in turns {
         picture = match turn {
