@@ -230,6 +230,10 @@ impl VideoReduction {
         // Written aside, and given its name once whole: it may be the video's own.
         let aside = Aside(path.with_file_name(format!("frus-{number}.{extension}")));
         let made = platform::reduce(&from, &aside.0, self, watch)?;
+        // Given up while its last picture was written: nobody wants the file any more.
+        if !watch.finish() {
+            return Err(VideoReductionError::Failed("given up".into()));
+        }
         std::fs::rename(&aside.0, &path).map_err(|why| failed(&path, why))?;
         let bytes = std::fs::metadata(&path).map_err(|why| failed(&path, why))?;
         Ok(ReducedVideo {
@@ -315,14 +319,19 @@ struct Made {
 mod watch {
     use std::future::{poll_fn, Future};
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::task::Waker;
+
+    const WORKING: u8 = 0;
+    const LEFT: u8 = 1;
+    const WHOLE: u8 = 2;
 
     #[derive(Default)]
     pub(super) struct Watch {
         done: Mutex<(f32, Option<Waker>)>,
-        left: AtomicBool,
+        /// Settled once, by the first of the two: left by who waits, or whole.
+        state: AtomicU8,
     }
 
     impl Watch {
@@ -340,7 +349,19 @@ mod watch {
 
         /// Whether nobody waits any more: the work is to stop.
         pub(super) fn given_up(&self) -> bool {
-            self.left.load(Ordering::Relaxed)
+            self.state.load(Ordering::Relaxed) == LEFT
+        }
+
+        /// Says the video is whole; `false` when it was given up before.
+        pub(super) fn finish(&self) -> bool {
+            self.settle(WHOLE)
+        }
+
+        fn settle(&self, state: u8) -> bool {
+            let settled =
+                self.state
+                    .compare_exchange(WORKING, state, Ordering::Relaxed, Ordering::Relaxed);
+            settled.is_ok()
         }
 
         fn look(&self, waker: &Waker) -> f32 {
@@ -358,7 +379,7 @@ mod watch {
         struct Leaving(Arc<Watch>);
         impl Drop for Leaving {
             fn drop(&mut self) {
-                self.0.left.store(true, Ordering::Relaxed);
+                self.0.settle(LEFT);
             }
         }
         let watch = Arc::new(Watch::default());

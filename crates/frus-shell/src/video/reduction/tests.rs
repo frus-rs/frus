@@ -31,6 +31,35 @@ fn the_rate_follows_the_size_and_never_passes_what_the_video_has() {
     assert_eq!(how.bit_rate(1_000_000).rate((1280, 720), None), 1_000_000);
 }
 
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
+#[test]
+fn a_film_given_up_as_it_ends_is_not_kept() {
+    use std::future::Future;
+    use std::sync::mpsc;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let (go, gone) = mpsc::channel();
+    let (say, said) = mpsc::channel();
+    let (begin, begun) = mpsc::channel();
+    let mut work = Box::pin(watch::follow(
+        |_| (),
+        move |watch| {
+            begin.send(()).expect("somebody to tell");
+            gone.recv().expect("the word to end");
+            say.send(watch.finish()).expect("somebody to tell");
+        },
+    ));
+    assert!(work.as_mut().poll(&mut cx).is_pending());
+    // Left before it has begun, it never would.
+    begun.recv().expect("the work");
+    drop(work);
+    go.send(()).expect("the work");
+    assert!(!said.recv().expect("an answer"));
+    assert!(pollster::block_on(watch::follow(
+        |_| (),
+        |watch| watch.finish()
+    )));
+}
+
 /// The demo's clip, by the system's decoder and encoder. Linux needs GStreamer: CI installs it,
 /// and runs these by their name with the player's trials.
 #[cfg(all(feature = "images", any(target_os = "linux", windows)))]
@@ -161,7 +190,8 @@ mod work {
     fn gstreamer_or_windows_leaves_nothing_of_a_film_given_up() {
         let folder = Folder::new("left");
         let from = DataSource::Asset(CLIP);
-        let how = VideoReduction::new().path(folder.0.join("small.mp4"));
+        let small = folder.0.join("small.mp4");
+        let how = VideoReduction::new().path(&small);
         let mut work = Box::pin(how.of(&from));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(work.as_mut().poll(&mut cx).is_pending());
@@ -170,7 +200,12 @@ mod work {
             assert!(begun.elapsed() < Duration::from_secs(30), "never begun");
             std::thread::sleep(Duration::from_millis(1));
         }
+        // A machine busy enough may have made it whole before this thread ran again.
+        let whole = small.exists();
         drop(work);
+        if whole {
+            return;
+        }
         while folder.holds() > 0 {
             assert!(begun.elapsed() < Duration::from_secs(60), "still there");
             std::thread::sleep(Duration::from_millis(5));
