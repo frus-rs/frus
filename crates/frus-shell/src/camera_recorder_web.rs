@@ -20,7 +20,7 @@ use web_time::Instant;
 
 use super::super::platform::PageOnly;
 use super::{bit_rate_for, CameraError, Clock, Inner, VideoRecordConfig, VideoRecording};
-use crate::js_calls::{call, construct, get};
+use crate::js_calls::{call, construct, get, recorded_format};
 use crate::{DataSource, PermissionStatus};
 
 fn text(value: &JsValue, key: &str) -> String {
@@ -47,31 +47,6 @@ fn no_sound(error: JsValue) -> CameraError {
         "NotFoundError" | "NotReadableError" | "OverconstrainedError" => CameraError::NoMicrophone,
         _ => failed(error),
     }
-}
-
-/// The formats asked for, in order: with sound, then without.
-const FORMATS: [(&str, &str); 5] = [
-    (
-        "video/mp4;codecs=avc1.42E01F,mp4a.40.2",
-        "video/mp4;codecs=avc1.42E01F",
-    ),
-    ("video/mp4", "video/mp4"),
-    ("video/webm;codecs=vp9,opus", "video/webm;codecs=vp9"),
-    ("video/webm;codecs=vp8,opus", "video/webm;codecs=vp8"),
-    ("video/webm", "video/webm"),
-];
-
-fn mime_type(audio: bool) -> Option<&'static str> {
-    let class = get(&js_sys::global(), "MediaRecorder")?;
-    FORMATS
-        .into_iter()
-        .map(|(with, without)| if audio { with } else { without })
-        .find(|kind| {
-            call(&class, "isTypeSupported", &[JsValue::from_str(kind)])
-                .ok()
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        })
 }
 
 type Callback = Closure<dyn FnMut(JsValue)>;
@@ -153,7 +128,7 @@ fn begin(
     let set = |key: &str, value: JsValue| {
         let _ = Reflect::set(&options, &key.into(), &value);
     };
-    if let Some(kind) = mime_type(config.audio) {
+    if let Some(kind) = recorded_format(config.audio) {
         set("mimeType", kind.into());
     }
     let bit_rate = config

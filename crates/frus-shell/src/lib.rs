@@ -282,6 +282,11 @@ mod video;
 // GStreamer, which plays and records on Linux (milestone 1025).
 #[cfg(all(target_os = "linux", feature = "video"))]
 mod gstreamer;
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "video-recording", feature = "video-reduction")
+))]
+mod gstreamer_encoders;
 // Audio playback (feature `audio`, milestone 902), through the video's players.
 #[cfg(feature = "audio")]
 mod audio;
@@ -289,7 +294,14 @@ mod audio;
 #[cfg(feature = "audio")]
 mod audio_recorder;
 // What the sound's recorder and the camera's share (milestone 1035).
-#[cfg(all(web, any(feature = "audio", feature = "video-recording")))]
+#[cfg(all(
+    web,
+    any(
+        feature = "audio",
+        feature = "video-recording",
+        feature = "video-reduction"
+    )
+))]
 mod js_calls;
 #[cfg(any(feature = "audio", feature = "video-recording"))]
 mod record_clock;
@@ -540,6 +552,10 @@ pub use video::{
     DataSource, DurationRange, VideoControls, VideoControlsStyle, VideoError, VideoPlayer,
     VideoPlayerController, VideoPlayerValue, VideoProgressColors, VideoProgressIndicator,
 };
+/// A video made smaller before it is sent (feature `video-reduction`, milestone 1046):
+/// [`VideoReduction`].
+#[cfg(feature = "video-reduction")]
+pub use video::{ReducedVideo, VideoReduction, VideoReductionError};
 /// A connection that stays open (feature `net`, milestone 1042): [`WebSocket`].
 #[cfg(feature = "net")]
 pub use web_socket::{

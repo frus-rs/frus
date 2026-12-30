@@ -70,6 +70,11 @@ any release may break.
   .max_side(480).of(&source)` gives a JPEG, upright, that `Image::bytes` shows and that can be sent.
   Android, Windows, Linux and the web; the messenger's videos show what they are before they are
   fetched. `frus_image::reduce_pixels` and `frus_image::turn` are new too.
+- **A video made smaller before it is sent** (J1046), with the `video-reduction` feature:
+  `VideoReduction::new().max_side(1280).of_with(&film, |done| ...)` writes it again with the
+  system's own decoder and encoder, says how far it is, and leaves out the place it was filmed at.
+  Android, Windows, Linux and the web, where it takes as long as the video lasts; the messenger's
+  videos go through it.
 - **Fixed: a film held in the application, asked for twice at once** (J1045), could fail to open the
   first time.
 - **Fixed: a picture that landed while a frame was drawn** (J1044) stayed away until something else

@@ -22,7 +22,14 @@
 //! change of state.
 
 mod controller;
+#[cfg(all(
+    any(feature = "images", feature = "video-reduction"),
+    not(target_arch = "wasm32")
+))]
+mod place;
 mod platform;
+#[cfg(feature = "video-reduction")]
+mod reduction;
 #[cfg(feature = "images")]
 mod still;
 mod widgets;
@@ -31,6 +38,8 @@ pub(crate) use controller::lifecycle;
 pub use controller::{
     DataSource, DurationRange, VideoError, VideoPlayerController, VideoPlayerValue,
 };
+#[cfg(feature = "video-reduction")]
+pub use reduction::{ReducedVideo, VideoReduction, VideoReductionError};
 #[cfg(feature = "images")]
 pub use still::VideoStill;
 pub use widgets::{
@@ -39,7 +48,11 @@ pub use widgets::{
 
 #[cfg(all(
     target_os = "android",
-    any(feature = "audio", feature = "video-recording")
+    any(
+        feature = "audio",
+        feature = "video-recording",
+        feature = "video-reduction"
+    )
 ))]
 pub(crate) use platform::dex_class;
 #[cfg(target_os = "android")]

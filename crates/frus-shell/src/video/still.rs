@@ -7,6 +7,10 @@
 use std::time::Duration;
 
 use super::controller::{DataSource, VideoError};
+#[cfg(not(target_arch = "wasm32"))]
+use super::place::Kept;
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
+use super::place::Place;
 use crate::{ImageReduction, ReducedImage};
 
 #[cfg(target_os = "android")]
@@ -153,65 +157,16 @@ impl VideoStill {
         {
             let still = self.clone();
             let kept = blocking::unblock(move || Kept::new(&video)).await?;
-            still.of(&DataSource::File(kept.0.clone())).await
+            still.of(&DataSource::File(kept.path().to_path_buf())).await
         }
     }
 
     /// The work itself, on the thread it is called from.
     #[cfg(any(target_os = "android", target_os = "linux", windows))]
     fn here(&self, video: &DataSource) -> Result<ReducedImage, VideoError> {
-        let place = match video {
-            DataSource::Asset(bytes) => Place::File(super::platform::asset_file(bytes)?),
-            DataSource::File(path) => match std::path::absolute(path) {
-                Ok(path) if path.exists() => Place::File(path),
-                _ => {
-                    let why = format!("{}: no such file", path.display());
-                    return Err(VideoError::Source(why));
-                }
-            },
-            DataSource::Network(url) => Place::Address(url.clone()),
-        };
+        let place = Place::of(video)?;
         let picture = platform::take(&place, self.at)?;
         self.how.pixels(&picture).map_err(VideoError::Source)
-    }
-}
-
-/// Where a video is.
-#[cfg(any(target_os = "android", target_os = "linux", windows))]
-enum Place {
-    File(std::path::PathBuf),
-    Address(String),
-}
-
-/// A video in the cache folder for as long as it is read.
-#[cfg(not(target_arch = "wasm32"))]
-struct Kept(std::path::PathBuf);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Kept {
-    fn new(video: &[u8]) -> Result<Self, VideoError> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let folder = crate::cache_dir::app_cache_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("video");
-        let kept = Kept(folder.join(format!(
-            "still-{}-{}.{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-            super::platform::extension(video)
-        )));
-        std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(&kept.0, video))
-            .map_err(|e| VideoError::Source(format!("{}: {e}", kept.0.display())))?;
-        Ok(kept)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Kept {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -290,39 +245,6 @@ mod tests {
         for broken in [&b"words, not a video"[..], &CLIP[..64]] {
             let made = pollster::block_on(VideoStill::new().of_bytes(broken));
             assert!(matches!(made, Err(VideoError::Source(_))), "{made:?}");
-        }
-    }
-
-    #[test]
-    fn a_video_kept_for_the_reader_goes_away() {
-        let kept = Kept::new(CLIP).expect("kept");
-        let path = kept.0.clone();
-        assert_eq!(std::fs::read(&path).expect("it"), CLIP);
-        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("mp4"));
-        drop(kept);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn a_film_of_the_application_is_written_once_for_all_who_ask() {
-        for turn in 0..20 {
-            let film = [CLIP, format!("{turn}-{}", std::process::id()).as_bytes()].concat();
-            let film: &'static [u8] = film.leak();
-            let start = std::sync::Barrier::new(8);
-            let places: Vec<_> = std::thread::scope(|threads| {
-                let ask = || {
-                    start.wait();
-                    super::super::platform::asset_file(film)
-                };
-                let asked: Vec<_> = (0..8).map(|_| threads.spawn(ask)).collect();
-                asked.into_iter().map(|t| t.join().unwrap()).collect()
-            });
-            let place = places[0].as_ref().expect("written").clone();
-            for other in &places {
-                assert_eq!(other.as_ref().expect("written"), &place);
-            }
-            assert_eq!(std::fs::read(&place).expect("it"), film);
-            let _ = std::fs::remove_file(place);
         }
     }
 }

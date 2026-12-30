@@ -161,6 +161,15 @@ video = [
     "web-sys/ImageData",
     "web-sys/Url",
 ]
+# Making a video smaller before it is sent: `VideoReduction` (milestone 1046). Off by default.
+# The platform's decoders and encoders do the work (Android's MediaCodec, Windows' transcoder,
+# the browser's MediaRecorder, Linux's GStreamer opened at run time).
+video-reduction = [
+    "video",
+    "windows/Media_MediaProperties",
+    "windows/Media_Transcoding",
+    "windows/Storage_FileProperties",
+]
 # In-app purchases: `Purchases` (milestone 807). Off by default. Android sells through Google
 # Play Billing: the feature compiles in an 18 KB bridge dex, and `frus build` puts the Billing
 # Library into the package. Elsewhere the store answers `PurchaseError::Unsupported`; the test

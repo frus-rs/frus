@@ -72,6 +72,10 @@ from `localhost`.
   once that a page was closed. An application in front shows nothing for it.
 - **A photo is made smaller before it is sent** (`ImageReduction`): 1600 pixels at most, a tenth of
   the bytes, and nothing of what the camera wrote beside it, such as the place it was taken at.
+- **A video of the device is made smaller before it is sent** (`VideoReduction`): 720p at most, under
+  a line that says how far it is, and without the place it was filmed at. A browser takes as long as
+  the video lasts: there, only a heavy one (8 MB) is worth the wait, and a lighter one goes as it is, with whatever
+  the phone wrote in it.
 - **A video travels with a small picture of itself** (`VideoStill`), inside the message: the
   conversation shows it at once, and the video is fetched when it is opened.
 - **The size of a photo travels with it**, so its place in the conversation is known before it

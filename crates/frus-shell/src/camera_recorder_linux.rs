@@ -10,60 +10,20 @@
 //! H.264 and AAC in an MPEG-4 file where the machine has encoders for them; else VP8 and Opus in
 //! a WebM file, which the plugins every desktop installs can write.
 
-use std::ffi::CStr;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{CameraError, Clock, Format, Spec, MP4};
 use crate::gstreamer::{self as gst, Api, Object};
+use crate::gstreamer_encoders::{self as encoders, at_rate, quoted};
 
 const WEBM: Format = Format {
     extension: "webm",
     mime_type: "video/webm",
 };
 
-/// The H.264 encoders GStreamer may have, the best first, set for frames that come live;
-/// `{k}` is the rate in thousands of bits a second, `{b}` in bits.
-const H264: [(&CStr, &str); 5] = [
-    (
-        c"x264enc",
-        "x264enc tune=zerolatency speed-preset=veryfast key-int-max=60 bitrate={k}",
-    ),
-    (c"vah264enc", "vah264enc bitrate={k}"),
-    (c"vaapih264enc", "vaapih264enc bitrate={k}"),
-    (c"nvh264enc", "nvh264enc bitrate={k}"),
-    (
-        c"openh264enc",
-        "openh264enc gop-size=60 rate-control=bitrate bitrate={b}",
-    ),
-];
-
-const AAC: [(&CStr, &str); 3] = [
-    (c"fdkaacenc", "fdkaacenc bitrate={b}"),
-    (c"avenc_aac", "avenc_aac bitrate={b}"),
-    (c"voaacenc", "voaacenc bitrate={b}"),
-];
-
-const VP8: [(&CStr, &str); 1] = [(
-    c"vp8enc",
-    "vp8enc deadline=1 cpu-used=8 keyframe-max-dist=60 target-bitrate={b}",
-)];
-
-const OPUS: [(&CStr, &str); 2] = [
-    (c"opusenc", "opusenc bitrate={b}"),
-    (c"vorbisenc", "vorbisenc bitrate={b}"),
-];
-
 /// `autoaudiosrc` records from the desktop's chosen microphone.
 const MICROPHONE: &str = "autoaudiosrc";
-
-fn encoder(api: &'static Api, known: &[(&CStr, &'static str)]) -> Option<&'static str> {
-    known
-        .iter()
-        .find(|(factory, _)| gst::has(api, factory))
-        .map(|(_, words)| *words)
-}
 
 /// The encoders and the file they are for.
 struct Kind {
@@ -77,48 +37,16 @@ fn api() -> Result<&'static Api, CameraError> {
 }
 
 fn kind(api: &'static Api) -> Result<Kind, CameraError> {
-    if let (Some(video), Some(audio), true) = (
-        encoder(api, &H264),
-        encoder(api, &AAC),
-        gst::has(api, c"mp4mux"),
-    ) {
-        return Ok(Kind {
-            format: MP4,
-            video,
-            audio,
-        });
-    }
-    if let (Some(video), Some(audio), true) = (
-        encoder(api, &VP8),
-        encoder(api, &OPUS),
-        gst::has(api, c"webmmux"),
-    ) {
-        return Ok(Kind {
-            format: WEBM,
-            video,
-            audio,
-        });
-    }
-    Err(CameraError::Unsupported(
-        "GStreamer has no video encoder: install its base, good and libav plugins \
-         (gstreamer1.0-plugins-good, gstreamer1.0-libav)",
-    ))
+    let chosen = encoders::choose(api).ok_or(CameraError::Unsupported(encoders::MISSING))?;
+    Ok(Kind {
+        format: if chosen.mp4 { MP4 } else { WEBM },
+        video: chosen.video,
+        audio: chosen.audio,
+    })
 }
 
 pub(super) fn format() -> Result<Format, CameraError> {
     Ok(kind(api()?)?.format)
-}
-
-/// `path` between quotes, as `gst_parse_launch` reads it.
-fn quoted(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    format!("\"{}\"", text.replace('\\', r"\\").replace('"', "\\\""))
-}
-
-fn at_rate(words: &str, bit_rate: u32) -> String {
-    words
-        .replace("{k}", &(bit_rate / 1000).max(1).to_string())
-        .replace("{b}", &bit_rate.to_string())
 }
 
 /// The pipeline, in `gst-launch`'s words. A webcam's pictures are upright: nothing turns them.
@@ -269,9 +197,10 @@ impl Encoder {
 mod tests {
     use super::super::tests::{record_two_cameras, spec};
     use super::*;
+    use crate::gstreamer_encoders::{encoder, AAC, H264, OPUS, VP8};
 
     /// How long the player finds the file, its pictures decoded.
-    fn played_length(api: &'static Api, path: &Path) -> Duration {
+    fn played_length(api: &'static Api, path: &std::path::Path) -> Duration {
         // SAFETY: no callback.
         let player = unsafe {
             api.player(

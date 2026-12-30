@@ -78,7 +78,7 @@ pub struct GuideTextures;
 #[cfg(all(doctest, feature = "video-recording", feature = "scanner"))]
 #[doc = include_str!("../../../docs/guide/camera.md")]
 pub struct GuideCamera;
-#[cfg(all(doctest, feature = "video"))]
+#[cfg(all(doctest, feature = "video-reduction"))]
 #[doc = include_str!("../../../docs/guide/video.md")]
 pub struct GuideVideo;
 #[cfg(all(doctest, feature = "audio"))]
@@ -607,6 +607,10 @@ pub use frus_shell::{
 /// list shows of it before it plays, as a JPEG to show, to keep or to send.
 #[cfg(all(feature = "video", feature = "images"))]
 pub use frus_shell::VideoStill;
+
+/// **A video made smaller before it is sent** (feature `video-reduction`, milestone 1046).
+#[cfg(feature = "video-reduction")]
+pub use frus_shell::{ReducedVideo, VideoReduction, VideoReductionError};
 
 /// **In-app purchases** (feature `purchases`, milestone 807): [`Purchases`] queries the store's
 /// [`Product`]s, buys one, restores what the account owns, and reports each purchase as a
