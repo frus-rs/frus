@@ -22,7 +22,8 @@ import android.view.Surface;
  *
  * <p>Event kinds: 1 open (a = duration in ms, b = width << 32 | height), 2 size (a = width,
  * b = height), 3 position (a = ms), 4 downloaded (a = percent), 5 waiting (a = 1 or 0),
- * 6 end, 7 error (a = what, b = extra), 8 how the pictures are turned (a = degrees, clockwise).
+ * 6 end, 7 error (a = what, b = extra), 8 how the pictures are turned (a = degrees, clockwise)
+ * and their colours (b = standard << 8 | range, of MediaFormat, 0 for what is unsaid).
  *
  * <p>A phone films upright by turning nothing and saying so in the file. The size this player
  * gives is the turned one, but the pictures reach the surface as they were stored, with a
@@ -118,19 +119,19 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         return video;
     }
 
-    /** Reads how the pictures are turned, on a thread of its own: the source may be far. */
+    /** Reads how the pictures are turned and their colours, on a thread of its own: the source may be far. */
     private void readTurn(final String source) {
         new Thread("frus-video-turn") {
             @Override
             public void run() {
-                final int degrees = turnOf(source);
+                final int[] pictures = picturesOf(source);
                 main.post(new Runnable() {
                     @Override
                     public void run() {
                         if (released) {
                             return;
                         }
-                        nativeEvent(handle, TURN, degrees, 0);
+                        nativeEvent(handle, TURN, pictures[0], pictures[1]);
                         turnKnown = true;
                         announce();
                     }
@@ -139,17 +140,21 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         }.start();
     }
 
-    /** 0, 90, 180 or 270; 0 too for a source that cannot be read this way (a playlist). */
-    private static int turnOf(String source) {
+    /**
+     * The turn, 0, 90, 180 or 270, and the colours, as the event says them; zeros for a source
+     * that cannot be read this way (a playlist).
+     */
+    private static int[] picturesOf(String source) {
         MediaExtractor file = new MediaExtractor();
         try {
             file.setDataSource(source);
             for (int i = 0; i < file.getTrackCount(); i++) {
                 MediaFormat track = file.getTrackFormat(i);
                 String mime = track.getString(MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/")
-                        && track.containsKey(MediaFormat.KEY_ROTATION)) {
-                    return track.getInteger(MediaFormat.KEY_ROTATION);
+                if (mime != null && mime.startsWith("video/")) {
+                    return new int[] {number(track, MediaFormat.KEY_ROTATION),
+                            number(track, MediaFormat.KEY_COLOR_STANDARD) << 8
+                                    | number(track, MediaFormat.KEY_COLOR_RANGE)};
                 }
             }
         } catch (Exception e) {
@@ -157,7 +162,11 @@ public final class FrusVideo implements MediaPlayer.OnPreparedListener,
         } finally {
             file.release();
         }
-        return 0;
+        return new int[2];
+    }
+
+    private static int number(MediaFormat of, String key) {
+        return of.containsKey(key) ? of.getInteger(key) : 0;
     }
 
     /** Where the pictures go. */

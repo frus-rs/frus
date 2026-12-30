@@ -108,6 +108,10 @@ public final class FrusCameraRecorder {
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        // What the pictures hold, at every size: unsaid, a player takes 720p for BT.709.
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_PAL);
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         Exception refused = null;
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
                 .getCodecInfos()) {

@@ -82,6 +82,11 @@ impl Writer {
                 media.SetUINT64(&MF_MT_FRAME_RATE, pack(FRAMES_PER_SECOND, 1))?;
                 media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
                 media.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                // What the pictures hold, at every size: unsaid, a player takes 720p for BT.709.
+                media.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32)?;
+                media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+                media.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+                media.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
                 Ok(media)
             };
             let encoded = picture(MFVideoFormat_H264)?;
@@ -451,7 +456,7 @@ mod tests {
         let video = record_two_cameras(encoder, &spec);
 
         // SAFETY: Media Foundation is started, by the encoder.
-        let (size, long, frames, sound) = unsafe {
+        let (size, matrix, long, frames, sound) = unsafe {
             let url = HSTRING::from(spec.path.as_os_str());
             let reader = MFCreateSourceReaderFromURL(&url, None).expect("a reader");
             let pictures = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -460,6 +465,9 @@ mod tests {
                 .GetNativeMediaType(pictures, 0)
                 .and_then(|m| m.GetUINT64(&MF_MT_FRAME_SIZE))
                 .expect("its size");
+            let matrix = reader
+                .GetNativeMediaType(pictures, 0)
+                .and_then(|m| m.GetUINT32(&MF_MT_YUV_MATRIX));
             let count = |stream| {
                 let (mut count, mut last) = (0, 0i64);
                 loop {
@@ -485,9 +493,10 @@ mod tests {
             };
             let (frames, long) = count(pictures);
             let (_, sound) = count(sound);
-            (size, long, frames, sound)
+            (size, matrix, long, frames, sound)
         };
         assert_eq!(size, (320 << 32) | 240);
+        assert_eq!(matrix, Ok(MFVideoTransferMatrix_BT601.0 as u32));
         assert_eq!(frames, 60, "none during the pause, none lost");
         assert!(
             long.abs_diff(video.duration()) < Duration::from_millis(150),

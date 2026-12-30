@@ -64,6 +64,8 @@ struct Shared {
     duration: AtomicU64,
     /// Quarter turns, clockwise, that stand its pictures upright.
     turns: AtomicU32,
+    /// The standard and the range of its colours, as `FrusVideo` says them.
+    colours: AtomicU32,
     surface: Mutex<Option<TextureSurface>>,
 }
 
@@ -208,6 +210,7 @@ pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Playe
         sink,
         duration: AtomicU64::new(0),
         turns: AtomicU32::new(0),
+        colours: AtomicU32::new(0),
         surface: Mutex::new(None),
     });
     // Known before the Java half can report anything.
@@ -390,10 +393,15 @@ extern "system" fn native_event(
         TURN => {
             clip.turns
                 .store((a.rem_euclid(360) / 90) as u32, Ordering::Relaxed);
+            clip.colours.store(b as u32, Ordering::Relaxed);
             // Known late: the pictures from here on.
             if let Ok(surface) = clip.surface.lock() {
                 if let Some(surface) = surface.as_ref() {
                     turn(surface, &clip);
+                    // Unsaid, the guess from the size stays.
+                    if b >> 8 != 0 {
+                        surface.set_color_space(colour_space(b as u32, 0, 0));
+                    }
                 }
             }
         }
@@ -408,6 +416,29 @@ fn turn(surface: &TextureSurface, clip: &Shared) {
     surface
         .texture()
         .set_orientation(FrameOrientation::new(turns as i32, false));
+}
+
+/// The colours of a clip of `width`×`height`, whose file says `said` (`MediaFormat`'s standard,
+/// shifted by 8, and range; 0 for what it does not say).
+///
+/// A file that does not say is taken for what Android itself takes it for: BT.601 up to the size
+/// of standard-definition television, BT.709 above.
+fn colour_space(said: u32, width: u32, height: u32) -> YuvColorSpace {
+    const BT601_625: u32 = 2;
+    const BT601_525: u32 = 4;
+    const FULL: u32 = 1;
+    let bt601 = match said >> 8 {
+        BT601_625 | BT601_525 => true,
+        0 => width.max(height) <= 720 && width.min(height) <= 576,
+        // BT.709; and BT.2020, which has no matrix here and is nearest to it.
+        _ => false,
+    };
+    match (bt601, said & 0xff == FULL) {
+        (true, false) => YuvColorSpace::Bt601Limited,
+        (true, true) => YuvColorSpace::Bt601Full,
+        (false, false) => YuvColorSpace::Bt709Limited,
+        (false, true) => YuvColorSpace::Bt709Full,
+    }
 }
 
 /// Makes the clip's texture surface at the picture's size and gives it to the player.
@@ -427,12 +458,8 @@ fn attach_surface(
         }
     };
     turn(&surface, clip);
-    // High-definition video is BT.709, standard-definition BT.601.
-    surface.set_color_space(if height >= 720 {
-        YuvColorSpace::Bt709Limited
-    } else {
-        YuvColorSpace::Bt601Limited
-    });
+    let colours = clip.colours.load(Ordering::Relaxed);
+    surface.set_color_space(colour_space(colours, width, height));
     let java = match surface.java_surface() {
         Ok(java) => java,
         Err(err) => {
