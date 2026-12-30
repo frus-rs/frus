@@ -43,8 +43,8 @@ impl State for ChatState {
         connect(self, &cx.handle());
     }
 
-    /// …and closes here, when it goes away. Without this the socket thread would keep
-    /// the connection open for a page nobody can see.
+    /// …and closes here, when it goes away. The task that reads it ends with
+    /// the page as well.
     fn dispose(&mut self) {
         self.close_connection();
     }
@@ -66,12 +66,6 @@ impl State for ChatState {
                     .selected(self.settings_open)
                     .on_press(cx.callback(ChatState::toggle_settings)),
             );
-
-        // On the Web, the browser delivers the socket's events between frames. Waiting on
-        // the connection (a future that ends with it) keeps frames coming, so each event
-        // shows at the next one. `use_future` starts it again whenever the session changes.
-        #[cfg(target_arch = "wasm32")]
-        cx.use_future(self.session, || self.watch());
 
         let body = self.chat(cx);
 

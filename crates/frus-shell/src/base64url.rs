@@ -2,7 +2,8 @@
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
 //! Base64url (RFC 4648 §5), what PKCE, JWTs and WebAuthn's JSON use: signing in (feature
-//! `auth`) and passkeys (feature `passkeys`).
+//! `auth`) and passkeys (feature `passkeys`). A WebSocket's
+//! handshake (feature `net`) encodes with it too.
 
 /// `bytes` in base64url, without padding.
 pub(crate) fn encode(bytes: &[u8]) -> String {
@@ -22,6 +23,8 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 
 /// Base64url read back, padding or not (plain base64's `+` and `/` too); `None` for anything
 /// else.
+// A WebSocket's handshake only encodes.
+#[cfg_attr(not(any(feature = "auth", feature = "passkeys")), allow(dead_code))]
 pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),

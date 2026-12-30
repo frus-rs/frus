@@ -273,7 +273,7 @@ pub(crate) fn pins_match(pins: &[Pin], der: &[u8]) -> bool {
 }
 
 #[cfg(not(web))]
-pub(crate) use native::custom_agent;
+pub(crate) use native::{custom_agent, system_client_config};
 
 #[cfg(not(web))]
 mod native {
@@ -375,8 +375,8 @@ mod native {
     }
 
     /// The system (platform) certificate verifier — the chain verifier used when no pin is
-    /// set. `None` when a pin is set (it is not consulted then), or where the system's
-    /// store cannot be read.
+    /// set. `None` when a pin is set (it is not consulted then). Where the system's store
+    /// cannot be read (a Linux without a CA bundle), the bundled roots judge.
     #[cfg(not(target_os = "android"))]
     fn platform_verifier(
         provider: &Arc<rustls::crypto::CryptoProvider>,
@@ -388,6 +388,7 @@ mod native {
         rustls_platform_verifier::Verifier::new(provider.clone())
             .ok()
             .map(|v| Arc::new(v) as Arc<dyn ServerCertVerifier>)
+            .or_else(|| bundled_roots_verifier(provider))
     }
 
     /// On Android, the system's trust store through frus's own bridge (milestone 899): the
@@ -408,7 +409,6 @@ mod native {
     }
 
     /// The bundled Mozilla roots, for when the platform cannot be asked.
-    #[cfg(target_os = "android")]
     fn bundled_roots_verifier(
         provider: &Arc<rustls::crypto::CryptoProvider>,
     ) -> Option<Arc<dyn ServerCertVerifier>> {
@@ -525,6 +525,12 @@ mod native {
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
         Arc::new(config)
+    }
+
+    /// The configuration of a connection judged by the system's certificates, and nothing else:
+    /// a WebSocket's.
+    pub(crate) fn system_client_config() -> Arc<ClientConfig> {
+        client_config(Vec::new(), None)
     }
 
     /// A connector that wraps a TCP transport in TLS with our custom verifier.

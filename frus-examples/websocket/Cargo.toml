@@ -17,31 +17,15 @@ crate-type = ["rlib", "cdylib"]
 # The `frus` facade re-exports shell + widgets + `main!`.
 # This points at the frus checkout the example sits in; outside it, use the published
 # crate instead:  frus = "0.3"
-frus = { path = "../../crates/frus" }
+# `net` brings the WebSocket client.
+frus = { path = "../../crates/frus", features = ["net"] }
 # The local time of day stamped on each message. `clock` alone: no serde, no formatting
 # tables we do not use.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
-# Native only (desktop + Android): the WebSocket client. frus has no socket of its own;
-# any client works, because the socket runs on a thread of its own (see
-# `features/chat/controllers/connection.rs`).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# `tungstenite` is the synchronous WebSocket protocol: one blocking socket, no async
-# runtime. `rustls-tls-webpki-roots` adds `wss://` with a pure-Rust TLS stack and the
-# Mozilla root certificates compiled in — nothing to find on the device, so Android needs
-# no system OpenSSL.
-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
-# tungstenite asks rustls for its process-wide crypto provider. Naming `ring` here picks
-# it: a crate that builds for Android with no C toolchain beyond the NDK.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-
 # Web (wasm): the `frus::main!` macro generates the `#[wasm_bindgen(start)]` entry point.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
-# The browser's own WebSocket (see `features/chat/controllers/browser.rs`).
-web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }
-js-sys = "0.3"
-wasm-bindgen-futures = "0.4"
 # The local time on the Web comes from JavaScript's `Date`.
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 
