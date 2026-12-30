@@ -449,8 +449,9 @@ pub fn decoded_at(
         let state = guarded(|| decode(bytes, size));
         let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         guard.get_or_insert_with(HashMap::new).insert(key, state);
-        drop(guard);
+        // Before the lock goes: see `land`.
         LANDINGS.fetch_add(1, Ordering::Release);
+        drop(guard);
     }));
     CACHE
         .lock()
@@ -1070,15 +1071,18 @@ pub fn image_landings() -> u64 {
 
 /// Puts what became of a fetch in the store, if the entry is still waiting for it.
 fn land(key: String, ticket: u64, outcome: Fetched) {
-    // Counted on the way out, once the store holds it, whatever the store does with it.
+    // Counted on the way out, once the store holds it, whatever the store does with it, and
+    // before the store is let go: a shell that finds nothing in flight any more must find the
+    // landing counted too, or it draws no frame to show the picture in (milestone 1044).
     struct Landed;
     impl Drop for Landed {
         fn drop(&mut self) {
             LANDINGS.fetch_add(1, Ordering::Release);
         }
     }
-    let _landed = Landed;
     if let Ok(mut guard) = FETCHED.lock() {
+        // After the guard, so dropped before it.
+        let _landed = Landed;
         let store = guard.get_or_insert_with(HashMap::new);
         let Some(entry) = store.get_mut(&key) else {
             // Forgotten while in flight (`forget_fetched_images`): nobody is waiting.

@@ -393,6 +393,7 @@ fn spinner() -> Box<dyn Widget> {
 }
 ```
 
-The `avif` feature reads still AVIF pictures, everywhere but the web and 32-bit ARM. HEIC is
-not read; convert such pictures to AVIF, WebP or JPEG. A picture in a format the build cannot read
+The `avif` feature reads still AVIF pictures, everywhere but the web and 32-bit ARM. A HEIC is
+read by the system, on Android 9 and later and on a Windows with Microsoft's HEIF and HEVC
+extensions; convert those you ship to AVIF, WebP or JPEG. A picture in a format the build cannot read
 paints nothing, and the console names the format and the feature that reads it.

@@ -8,7 +8,7 @@ use std::io::Cursor;
 use frus_core::DecodeSize;
 use image::{ExtendedColorType, ImageDecoder, ImageEncoder};
 
-use crate::{decode_at, dimensions, is_animated, not_in_this_build, sniff, DecodeError, Sniffed};
+use crate::{decode_at, dimensions, is_animated, sniff, system, DecodeError, Sniffed};
 
 /// A picture written again by [`reduce`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub fn reduce(
     max_height: Option<u32>,
     quality: u8,
 ) -> Result<Reduced, DecodeError> {
-    if let Some(error) = not_in_this_build(bytes) {
+    if let Some(error) = system::refused(bytes) {
         return Err(error);
     }
     if let Some(as_it_is) = animation(bytes) {

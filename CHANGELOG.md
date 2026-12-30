@@ -66,6 +66,10 @@ any release may break.
   messages have been read.
 - **Fixed: a long `SnackBar` message goes on to the next line** (J1041) instead of running past the
   edge or under the action, and a screen reader reads it.
+- **Fixed: a picture that landed while a frame was drawn** (J1044) stayed away until something else
+  moved, and so did what a component's work brought. A frame now follows.
+- **HEIC photographs** (J1044) are shown by `Image` and read by `ImageReduction` on Android 9 and
+  later, and on a Windows with Microsoft's HEIF and HEVC extensions: the system decodes them.
 - **A picture made smaller before it is sent** (J1043): `ImageReduction::new().max_side(1600)
   .apply(&picture)` writes it again as a JPEG, or a PNG when part of it is transparent, upright and
   without what the camera wrote beside it, such as the place. Off the interface's thread, or by the

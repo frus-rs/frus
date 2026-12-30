@@ -39,6 +39,8 @@ images = [
     "web-sys/CanvasRenderingContext2d",
     "web-sys/ImageBitmap",
     "web-sys/ImageData",
+    # HEIC pictures, read by the system (milestone 1044).
+    "windows/Win32_Graphics_Imaging",
 ]
 # The system's file dialogs: `FileDialog` (milestone 698). Desktop only; off by default, as it
 # brings the desktop portal's D-Bus client on Linux.
