@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use frus::dio::{BaseOptions, CancelToken, Dio, DioException, Options, ProgressCallback};
-use messenger_protocol::{Join, Media, Message, News, Outgoing, Receipts, Session, Typing};
+use messenger_protocol::{
+    Join, Media, Message, News, Outgoing, PushAddress, PushKey, Receipts, Session, Typing,
+};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::models::messenger::{Account, Place};
@@ -125,6 +127,18 @@ impl Api {
 
     pub async fn typing(&self, to: &str) -> Result<(), ApiError> {
         self.tell("/typing", &Typing { to: to.into() }).await
+    }
+
+    /// The key an address must be made for, for the server to send to it.
+    pub async fn push_key(&self) -> Result<String, ApiError> {
+        let request = self.dio.get(format!("{}/push", self.base));
+        let answer = request.json::<PushKey>().await?.data;
+        Ok(answer.ok_or(ApiError::Refused)?.key)
+    }
+
+    /// Where this device is reached while the application is closed, or nowhere any more.
+    pub async fn reach(&self, address: Option<String>) -> Result<(), ApiError> {
+        self.tell("/push", &PushAddress { address }).await
     }
 
     /// Sends a file, writing in `progress` how much has gone, in thousandths. Gives its id.

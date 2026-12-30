@@ -7,10 +7,11 @@ publish = false
 
 [dependencies]
 messenger-protocol = { path = "../protocol" }
+base64 = "0.23"
 getrandom = "0.3"
+# What Web Push is encrypted and signed with.
+ring = "0.17"
 serde = "1"
 serde_json = "1"
 tiny_http = "0.12"
-
-[dev-dependencies]
-ureq = { version = "3", default-features = false, features = ["json"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }

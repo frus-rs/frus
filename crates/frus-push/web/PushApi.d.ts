@@ -103,6 +103,11 @@ declare namespace PushApi {
     /** No longer receives those of `topic`. */
     unsubscribe(args: { topic: string }): void | null | Promise<void | null>;
     /**
+     * Takes away the notification shown for the messages with this `collapse_key`: the person
+     * has read them in the application. Nothing happens when there is none.
+     */
+    dismiss(args: { collapse_key: string }): void | null | Promise<void | null>;
+    /**
      * The messages that arrive while the application is in front.
      *
      * The first subscriber to `messages` arrived: send to `sink` until the function returned is

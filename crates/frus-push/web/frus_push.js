@@ -139,6 +139,14 @@
       throw fail("unsupported", "Web Push has no topics: keep the list of tokens on your server");
     },
 
+    async dismiss({ collapse_key: tag }) {
+      if (!("serviceWorker" in navigator)) return null;
+      // No worker, and so nothing it could have shown.
+      const made = await navigator.serviceWorker.getRegistration(worker);
+      for (const shown of (await made?.getNotifications({ tag })) ?? []) shown.close();
+      return null;
+    },
+
     listen(event, sink) {
       sinks[event] = sink;
       if (event === "opened") {

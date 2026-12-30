@@ -3,10 +3,13 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use messenger_protocol::{Body, Event, Message, News, Outgoing, Person, Receipts, Session, Status};
+use messenger_protocol::{
+    Body, Event, Message, News, Outgoing, Person, Receipts, Session, Status, CONVERSATION,
+};
+use serde_json::json;
 
 /// Someone who answers whatever is sent to them, so that one person alone can try the
 /// application.
@@ -17,6 +20,8 @@ const TYPING: Duration = Duration::from_secs(4);
 /// The most a name, or a message, may weigh.
 const LONGEST_NAME: usize = 40;
 const LONGEST_TEXT: usize = 20_000;
+/// How much of a message a notification shows, in characters.
+const SHOWN: usize = 200;
 
 /// Why something was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +40,14 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 
+/// A message to tell someone's devices about, their application open or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub addresses: Vec<String>,
+    /// What they are sent, as `frus-push` reads it.
+    pub text: String,
+}
+
 #[derive(Default)]
 struct Account {
     name: String,
@@ -50,11 +63,14 @@ struct State {
     tokens: HashMap<String, String>,
     messages: HashMap<String, Message>,
     files: HashMap<String, Arc<File>>,
+    /// Where each session's device is reached, by token.
+    addresses: HashMap<String, String>,
 }
 
 pub struct Hub {
     state: Mutex<State>,
     changed: Condvar,
+    notices: mpsc::Sender<Notice>,
 }
 
 /// Something nobody guesses.
@@ -70,8 +86,9 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-impl Default for Hub {
-    fn default() -> Self {
+impl Hub {
+    /// What there is to tell devices goes to `notices`.
+    pub fn new(notices: mpsc::Sender<Notice>) -> Self {
         let echo = Account {
             name: "Echo".into(),
             ..Account::default()
@@ -83,8 +100,10 @@ impl Default for Hub {
                 tokens: HashMap::new(),
                 messages: HashMap::new(),
                 files: HashMap::new(),
+                addresses: HashMap::new(),
             }),
             changed: Condvar::new(),
+            notices,
         }
     }
 }
@@ -94,6 +113,43 @@ impl State {
         if let Some(account) = self.accounts.get_mut(person) {
             account.events.push(event);
         }
+    }
+
+    /// What tells the devices of the person `message` is for, if they gave an address.
+    fn notice(&self, message: &Message) -> Option<Notice> {
+        let mut addresses: Vec<String> = self
+            .addresses
+            .iter()
+            .filter(|(token, _)| self.tokens.get(*token) == Some(&message.to))
+            .map(|(_, address)| address.clone())
+            .collect();
+        addresses.sort();
+        let name = &self.accounts.get(&message.from)?.name;
+        let text = json!({
+            "id": message.id,
+            "sent_at": message.at,
+            // One notification for each conversation: the last message replaces the one before.
+            "collapse_key": message.from,
+            "notification": { "title": name, "body": summary(&message.body) },
+            "data": { CONVERSATION: message.from },
+        });
+        (!addresses.is_empty()).then(|| Notice {
+            addresses,
+            text: text.to_string(),
+        })
+    }
+}
+
+/// A message in a line.
+fn summary(body: &Body) -> String {
+    match body {
+        Body::Text { text } => match text.char_indices().nth(SHOWN) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.clone(),
+        },
+        Body::Photo { .. } => "Photo".into(),
+        Body::Video { .. } => "Video".into(),
+        Body::Voice { .. } => "Voice message".into(),
     }
 }
 
@@ -150,6 +206,22 @@ impl Hub {
     pub fn person(&self, token: &str) -> Result<String, Refusal> {
         let state = self.lock();
         state.tokens.get(token).cloned().ok_or(Refusal::Unknown)
+    }
+
+    /// The device of the session `token` is reached at `address`, or nowhere any more.
+    pub fn reach(&self, token: &str, address: Option<String>) {
+        let mut state = self.lock();
+        state.addresses.remove(token);
+        if let Some(address) = address {
+            // One device, one address: whoever was signed in there before is not any more.
+            state.addresses.retain(|_, known| *known != address);
+            state.addresses.insert(token.to_owned(), address);
+        }
+    }
+
+    /// An address that leads nowhere any more.
+    pub fn forget(&self, address: &str) {
+        self.lock().addresses.retain(|_, known| known != address);
     }
 
     /// What `person` has not been told since the event `after`, waiting up to `wait` for
@@ -228,6 +300,12 @@ impl Hub {
         state.messages.insert(message.id.clone(), message.clone());
         state.tell(from, Event::Message(message.clone()));
         state.tell(&message.to, Event::Message(message.clone()));
+        // To someone in front of the application too: the server cannot tell at once that it
+        // was closed. The application, when it is there, shows nothing for it.
+        if let Some(notice) = state.notice(&message) {
+            // Nobody listens in a server that stops.
+            let _ = self.notices.send(notice);
+        }
         self.changed.notify_all();
         Ok(message)
     }

@@ -55,6 +55,12 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
     public abstract void unsubscribe(String topic, dev.frus.plugin.Answer<Void> answer);
 
     /**
+     * Takes away the notification shown for the messages with this `collapse_key`: the person
+     * has read them in the application. Nothing happens when there is none.
+     */
+    public abstract void dismiss(String collapseKey, dev.frus.plugin.Answer<Void> answer);
+
+    /**
      * The messages that arrive while the application is in front.
      *
      * The first subscriber to `messages` arrived: send its values to {@code events} until
@@ -145,6 +151,17 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
                     return;
                 }
                 unsubscribe(topic, new dev.frus.plugin.Answer<Void>(frus$result, ENCODE_UNIT));
+                return;
+            }
+            case "dismiss": {
+                final String collapseKey;
+                try {
+                    collapseKey = dev.frus.plugin.PluginValues.text(dev.frus.plugin.PluginValues.arg(frus$call.arguments, "collapse_key"), "the argument `collapse_key` of `dismiss`");
+                } catch (IllegalArgumentException frus$error) {
+                    frus$result.error("codec", frus$error.getMessage(), null);
+                    return;
+                }
+                dismiss(collapseKey, new dev.frus.plugin.Answer<Void>(frus$result, ENCODE_UNIT));
                 return;
             }
             default:

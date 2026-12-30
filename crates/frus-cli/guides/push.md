@@ -124,6 +124,9 @@ page to the front, or opens it, and `opened()` gives the message.
 does not hand the title and the text back: put what you need, such as the conversation's id, in the
 data.
 
+`dismiss(key)` takes away the notification of the messages with this `collapse_key`: call it when
+the person has read them in the application.
+
 ## While the application is closed (Android)
 
 A message with data only runs a headless entry point named `push`, with no window:
@@ -192,3 +195,6 @@ The text sent is JSON with any of `id`, `from`, `sent_at`, `collapse_key`, `noti
 `body`, `image`) and `data`. Two notifications with one `collapse_key` replace each other. Anything
 but a JSON object arrives as the data's `text`. The service answers 404 or 410 once a token is no
 longer good: forget it.
+
+The `messenger` example does all of this without a library: `server/src/push.rs` is the encryption
+and the signature in Rust, and `src/services/alerts.rs` the application's side.

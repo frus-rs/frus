@@ -193,6 +193,12 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
         if (firebase != null) firebase.unsubscribe(topic, answer);
     }
 
+    @Override
+    public void dismiss(String collapseKey, Answer<Void> answer) {
+        Incoming.dismiss(getContext(), collapseKey);
+        answer.success(null);
+    }
+
     // --- What arrives ---
 
     @Override

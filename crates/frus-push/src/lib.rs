@@ -164,6 +164,10 @@ pub trait PushApi {
     /// No longer receives those of `topic`.
     async fn unsubscribe(topic: String);
 
+    /// Takes away the notification shown for the messages with this `collapse_key`: the person
+    /// has read them in the application. Nothing happens when there is none.
+    async fn dismiss(collapse_key: String);
+
     /// The messages that arrive while the application is in front.
     #[event]
     fn messages() -> Message;

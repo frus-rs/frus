@@ -1,10 +1,16 @@
 //! The server, asked over the network as the application does.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use base64::{prelude::BASE64_URL_SAFE_NO_PAD as BASE64, Engine};
 use messenger_protocol::*;
 use messenger_server::Server;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
+use ring::agreement::{self, agree_ephemeral, EphemeralPrivateKey, ECDH_P256};
+use ring::rand::SystemRandom;
+use ring::{hkdf, signature};
 use serde::{de::DeserializeOwned, Serialize};
 
 struct Client {
@@ -261,4 +267,198 @@ fn echo_answers() {
             text: "Hello".into()
         })
     );
+}
+
+/// A device a push service leads to: it has its keys, and reads one message.
+struct Device {
+    key: EphemeralPrivateKey,
+    public: Vec<u8>,
+    auth: [u8; 16],
+}
+
+impl Device {
+    fn new() -> Self {
+        let key = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+        let public = key.compute_public_key().unwrap().as_ref().to_vec();
+        let auth = *b"sixteen bytes ok";
+        Self { key, public, auth }
+    }
+
+    fn address(&self, endpoint: &str) -> String {
+        serde_json::json!({
+            "endpoint": endpoint,
+            "expirationTime": null,
+            "keys": { "p256dh": BASE64.encode(&self.public), "auth": BASE64.encode(self.auth) },
+        })
+        .to_string()
+    }
+
+    /// What RFC 8291 has a browser do, with ring's own HKDF.
+    fn read(self, body: &[u8]) -> serde_json::Value {
+        struct Length(usize);
+        impl hkdf::KeyType for Length {
+            fn len(&self) -> usize {
+                self.0
+            }
+        }
+        fn derive(salt: &[u8], secret: &[u8], info: &[&[u8]], length: usize) -> Vec<u8> {
+            let mut made = vec![0; length];
+            let key = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(secret);
+            let made_of = key.expand(info, Length(length)).unwrap();
+            made_of.fill(&mut made).unwrap();
+            made
+        }
+        let (salt, rest) = body.split_at(16);
+        let (size, rest) = rest.split_at(4);
+        assert_eq!(size, 4096u32.to_be_bytes());
+        assert_eq!(rest[0], 65);
+        let (sender, record) = rest[1..].split_at(65);
+        let peer = agreement::UnparsedPublicKey::new(&ECDH_P256, sender);
+        let input = agree_ephemeral(self.key, &peer, |shared| {
+            let info = [&b"WebPush: info\0"[..], &self.public, sender];
+            derive(&self.auth, shared, &info, 32)
+        })
+        .unwrap();
+        let key = derive(salt, &input, &[b"Content-Encoding: aes128gcm\0"], 16);
+        let nonce = derive(salt, &input, &[b"Content-Encoding: nonce\0"], 12);
+        let key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &key).unwrap());
+        let nonce = Nonce::try_assume_unique_for_key(&nonce).unwrap();
+        let mut record = record.to_vec();
+        let text = key.open_in_place(nonce, Aad::empty(), &mut record).unwrap();
+        let (end, text) = text.split_last().unwrap();
+        assert_eq!(*end, 2);
+        serde_json::from_slice(text).unwrap()
+    }
+}
+
+/// What a push service was sent, and what it answers with.
+struct PushService {
+    http: tiny_http::Server,
+    origin: String,
+}
+
+impl PushService {
+    fn new() -> Self {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", http.server_addr());
+        Self { http, origin }
+    }
+
+    /// The next message: where it was sent, its headers and its bytes.
+    fn next(&self, answer: u16) -> Option<(String, HashMap<String, String>, Vec<u8>)> {
+        let waited = self.http.recv_timeout(Duration::from_secs(3)).unwrap();
+        waited.map(|mut request| {
+            let mut body = Vec::new();
+            request.as_reader().read_to_end(&mut body).unwrap();
+            let headers = request.headers().iter();
+            let headers = headers
+                .map(|h| {
+                    let name = h.field.as_str().as_str().to_ascii_lowercase();
+                    (name, h.value.to_string())
+                })
+                .collect();
+            let path = request.url().to_owned();
+            request.respond(tiny_http::Response::empty(answer)).unwrap();
+            (path, headers, body)
+        })
+    }
+}
+
+fn reach(client: &Client, address: Option<String>) -> u16 {
+    client
+        .post::<()>("/push", PushAddress { address })
+        .unwrap_err()
+}
+
+#[test]
+fn a_closed_application_is_told_of_a_message() {
+    let server = server();
+    let ada = Client::join(&server, "Ada");
+    let bob = Client::join(&server, "Bob");
+    let service = PushService::new();
+    let device = Device::new();
+    let address = device.address(&format!("{}/bob", service.origin));
+    assert_eq!(reach(&bob, Some(address)), 204);
+
+    ada.say("m1", "bob", "Hello").unwrap();
+    // Sent again because its answer was lost: it is not told of twice.
+    ada.say("m1", "bob", "Hello").unwrap();
+    let (path, headers, body) = service.next(201).unwrap();
+    assert_eq!(path, "/bob");
+    assert_eq!(headers["content-encoding"], "aes128gcm");
+    assert_eq!(headers["ttl"], "86400");
+    let told = device.read(&body);
+    assert_eq!(told["id"], "m1");
+    assert_eq!(told["collapse_key"], "ada");
+    assert_eq!(told["notification"]["title"], "Ada");
+    assert_eq!(told["notification"]["body"], "Hello");
+    assert_eq!(told["data"][CONVERSATION], "ada");
+
+    // Signed for this push service, with the key devices are given.
+    let PushKey { key } = agent()
+        .get(format!("{}/push", bob.base))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let authorization = headers["authorization"].strip_prefix("vapid t=").unwrap();
+    let (token, shown) = authorization.split_once(", k=").unwrap();
+    assert_eq!(shown, key);
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let key = BASE64.decode(key).unwrap();
+    signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, key)
+        .verify(signed.as_bytes(), &BASE64.decode(signature).unwrap())
+        .unwrap();
+    let claims = BASE64.decode(signed.split_once('.').unwrap().1).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    assert_eq!(claims["aud"], service.origin);
+
+    assert!(service.next(201).is_none());
+}
+
+#[test]
+fn an_address_is_forgotten_when_it_leads_nowhere() {
+    let server = server();
+    let ada = Client::join(&server, "Ada");
+    let bob = Client::join(&server, "Bob");
+    let service = PushService::new();
+    let device = |path: &str| Device::new().address(&format!("{}/{path}", service.origin));
+    let next = |answer| service.next(answer).map(|(path, ..)| path);
+
+    // Not when the service is only having a bad moment: the message is sent again.
+    reach(&bob, Some(device("busy")));
+    ada.say("m0", "bob", "Hello").unwrap();
+    assert_eq!(next(503).as_deref(), Some("/busy"));
+    assert_eq!(next(201).as_deref(), Some("/busy"));
+
+    // The push service says so.
+    reach(&bob, Some(device("gone")));
+    ada.say("m1", "bob", "Hello").unwrap();
+    assert_eq!(next(410).as_deref(), Some("/gone"));
+    // A new address takes the place of the one before.
+    reach(&bob, Some(device("old")));
+    let shared = device("new");
+    reach(&bob, Some(shared.clone()));
+    ada.say("m2", "bob", "Hello").unwrap();
+    assert_eq!(next(201).as_deref(), Some("/new"));
+    // Someone else signs in on that device: it is not Bob's any more.
+    let carol = Client::join(&server, "Carol");
+    reach(&carol, Some(shared));
+    ada.say("m3", "bob", "Hello").unwrap();
+    ada.say("m4", "carol", "Hello").unwrap();
+    assert_eq!(next(201).as_deref(), Some("/new"));
+    // The person wants no more of them.
+    assert_eq!(reach(&carol, None), 204);
+    ada.say("m5", "carol", "Hello").unwrap();
+    assert_eq!(next(201), None);
+
+    for nonsense in [
+        "",
+        "hello",
+        "{}",
+        &Device::new().address("ftp://127.0.0.1/"),
+    ] {
+        assert_eq!(reach(&bob, Some(nonsense.into())), 400, "{nonsense}");
+    }
 }
