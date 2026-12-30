@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use frus::{
     BoxFit, BuildContext, Center, CircularProgressIndicator, ClipRRect, Color, Container,
-    GestureDetector, Icon, Icons, Image, ImagePlaceholder, Positioned, Routes as _, Stack,
-    StackFit, StatelessWidget, Text, Widget,
+    GestureDetector, Icon, Icons, Image, ImageBytes, ImagePlaceholder, Positioned, Routes as _,
+    Stack, StackFit, StatelessWidget, Text, Widget,
 };
 use messenger_protocol::Body;
 
@@ -46,6 +46,13 @@ impl StatelessWidget for Attachment {
             let account = m.account.as_ref();
             account.map(|a| a.server.clone()).unwrap_or_default()
         });
+        // Read once, and not at each build: a preview's bytes are in the message.
+        let preview = cx.use_memo(message.id.clone(), || match &message.body {
+            Body::Video { preview, .. } => preview
+                .as_ref()
+                .map(|p| (ImageBytes::from(p.jpeg.clone()), place(p.width, p.height))),
+            _ => None,
+        });
         let (width, height, content): (f32, f32, Box<dyn Widget>) = match &message.body {
             Body::Photo { width, height, .. } => {
                 let (width, height) = place(*width, *height);
@@ -57,7 +64,16 @@ impl StatelessWidget for Attachment {
                     .error_placeholder(ImagePlaceholder::from(Icon::new(Icons::BROKEN_IMAGE)));
                 (width, height, Box::new(picture))
             }
-            Body::Video { seconds, .. } => (240.0, 150.0, Box::new(film(*seconds))),
+            Body::Video { seconds, .. } => {
+                let (width, height) = preview.as_ref().as_ref().map_or((240.0, 150.0), |p| p.1);
+                let picture = preview.as_ref().as_ref().map(|(jpeg, _)| {
+                    Image::bytes(jpeg)
+                        .size(width, height)
+                        .fit(BoxFit::Cover)
+                        .semantic_label("Video")
+                });
+                (width, height, Box::new(film(*seconds, picture)))
+            }
             Body::Text { .. } | Body::Voice { .. } => return Box::new(Container::new()),
         };
         let mut stack = Stack::new()
@@ -96,14 +112,22 @@ impl StatelessWidget for Attachment {
     }
 }
 
-/// A video not opened yet.
-fn film(seconds: u32) -> Stack {
+/// A video not opened yet, over what it looks like when that is known.
+fn film(seconds: u32, preview: Option<Image>) -> Stack {
     let mut film = Stack::new()
         .fit(StackFit::Expand)
-        .layer(Container::new().color(Color::rgb(0.09, 0.1, 0.12)))
-        .layer(Positioned::fill(Center::new(
-            Icon::new(Icons::PLAY_CIRCLE).size(52.0).color(Color::WHITE),
-        )));
+        .layer(Container::new().color(Color::rgb(0.09, 0.1, 0.12)));
+    if let Some(preview) = preview {
+        film = film
+            .layer(preview)
+            // What is written over it stays readable.
+            .layer(Positioned::fill(
+                Container::new().color(Color::rgba(0.0, 0.0, 0.0, 0.25)),
+            ));
+    }
+    film = film.layer(Positioned::fill(Center::new(
+        Icon::new(Icons::PLAY_CIRCLE).size(52.0).color(Color::WHITE),
+    )));
     if seconds > 0 {
         film = film.layer(
             Positioned::new(Text::new(length(seconds)).size(12.0).color(Color::WHITE))

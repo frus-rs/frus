@@ -23,6 +23,10 @@ mod windows;
 pub(crate) use android::dex_class;
 #[cfg(target_os = "android")]
 pub(crate) use android::remember;
+#[cfg(all(target_os = "linux", feature = "images"))]
+pub(crate) use linux::file_url;
+#[cfg(all(target_arch = "wasm32", feature = "images"))]
+pub(crate) use web::blob_url;
 
 /// Opens `source` with the platform's player, which reports to `sink`.
 pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Player>, VideoError> {
@@ -98,14 +102,27 @@ pub(crate) fn asset_file(bytes: &'static [u8]) -> Result<std::path::PathBuf, Vid
         bytes.len(),
         extension(bytes)
     ));
-    let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
-    if !fresh {
+    // One at a time: a list may ask for several pictures of one film at once.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fresh = || std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
+    if !fresh() {
         std::fs::create_dir_all(&dir)
             .and_then(|()| {
                 // Written aside and renamed, so a player never reads half a file.
-                let partial = path.with_extension("part");
+                let partial = path.with_extension(format!("part{}", std::process::id()));
                 std::fs::write(&partial, bytes)?;
-                std::fs::rename(&partial, &path)
+                std::fs::rename(&partial, &path).or_else(|why| {
+                    // Another run of the application may have written it, and be reading it.
+                    let _ = std::fs::remove_file(&partial);
+                    if fresh() {
+                        Ok(())
+                    } else {
+                        Err(why)
+                    }
+                })
             })
             .map_err(|e| VideoError::Source(format!("{}: {e}", path.display())))?;
     }

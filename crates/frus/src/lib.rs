@@ -603,6 +603,11 @@ pub use frus_shell::{
     VideoPlayerController, VideoPlayerValue, VideoProgressColors, VideoProgressIndicator,
 };
 
+/// **A still picture out of a video** (features `video` and `images`, milestone 1045): what a
+/// list shows of it before it plays, as a JPEG to show, to keep or to send.
+#[cfg(all(feature = "video", feature = "images"))]
+pub use frus_shell::VideoStill;
+
 /// **In-app purchases** (feature `purchases`, milestone 807): [`Purchases`] queries the store's
 /// [`Product`]s, buys one, restores what the account owns, and reports each purchase as a
 /// [`PurchaseUpdate`] to complete once delivered. Google Play Billing on Android; elsewhere

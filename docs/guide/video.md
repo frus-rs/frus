@@ -148,6 +148,34 @@ let _ = (v.position, v.duration, v.aspect_ratio(), v.is_buffering, v.buffered);
 downloaded stretches (`buffered`), and whether it is initialised, playing, looping, waiting
 for data or completed, with the volume, the speed and the error, if any.
 
+## A picture out of a video
+
+`VideoStill` takes the picture of a moment, without playing anything: what a list shows of a video,
+or what is sent ahead of it. It needs the `images` feature too, which is on by default.
+
+```rust,no_run
+use std::time::Duration;
+use frus::{DataSource, Image, VideoStill};
+
+async fn cover(film: &std::path::Path) -> Result<Image, frus::VideoError> {
+    let still = VideoStill::new()
+        .at(Duration::from_secs(1))   // the first picture unless said; past the end, the last
+        .max_side(480)                // never enlarged
+        .of(&DataSource::File(film.into()))
+        .await?;
+    Ok(Image::bytes(&still.bytes).width(240.0))
+}
+```
+
+The result is a JPEG, upright, with its `width` and `height`; its bytes can be kept or sent. `of`
+takes the sources a controller takes, and a recording's `data_source()`. A page has no paths: the
+bytes of a picked file go to `of_bytes`. An address of another site must allow the page (CORS).
+macOS and iOS answer `VideoError::Unsupported`. A WebM without an index, as browsers record them,
+gives its first picture on Android and Linux, which cannot move in one.
+
+The platform decodes from the picture before the moment that stands by itself, up to the moment, off
+the interface's thread. Take it once and keep it, rather than at each build.
+
 ## The look
 
 `VideoPlayer` fits the picture into the room it is given, keeping its proportions

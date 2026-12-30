@@ -1,10 +1,12 @@
 //! Turns what the camera, the microphone and the file picker give into messages.
 
+use std::time::Duration;
+
 use frus::{
-    FilePicker, ImageBytes, ImageReduction, PickError, Recording, VideoPlayerController,
-    VideoRecording,
+    DataSource, FilePicker, ImageBytes, ImageReduction, PickError, Recording,
+    VideoPlayerController, VideoRecording, VideoStill,
 };
-use messenger_protocol::Body;
+use messenger_protocol::{Body, Preview};
 
 use super::media::{self, extension};
 use super::sync::{new_id, Sync};
@@ -39,6 +41,34 @@ pub async fn photo(sync: &Sync, peer: &str, picture: &ImageBytes) -> Result<(), 
     Ok(())
 }
 
+/// The longest side of a video's preview: it travels in the message.
+const PREVIEW_SIDE: u32 = 360;
+
+/// What a video looks like, a second in: many begin in the dark. Without it, the message goes
+/// all the same.
+async fn preview(video: &Local) -> Option<Preview> {
+    let still = VideoStill::new()
+        .at(Duration::from_secs(1))
+        .max_side(PREVIEW_SIDE)
+        .quality(60);
+    let taken = match (&video.path, &video.bytes) {
+        (Some(path), _) => still.of(&DataSource::File(path.clone())).await,
+        (None, Some(bytes)) => still.of_bytes(bytes.to_vec()).await,
+        (None, None) => return None,
+    };
+    match taken {
+        Ok(taken) => Some(Preview {
+            jpeg: taken.bytes.to_vec(),
+            width: taken.width,
+            height: taken.height,
+        }),
+        Err(why) => {
+            frus::log::warn!("{why}");
+            None
+        }
+    }
+}
+
 /// Sends what the camera filmed. `id` named its file.
 pub async fn video(
     sync: &Sync,
@@ -59,6 +89,7 @@ pub async fn video(
         media: String::new(),
         mime,
         seconds: seconds(video.duration()),
+        preview: preview(&local).await,
     };
     sync.write(id, peer, body, Some(local));
     Ok(())
@@ -128,6 +159,7 @@ pub async fn picked(sync: &Sync, peer: &str) -> Result<(), Refused> {
             media: String::new(),
             mime,
             seconds: length,
+            preview: preview(&local).await,
         };
         sync.write(id, peer, body, Some(local));
     }

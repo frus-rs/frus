@@ -86,7 +86,7 @@ pub(crate) fn open(source: &DataSource, sink: Arc<Sink>) -> Result<Box<dyn Playe
     Ok(Box::new(VideoElement { inner }))
 }
 
-fn blob_url(bytes: &[u8]) -> Result<String, JsValue> {
+pub(crate) fn blob_url(bytes: &[u8]) -> Result<String, JsValue> {
     let array = js_sys::Uint8Array::from(bytes);
     let parts = js_sys::Array::of1(&array);
     let options = web_sys::BlobPropertyBag::new();

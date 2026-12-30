@@ -189,7 +189,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
-          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording --lib -- --ignored gstreamer
+          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,images --lib -- --ignored gstreamer
 
       # Bluetooth on Linux (milestone 1027): against a BlueZ made for the tests, on a bus of
       # their own. They need the bus's program, so they are ignored elsewhere.

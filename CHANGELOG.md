@@ -66,6 +66,12 @@ any release may break.
   messages have been read.
 - **Fixed: a long `SnackBar` message goes on to the next line** (J1041) instead of running past the
   edge or under the action, and a screen reader reads it.
+- **A still picture out of a video** (J1045), with the `video` feature: `VideoStill::new().at(moment)
+  .max_side(480).of(&source)` gives a JPEG, upright, that `Image::bytes` shows and that can be sent.
+  Android, Windows, Linux and the web; the messenger's videos show what they are before they are
+  fetched. `frus_image::reduce_pixels` and `frus_image::turn` are new too.
+- **Fixed: a film held in the application, asked for twice at once** (J1045), could fail to open the
+  first time.
 - **Fixed: a picture that landed while a frame was drawn** (J1044) stayed away until something else
   moved, and so did what a component's work brought. A frame now follows.
 - **HEIC photographs** (J1044) are shown by `Image` and read by `ImageReduction` on Android 9 and
