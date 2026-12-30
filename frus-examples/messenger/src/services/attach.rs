@@ -1,6 +1,9 @@
 //! Turns what the camera, the microphone and the file picker give into messages.
 
-use frus::{FilePicker, ImageBytes, PickError, Recording, VideoPlayerController, VideoRecording};
+use frus::{
+    FilePicker, ImageBytes, ImageReduction, PickError, Recording, VideoPlayerController,
+    VideoRecording,
+};
 use messenger_protocol::Body;
 
 use super::media::{self, extension};
@@ -13,11 +16,20 @@ type Refused = &'static str;
 const NOT_A_PICTURE: Refused = "This kind of picture cannot be sent";
 const UNREADABLE: Refused = "This file could not be read";
 
-/// Sends a picture: its file as it is.
-pub async fn photo(sync: &Sync, peer: &str, bytes: &ImageBytes, mime: &str) -> Result<(), Refused> {
-    let (width, height) = bytes.dimensions().ok_or(NOT_A_PICTURE)?;
+/// The longest side of a photo that is sent, in pixels: more than a phone shows, less than a
+/// tenth of what its camera writes.
+const PHOTO_SIDE: u32 = 1600;
+
+/// Sends a picture, made smaller, and without the place it was taken at.
+pub async fn photo(sync: &Sync, peer: &str, picture: &ImageBytes) -> Result<(), Refused> {
+    let reduction = ImageReduction::new().max_side(PHOTO_SIDE);
+    let sent = reduction.apply(picture).await.map_err(|why| {
+        frus::log::warn!("{why}");
+        NOT_A_PICTURE
+    })?;
+    let (width, height) = (sent.width, sent.height);
     let id = new_id();
-    let local = media::keep(&id, bytes.to_vec(), mime).await;
+    let local = media::keep(&id, sent.bytes.to_vec(), sent.mime_type).await;
     let body = Body::Photo {
         media: String::new(),
         width,
@@ -86,7 +98,7 @@ pub async fn picked(sync: &Sync, peer: &str) -> Result<(), Refused> {
         let mime = file.mime_type().unwrap_or_default().to_owned();
         if !mime.starts_with("video/") {
             let bytes = file.read().await.map_err(|_| UNREADABLE)?;
-            photo(sync, peer, &ImageBytes::from(bytes), &mime).await?;
+            photo(sync, peer, &ImageBytes::from(bytes)).await?;
             continue;
         }
         let id = new_id();

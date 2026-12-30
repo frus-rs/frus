@@ -298,6 +298,9 @@ mod record_clock;
 mod android_picker;
 #[cfg(feature = "file-picker")]
 mod file_picker;
+// Making a picture smaller (milestone 1043).
+#[cfg(feature = "images")]
+mod image_reduction;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;
@@ -515,6 +518,10 @@ pub use database::{database, Database, DatabaseBuilder, DatabaseError, Row};
 /// [`FilePicker`], [`PickedFile`].
 #[cfg(feature = "file-picker")]
 pub use file_picker::{FileKind, FilePicker, PickError, PickedFile};
+/// Making a picture smaller before it is sent (feature `images`, milestone 1043):
+/// [`ImageReduction`].
+#[cfg(feature = "images")]
+pub use image_reduction::{ImageReduction, ImageReductionError, ReducedImage};
 /// In-app purchases (feature `purchases`, milestone 807): [`Purchases`], [`FakeStore`].
 #[cfg(feature = "purchases")]
 pub use purchases::{

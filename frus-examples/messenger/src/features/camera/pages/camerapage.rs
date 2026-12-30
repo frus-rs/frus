@@ -191,7 +191,7 @@ impl CameraState {
             let (peer, shot) = (peer.clone(), shot.clone());
             frus::spawn_local(async move {
                 let sent = match &shot {
-                    Shot::Photo(photo) => attach::photo(&sync, &peer, photo, "image/jpeg").await,
+                    Shot::Photo(photo) => attach::photo(&sync, &peer, photo).await,
                     Shot::Video { id, video, player } => {
                         player.dispose();
                         attach::video(&sync, &peer, id.clone(), video).await

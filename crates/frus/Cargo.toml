@@ -122,10 +122,10 @@ sms-code = ["frus-shell/sms-code", "sms-token"]
 sms-token = ["frus-shell/sms-token"]
 # Picking files and photos on every platform: `FilePicker` (milestone 907). Off by default.
 file-picker = ["frus-shell/file-picker"]
-default = ["frus-shell/default", "frus-widgets/default", "frus-text/default"]
+default = ["images", "frus-shell/default", "frus-widgets/default", "frus-text/default"]
 # Decoding embedded PNG/JPEG: `Image::memory` and `asset!`. Part of `default`;
 # dropping it leaves both reporting a missing decoder rather than panicking.
-images = ["frus-widgets/images"]
+images = ["frus-widgets/images", "frus-shell/images"]
 # GIF and WebP pictures for `Image`. Off by default; each brings `images` with it.
 gif = ["frus-widgets/gif"]
 webp = ["frus-widgets/webp"]

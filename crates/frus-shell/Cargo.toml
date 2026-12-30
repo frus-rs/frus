@@ -31,6 +31,15 @@ testing = []
 # Hot reload under `frus run`: connects to the patch server it starts, applies each patch, and
 # rebuilds the interface. Development only; `frus run` turns it on.
 hot-reload = ["dep:dioxus-devtools", "dep:serde_json", "frus-widgets/hot-reload"]
+# Making a picture smaller before it is sent: `ImageReduction` (milestone 1043). Part of the
+# `images` feature of frus, on by default there.
+images = [
+    "dep:frus-image",
+    "frus-widgets/images",
+    "web-sys/CanvasRenderingContext2d",
+    "web-sys/ImageBitmap",
+    "web-sys/ImageData",
+]
 # The system's file dialogs: `FileDialog` (milestone 698). Desktop only; off by default, as it
 # brings the desktop portal's D-Bus client on Linux.
 file-dialogs = ["dep:rfd"]
@@ -200,6 +209,8 @@ log.workspace = true
 serde = { version = "1", features = ["derive"] }
 # `Stream`, which a plugin's event stream implements (milestone 863). Already in the tree.
 futures-core = "0.3"
+# Reads and writes pictures (feature `images`); the desktop has it in any case, for its icon.
+frus-image = { path = "../frus-image", version = "0.9", optional = true }
 serde_json = { version = "1", optional = true }
 # A portable monotonic clock: `std::time` natively, `performance.now()` on the Web,
 # where `std::time::Instant` panics. One API for all three platforms.

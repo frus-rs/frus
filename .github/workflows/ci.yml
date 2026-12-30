@@ -151,14 +151,14 @@ jobs:
         run: >
           cargo --config ci/cargo.toml test -p frus -p frus-shell --features
           "frus/net frus/json frus/testing frus/sqlite frus/auth frus/camera frus/scanner
-          frus/video frus/video-recording frus/audio frus/purchases frus/sms-code frus/ble"
+          frus/images frus/video frus/video-recording frus/audio frus/purchases frus/sms-code frus/ble"
 
       # Built together, a feature that forgot a dependency borrows it from another. So each
       # is also compiled alone, without generating code.
       - name: Each optional feature compiles alone
         shell: bash
         run: |
-          for feature in net json testing sqlite auth camera scanner video video-recording audio purchases sms-token sms-code ble; do
+          for feature in images net json testing sqlite auth camera scanner video video-recording audio purchases sms-token sms-code ble; do
             echo "::group::$feature"
             cargo --config ci/cargo.toml check -p frus-shell --all-targets --features "$feature"
             echo "::endgroup::"

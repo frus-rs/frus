@@ -130,6 +130,32 @@ async fn shoot(camera: &CameraController) -> Result<(), frus::CameraError> {
 On Android the JPEG is the camera's own, turned upright by its EXIF orientation. To show it
 on the screen, keep an `ImageBytes::from(picture.bytes)` and give it to `Image::bytes`.
 
+### Making a picture smaller before sending it
+
+A phone's photograph has some 12 million pixels and 3 to 8 MB. A screen shows 2 million of them.
+
+```rust,no_run
+use frus::{ImageBytes, ImageReduction};
+
+async fn shrink(photo: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    let photo = ImageBytes::from(photo);
+    let sent = ImageReduction::new().max_side(1600).quality(80).apply(&photo).await?;
+    // A JPEG, or a PNG when part of it is transparent.
+    println!("{}: {} by {}, {} bytes", sent.mime_type, sent.width, sent.height, sent.bytes.len());
+    Ok(())
+}
+```
+
+- The picture may come from the camera, from `FilePicker` or from anywhere else. It is never
+  enlarged, and its proportions stay.
+- **The new file holds only the picture.** It stands upright by itself, and what the camera wrote
+  beside it is gone: the date, the model, and **the place where it was taken**. Its colour profile
+  stays, except in a browser, which converts the colours to sRGB.
+- The work is done on another thread, or by the browser: the interface goes on.
+- An animated picture is given back as it is. A HEIC is an error, except in a browser that reads
+  them (Safari).
+- It belongs to the `images` feature, on by default.
+
 `set_description(other)` switches to another camera (the front one) and keeps the preview;
 `pause_preview()` and `resume_preview()` close it and open it again. You do not need either
 for the application's lifecycle: **the camera closes by itself when the application goes to
