@@ -176,6 +176,34 @@ gives its first picture on Android and Linux, which cannot move in one.
 The platform decodes from the picture before the moment that stands by itself, up to the moment, off
 the interface's thread. Take it once and keep it, rather than at each build.
 
+## A video made smaller
+
+A phone films at 100 MB a minute and more. `VideoReduction`, with the `video-reduction` feature, writes
+the video again, smaller, before it is sent:
+
+```rust,no_run
+use frus::{DataSource, VideoReduction};
+
+async fn lighter(film: &std::path::Path) -> Result<std::path::PathBuf, frus::VideoReductionError> {
+    let small = VideoReduction::new()
+        .max_side(1280)               // held either way; never enlarged
+        .of_with(&DataSource::File(film.into()), |done| println!("{:.0} %", done * 100.0))
+        .await?;
+    println!("{} bytes, {}", small.size_in_bytes(), small.mime_type());
+    Ok(small.path().expect("a file, off the web").into())
+}
+```
+
+`bit_rate`, `audio_bit_rate`, `sound(false)` and `path` say the rest. The result is an MPEG-4 (H.264 and
+AAC) that every device plays, or a WebM where a browser or a Linux desktop writes nothing else. **The
+place it was filmed at**, which phones write in their files, is not kept. Dropping the future gives
+up, and leaves no file behind.
+
+The system's own decoders and encoders do the work, off the interface's thread. Browsers have none
+for this: the video is played unseen and recorded again, which takes **as long as it lasts**, while
+the page is visible, and only once the person has pressed something. A page gives the bytes of a
+picked file to `of_bytes`. macOS and iOS answer `VideoReductionError::Unsupported`.
+
 ## The look
 
 `VideoPlayer` fits the picture into the room it is given, keeping its proportions

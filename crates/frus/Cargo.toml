@@ -107,6 +107,9 @@ audio = ["video", "frus-shell/audio"]
 # opened at run time: no package is needed to build) and the Web; elsewhere
 # `initialize` answers `VideoError::Unsupported`.
 video = ["frus-shell/video"]
+# Making a video smaller before it is sent: `VideoReduction` (milestone 1046). Off by default;
+# turns `video` on. The platform's decoders and encoders do the work: nothing is linked.
+video-reduction = ["video", "frus-shell/video-reduction"]
 # In-app purchases: `Purchases`, `Product`, `PurchaseUpdate`, and a test store, `FakeStore`
 # (milestone 807). Off by default. Google Play Billing on Android (`frus build` adds the Billing
 # Library to the package); elsewhere every call answers `PurchaseError::Unsupported`.

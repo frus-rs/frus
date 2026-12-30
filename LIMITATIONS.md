@@ -397,8 +397,9 @@ as welcome. A real use case is the best argument for moving an entry up.
 - **Status:** partial
 - **What you hit:** The camera records videos with sound on Android, Windows, Linux and the web
   (`CameraController::start_video_recording`), not on macOS and iOS, which have no camera yet.
-  Nothing trims, joins, filters or compresses a video afterwards; `VideoStill` takes a picture out
-  of one.
+  `VideoReduction` makes one smaller and `VideoStill` takes a picture out of one, on the same four.
+  Nothing trims, joins or filters a video afterwards. A browser takes as long as the video lasts to
+  make it smaller, with the page in sight.
 - **Workaround:** Pause and resume the recording to leave a stretch out; choose the size and the
   bit rate before filming. To edit, bring the platform's own tools with a plugin.
 - **Evidence:** [docs/guide/camera.md](docs/guide/camera.md),

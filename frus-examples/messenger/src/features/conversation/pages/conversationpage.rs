@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use frus::{
     host, Align, AppBar, AudioRecorder, CalendarDate, ChatComposer, ChatList, ChatListState,
-    ChatMessage, Column, Expanded, IconButton, Icons, MessageStatus, Permission, RecordConfig,
-    Routes as _, Row, SafeArea, Scaffold, SnackBar, State, StateContext, StatefulWidget,
-    StatelessWidget, Text, Widget,
+    ChatMessage, Column, Expanded, IconButton, Icons, LinearProgressIndicator, MainAxisSize,
+    MessageStatus, Permission, RecordConfig, Routes as _, Row, SafeArea, Scaffold, SnackBar, State,
+    StateContext, StatefulWidget, StatelessWidget, Text, Widget,
 };
 use messenger_protocol::Body;
 
@@ -32,6 +32,8 @@ pub struct ConversationState {
     list: ChatListState,
     /// A voice message being recorded, and the name of its file.
     voice: Option<(String, AudioRecorder)>,
+    /// How far the video being made smaller is.
+    preparing: Option<f32>,
 }
 
 impl StatefulWidget for ConversationPage {
@@ -44,6 +46,7 @@ impl StatefulWidget for ConversationPage {
             draft: String::new(),
             list: ChatListState::new(),
             voice: None,
+            preparing: None,
         }
     }
 }
@@ -129,11 +132,15 @@ impl ConversationState {
                 router.push(Route::Camera { peer }.location());
             });
         let (sync, peer) = (self.sync().clone(), self.peer.clone());
+        let page = state.clone();
         let pick = IconButton::new(Icons::ATTACH_FILE)
             .label("Photos and videos")
             .on_press(move || {
-                let (sync, peer) = (sync.clone(), peer.clone());
-                frus::spawn_local(async move { say(attach::picked(&sync, &peer).await) });
+                let (sync, peer, page) = (sync.clone(), peer.clone(), page.clone());
+                frus::spawn_local(async move {
+                    let progress = |done| page.set_state(|s| s.preparing = done);
+                    say(attach::picked(&sync, &peer, progress).await);
+                });
             });
         let composer = ChatComposer::new(
             &self.draft,
@@ -165,7 +172,15 @@ impl ConversationState {
                     .on_press(record),
             );
         }
-        Box::new(row)
+        let Some(done) = self.preparing else {
+            return Box::new(row);
+        };
+        Box::new(
+            Column::new()
+                .main_axis_size(MainAxisSize::Min)
+                .child(LinearProgressIndicator::new(done).semantics_label("Preparing the video"))
+                .child(row),
+        )
     }
 }
 

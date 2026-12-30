@@ -51,6 +51,13 @@ const SEEK_NONE: c_int = 0;
 const MAP_READ: c_int = 1;
 const PAD_PROBE_BUFFER: c_int = 1 << 4;
 const PAD_PROBE_OK: c_int = 1;
+#[cfg(feature = "video-reduction")]
+const PAD_PROBE_EVENT: c_int = 1 << 6;
+#[cfg(feature = "video-reduction")]
+const PAD_PROBE_DROP: c_int = 0;
+/// `G_TYPE_INT`.
+#[cfg(feature = "video-reduction")]
+const TYPE_INT: usize = 6 << 2;
 
 /// The head every one of GStreamer's small objects starts with.
 #[repr(C)]
@@ -193,6 +200,8 @@ api! {
     glib: g_object_set_property(Ptr, *const c_char, *const Value);
     glib: g_value_init(*mut Value, usize) -> *mut Value;
     glib: g_value_set_object(*mut Value, Ptr);
+    glib: g_object_get_property(Ptr, *const c_char, *mut Value);
+    glib: g_value_get_int(*const Value) -> c_int;
     glib: g_value_unset(*mut Value);
     glib: g_object_get_type() -> usize;
     glib: g_error_free(*mut GError);
@@ -487,6 +496,52 @@ impl Object {
         unsafe { (self.api.gst_app_src_end_of_stream)(self.ptr) };
     }
 
+    /// A property that is a whole number; 0 when there is none of that name.
+    #[cfg(feature = "video-reduction")]
+    pub(crate) fn int(&self, name: &CStr) -> i32 {
+        let mut held = Value {
+            kind: 0,
+            data: [0; 2],
+        };
+        // SAFETY: an object of GStreamer's, and a value of the property's type; an unknown name
+        // is ignored with a warning, and leaves the value at 0.
+        unsafe {
+            (self.api.g_value_init)(&mut held, TYPE_INT);
+            (self.api.g_object_get_property)(self.ptr, name.as_ptr(), &mut held);
+            let value = (self.api.g_value_get_int)(&held);
+            (self.api.g_value_unset)(&mut held);
+            value
+        }
+    }
+
+    /// Leaves out what the file said beside its pictures and sound (a title, the place it was
+    /// filmed at) from what goes out of the element `name`.
+    #[cfg(feature = "video-reduction")]
+    pub(crate) fn drop_tags(&self, name: &CStr) {
+        unsafe extern "C" fn tags(_: Ptr, info: Ptr, _: Ptr) -> c_int {
+            /// `GST_EVENT_TAG`'s number, above its flags.
+            const TAG: c_uint = 80;
+            let event = (*info.cast::<ProbeInfoHead>()).data;
+            // An event begins as a message does, its kind after the same head.
+            if !event.is_null() && (*event.cast::<MessageHead>()).kind >> 8 == TAG {
+                PAD_PROBE_DROP
+            } else {
+                PAD_PROBE_OK
+            }
+        }
+        let Some(element) = self.element(name) else {
+            return;
+        };
+        // SAFETY: an element's pad, whose reference is given back; the probe keeps nothing.
+        unsafe {
+            let pad = (self.api.gst_element_get_static_pad)(element.ptr, c"src".as_ptr());
+            if !pad.is_null() {
+                (self.api.gst_pad_add_probe)(pad, PAD_PROBE_EVENT, tags, null_mut(), null_mut());
+                (self.api.gst_object_unref)(pad);
+            }
+        }
+    }
+
     /// Calls `probe` with every buffer that leaves the element called `name`.
     ///
     /// # Safety
@@ -648,7 +703,11 @@ pub(crate) unsafe fn probed(info: Ptr, read: impl FnOnce(&[u8])) -> c_int {
 }
 
 /// Whether some plugin has the element `factory`.
-#[cfg(any(feature = "audio", feature = "video-recording"))]
+#[cfg(any(
+    feature = "audio",
+    feature = "video-recording",
+    feature = "video-reduction"
+))]
 pub(crate) fn has(api: &'static Api, factory: &CStr) -> bool {
     match api.make(factory) {
         // Floating: this drops its only reference.

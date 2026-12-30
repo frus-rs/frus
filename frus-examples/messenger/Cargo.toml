@@ -23,6 +23,7 @@ frus = { path = "../../crates/frus", features = [
     "json",            # what is said to it
     "sqlite",          # the conversations, kept on the device
     "video-recording", # the camera, its pictures and its videos
+    "video-reduction", # the videos of the device, made lighter to send
     "audio",           # voice messages
     "file-picker",     # photos and videos already on the device
 ] }

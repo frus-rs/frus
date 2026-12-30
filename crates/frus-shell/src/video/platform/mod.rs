@@ -18,14 +18,24 @@ mod windows;
 
 #[cfg(all(
     target_os = "android",
-    any(feature = "audio", feature = "video-recording")
+    any(
+        feature = "audio",
+        feature = "video-recording",
+        feature = "video-reduction"
+    )
 ))]
 pub(crate) use android::dex_class;
 #[cfg(target_os = "android")]
 pub(crate) use android::remember;
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "images", feature = "video-reduction")
+))]
 pub(crate) use linux::file_url;
-#[cfg(all(target_arch = "wasm32", feature = "images"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "images", feature = "video-reduction")
+))]
 pub(crate) use web::blob_url;
 
 /// Opens `source` with the platform's player, which reports to `sink`.

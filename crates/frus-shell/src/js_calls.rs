@@ -26,3 +26,31 @@ pub(crate) fn construct(class: &str, args: &[JsValue]) -> Result<JsValue, JsValu
         .dyn_into()?;
     Reflect::construct(&class, &args.iter().cloned().collect::<Array>())
 }
+
+/// The formats asked of `MediaRecorder`, in order: with sound, then without.
+#[cfg(any(feature = "video-recording", feature = "video-reduction"))]
+const FORMATS: [(&str, &str); 5] = [
+    (
+        "video/mp4;codecs=avc1.42E01F,mp4a.40.2",
+        "video/mp4;codecs=avc1.42E01F",
+    ),
+    ("video/mp4", "video/mp4"),
+    ("video/webm;codecs=vp9,opus", "video/webm;codecs=vp9"),
+    ("video/webm;codecs=vp8,opus", "video/webm;codecs=vp8"),
+    ("video/webm", "video/webm"),
+];
+
+/// The first of them this browser writes.
+#[cfg(any(feature = "video-recording", feature = "video-reduction"))]
+pub(crate) fn recorded_format(audio: bool) -> Option<&'static str> {
+    let class = get(&js_sys::global(), "MediaRecorder")?;
+    FORMATS
+        .into_iter()
+        .map(|(with, without)| if audio { with } else { without })
+        .find(|kind| {
+            call(&class, "isTypeSupported", &[JsValue::from_str(kind)])
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+}
