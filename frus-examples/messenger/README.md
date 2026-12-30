@@ -70,6 +70,8 @@ from `localhost`.
   telling it again costs one request and needs nothing remembered about who knows what.
 - **The server pushes every message**, to someone who has the application open too: it cannot know at
   once that a page was closed. An application in front shows nothing for it.
+- **A photo is made smaller before it is sent** (`ImageReduction`): 1600 pixels at most, a tenth of
+  the bytes, and nothing of what the camera wrote beside it, such as the place it was taken at.
 - **The size of a photo travels with it**, so its place in the conversation is known before it
   arrives and nothing jumps.
 

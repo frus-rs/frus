@@ -515,6 +515,10 @@ pub use frus_shell::{
 #[cfg(feature = "net")]
 pub use frus_shell::dio;
 
+// **A picture made smaller before it is sent** (feature `images`, milestone 1043).
+#[cfg(feature = "images")]
+pub use frus_shell::{ImageReduction, ImageReductionError, ReducedImage};
+
 // **A connection that stays open** (feature `net`, milestone 1042): text and bytes both ways,
 // the same on the desktop, on Android, on iOS and in a browser.
 #[cfg(feature = "net")]

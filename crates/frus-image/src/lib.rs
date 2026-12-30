@@ -19,6 +19,9 @@
 //! **Animation.** [`decode`] and [`decode_at`] give the first picture of an animated GIF,
 //! WebP or PNG (APNG). [`decode_frames`] and [`decode_frames_at`] give every picture, each
 //! with how long it stays on screen, for a widget that plays them.
+//!
+//! **Making smaller.** [`reduce`] writes a picture again within a size, as a JPEG or a PNG, to be
+//! sent or kept.
 
 #![deny(missing_docs)]
 
@@ -36,6 +39,9 @@ use image::ImageDecoder;
 
 #[cfg(avif)]
 mod avif;
+mod reduce;
+
+pub use reduce::{animation, reduce, Reduced};
 
 /// A decoding failure: an unrecognised format, or corrupt data.
 #[derive(Debug)]
