@@ -64,6 +64,8 @@ any release may break.
   through UnifiedPush, for the messages that come while the application is closed; its server
   encrypts and signs them itself. In `frus-push`, `dismiss` takes a notification away once its
   messages have been read.
+- **Fixed: a long `SnackBar` message goes on to the next line** (J1041) instead of running past the
+  edge or under the action, and a screen reader reads it.
 - **Fixed: a deep page no longer ends a Windows program** (J1038). The event loop had the 1 MB of
   stack Windows gives a program's first thread; it now has 8, as on Linux and macOS.
 - **Fixed: on Windows, a program that keeps a player or a camera to its end closes without an
