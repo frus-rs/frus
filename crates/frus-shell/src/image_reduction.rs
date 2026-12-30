@@ -97,6 +97,17 @@ impl ImageReduction {
         how.here(&picture)
     }
 
+    /// The same, of a video's picture.
+    #[cfg(all(
+        feature = "video",
+        any(target_os = "android", target_os = "linux", windows)
+    ))]
+    pub(crate) fn pixels(&self, picture: &frus_widgets::ImageData) -> Result<ReducedImage, String> {
+        frus_image::reduce_pixels(picture, self.max_width, self.max_height, self.quality)
+            .map(Into::into)
+            .map_err(|why| why.message().to_owned())
+    }
+
     /// The work itself, on the thread it is called from.
     fn here(&self, picture: &[u8]) -> Result<ReducedImage, ImageReductionError> {
         // A decoder that a broken file makes panic has still only failed to read it.
@@ -148,7 +159,7 @@ impl std::error::Error for ImageReductionError {}
 /// A page has one thread, which a photograph would hold for a good part of a second: the browser
 /// decodes and writes pictures on its own.
 #[cfg(web)]
-mod browser {
+pub(crate) mod browser {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
@@ -172,8 +183,28 @@ mod browser {
         let bitmap: ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&file)?)
             .await?
             .dyn_into()?;
-        let (width, height) = within(how, bitmap.width(), bitmap.height());
+        // A JPEG is opaque; any other has its pixels looked at.
+        let opaque = picture.starts_with(&[0xFF, 0xD8]).then_some(true);
+        let size = (bitmap.width(), bitmap.height());
+        let made = write(how, size, opaque, |context, w, h| {
+            context.draw_image_with_image_bitmap_and_dw_and_dh(&bitmap, 0.0, 0.0, w, h)
+        });
+        let made = made.await;
+        bitmap.close();
+        made
+    }
 
+    /// The file of what `draw` puts on a canvas, of the `size` left by the limits of `how`.
+    /// `opaque`: whether nothing shows through it, when that is known. `None` when the browser
+    /// does not give it back.
+    pub(crate) async fn write(
+        how: &ImageReduction,
+        size: (u32, u32),
+        opaque: Option<bool>,
+        draw: impl FnOnce(&CanvasRenderingContext2d, f64, f64) -> Result<(), JsValue>,
+    ) -> Result<Option<ReducedImage>, JsValue> {
+        let window = web_sys::window().ok_or(JsValue::NULL)?;
+        let (width, height) = within(how, size.0, size.1);
         let document = window.document().ok_or(JsValue::NULL)?;
         let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
         canvas.set_width(width);
@@ -181,18 +212,17 @@ mod browser {
         let context: CanvasRenderingContext2d =
             canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
         if !honest(&context)? {
-            bitmap.close();
             return Ok(None);
         }
         js_sys::Reflect::set(&context, &"imageSmoothingQuality".into(), &"high".into())?;
         let (w, h) = (f64::from(width), f64::from(height));
-        context.draw_image_with_image_bitmap_and_dw_and_dh(&bitmap, 0.0, 0.0, w, h)?;
-        bitmap.close();
-
-        // A JPEG is opaque; any other has its pixels looked at.
-        let opaque = picture.starts_with(&[0xFF, 0xD8]) || {
-            let pixels = context.get_image_data(0.0, 0.0, w, h)?.data();
-            pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+        draw(&context, w, h)?;
+        let opaque = match opaque {
+            Some(known) => known,
+            None => {
+                let pixels = context.get_image_data(0.0, 0.0, w, h)?.data();
+                pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+            }
         };
         let mime_type = if opaque { "image/jpeg" } else { "image/png" };
         let written = js_sys::Promise::new(&mut |done, _| {

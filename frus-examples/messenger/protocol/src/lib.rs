@@ -56,12 +56,40 @@ pub enum Body {
         media: String,
         mime: String,
         seconds: u32,
+        /// What it looks like, in the message itself: seen before the video is fetched.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<Preview>,
     },
     Voice {
         media: String,
         mime: String,
         seconds: u32,
     },
+}
+
+/// A small picture out of a video.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preview {
+    /// A JPEG of some ten kilobytes.
+    #[serde(with = "text")]
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Bytes as JSON holds them: in base64.
+mod text {
+    use base64::prelude::{Engine as _, BASE64_STANDARD};
+    use serde::{de::Error as _, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(from)?;
+        BASE64_STANDARD.decode(text).map_err(D::Error::custom)
+    }
 }
 
 impl Body {

@@ -5,10 +5,10 @@
 
 use std::io::Cursor;
 
-use frus_core::DecodeSize;
+use frus_core::{DecodeSize, ImageData};
 use image::{ExtendedColorType, ImageDecoder, ImageEncoder};
 
-use crate::{decode_at, dimensions, is_animated, sniff, system, DecodeError, Sniffed};
+use crate::{decode_at, dimensions, downsample, is_animated, sniff, system, DecodeError, Sniffed};
 
 /// A picture written again by [`reduce`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,10 +61,65 @@ pub fn reduce(
         None => DecodeSize::FULL,
     };
     let picture = decode_at(bytes, size)?;
+    written(&picture, quality, profile(bytes))
+}
+
+/// [`reduce`], for a picture whose pixels are at hand: a video's, a camera's (milestone 1045).
+///
+/// ```
+/// use frus_core::ImageData;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let shot = ImageData::from_rgba(640, 480, vec![255; 640 * 480 * 4]);
+/// let sent = frus_image::reduce_pixels(&shot, Some(320), Some(320), 80)?;
+/// assert_eq!((sent.width, sent.height, sent.mime_type), (320, 240, "image/jpeg"));
+/// # Ok(()) }
+/// ```
+pub fn reduce_pixels(
+    picture: &ImageData,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    quality: u8,
+) -> Result<Reduced, DecodeError> {
+    let (width, height) = (picture.width(), picture.height());
+    let size = within(width, height, max_width, max_height).target(width, height);
+    if size == (width, height) {
+        return written(picture, quality, None);
+    }
+    let pixels = image::RgbaImage::from_raw(width, height, picture.rgba().to_vec())
+        .ok_or_else(|| DecodeError("the pixels do not fill the size".to_owned()))?;
+    let smaller = downsample(pixels, size.0, size.1);
+    let smaller = ImageData::from_rgba(size.0, size.1, smaller.into_raw());
+    written(&smaller, quality, None)
+}
+
+/// `picture` turned clockwise by `quarters` quarter turns.
+pub fn turn(picture: ImageData, quarters: u8) -> ImageData {
+    use image::imageops;
+    let (width, height) = (picture.width(), picture.height());
+    let Some(pixels) = (!quarters.is_multiple_of(4))
+        .then(|| image::RgbaImage::from_raw(width, height, picture.rgba().to_vec()))
+        .flatten()
+    else {
+        return picture;
+    };
+    let turned = match quarters % 4 {
+        1 => imageops::rotate90(&pixels),
+        2 => imageops::rotate180(&pixels),
+        _ => imageops::rotate270(&pixels),
+    };
+    ImageData::from_rgba(turned.width(), turned.height(), turned.into_raw())
+}
+
+/// The file `picture` makes.
+fn written(
+    picture: &ImageData,
+    quality: u8,
+    profile: Option<Vec<u8>>,
+) -> Result<Reduced, DecodeError> {
     let (width, height) = (picture.width(), picture.height());
     let failed = |e: image::ImageError| DecodeError(e.to_string());
     let mut out = Vec::new();
-    let profile = profile(bytes);
     if picture.rgba().as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
         let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
         if let Some(profile) = profile {
@@ -82,7 +137,6 @@ pub fn reduce(
     }
     let pixels = picture.rgba().as_chunks::<4>().0.iter();
     let rgb: Vec<u8> = pixels.flat_map(|&[r, g, b, _]| [r, g, b]).collect();
-    drop(picture);
     let quality = quality.clamp(1, 100);
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
     if let Some(profile) = profile {

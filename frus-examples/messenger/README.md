@@ -72,6 +72,8 @@ from `localhost`.
   once that a page was closed. An application in front shows nothing for it.
 - **A photo is made smaller before it is sent** (`ImageReduction`): 1600 pixels at most, a tenth of
   the bytes, and nothing of what the camera wrote beside it, such as the place it was taken at.
+- **A video travels with a small picture of itself** (`VideoStill`), inside the message: the
+  conversation shows it at once, and the video is fetched when it is opened.
 - **The size of a photo travels with it**, so its place in the conversation is known before it
   arrives and nothing jumps.
 
@@ -90,5 +92,4 @@ python -m http.server --directory web 8000
 
 ## What it leaves out
 
-Groups, encryption between the two devices, and a picture of a
-video before it is opened.
+Groups, and encryption between the two devices.

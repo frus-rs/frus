@@ -135,7 +135,9 @@ mod system {
 }
 
 #[cfg(android)]
-mod system {
+use android as system;
+#[cfg(android)]
+pub(crate) mod android {
     //! `BitmapFactory`, whose classes need no loader of the application's.
 
     use frus_widgets::{DecodeSize, ImageData};
@@ -146,7 +148,7 @@ mod system {
     const OPTIONS: &str = "android/graphics/BitmapFactory$Options";
 
     /// Runs `work` on this thread, which may be any, and leaves no Java exception behind it.
-    fn with_env<T>(work: impl FnOnce(&mut JNIEnv) -> Result<Option<T>>) -> Option<T> {
+    pub(crate) fn with_env<T>(work: impl FnOnce(&mut JNIEnv) -> Result<Option<T>>) -> Option<T> {
         let context = std::panic::catch_unwind(ndk_context::android_context).ok()?;
         // SAFETY: the VM of this process, which the activity's start put there.
         let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
@@ -244,26 +246,59 @@ mod system {
             if bitmap.is_null() {
                 return Ok(None);
             }
-            let mut number = |name| env.call_method(&bitmap, name, "()I", &[])?.i();
-            let (width, height) = (number("getWidth")? as u32, number("getHeight")? as u32);
-            let count = number("getByteCount")? as usize;
-            let mut pixels = vec![0; width as usize * height as usize * 4];
-            // Four bytes a pixel, or it is not the format that was asked for.
-            if count == pixels.len() {
-                // SAFETY: `pixels` outlives the buffer, which ends with this call's frame.
-                let buffer =
-                    unsafe { env.new_direct_byte_buffer(pixels.as_mut_ptr(), pixels.len()) }?;
-                env.call_method(
-                    &bitmap,
-                    "copyPixelsToBuffer",
-                    "(Ljava/nio/Buffer;)V",
-                    &[JValue::Object(&buffer)],
-                )?;
-            }
-            // Its pixels are outside Java's memory: not left to the collector.
-            env.call_method(&bitmap, "recycle", "()V", &[])?;
-            Ok((count == pixels.len()).then(|| ImageData::from_rgba(width, height, pixels)))
+            pixels(env, bitmap)
         })
+    }
+
+    /// What `bitmap` shows, which is not used after.
+    pub(crate) fn pixels(env: &mut JNIEnv, bitmap: JObject) -> Result<Option<ImageData>> {
+        let size = |env: &mut JNIEnv, bitmap: &JObject| -> Result<(u32, u32, usize)> {
+            let mut number = |name| env.call_method(bitmap, name, "()I", &[])?.i();
+            let (width, height) = (number("getWidth")?, number("getHeight")?);
+            Ok((
+                width as u32,
+                height as u32,
+                number("getByteCount")? as usize,
+            ))
+        };
+        let (width, height, count) = size(env, &bitmap)?;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        // Four bytes a pixel, or it is brought to that: an older Android gives a video's pictures
+        // in two.
+        let bitmap = if count == pixels.len() {
+            bitmap
+        } else {
+            let config = "android/graphics/Bitmap$Config";
+            let kind = "Landroid/graphics/Bitmap$Config;";
+            let four = env.get_static_field(config, "ARGB_8888", kind)?.l()?;
+            let copy = env
+                .call_method(
+                    &bitmap,
+                    "copy",
+                    "(Landroid/graphics/Bitmap$Config;Z)Landroid/graphics/Bitmap;",
+                    &[JValue::Object(&four), JValue::Bool(0)],
+                )?
+                .l()?;
+            env.call_method(&bitmap, "recycle", "()V", &[])?;
+            if copy.is_null() {
+                return Ok(None);
+            }
+            copy
+        };
+        let whole = size(env, &bitmap)?.2 == pixels.len();
+        if whole {
+            // SAFETY: `pixels` outlives the buffer, which ends with this call's frame.
+            let buffer = unsafe { env.new_direct_byte_buffer(pixels.as_mut_ptr(), pixels.len()) }?;
+            env.call_method(
+                &bitmap,
+                "copyPixelsToBuffer",
+                "(Ljava/nio/Buffer;)V",
+                &[JValue::Object(&buffer)],
+            )?;
+        }
+        // Its pixels are outside Java's memory: not left to the collector.
+        env.call_method(&bitmap, "recycle", "()V", &[])?;
+        Ok(whole.then(|| ImageData::from_rgba(width, height, pixels)))
     }
 }
 

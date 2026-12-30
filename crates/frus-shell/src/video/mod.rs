@@ -23,12 +23,16 @@
 
 mod controller;
 mod platform;
+#[cfg(feature = "images")]
+mod still;
 mod widgets;
 
 pub(crate) use controller::lifecycle;
 pub use controller::{
     DataSource, DurationRange, VideoError, VideoPlayerController, VideoPlayerValue,
 };
+#[cfg(feature = "images")]
+pub use still::VideoStill;
 pub use widgets::{
     VideoControls, VideoControlsStyle, VideoPlayer, VideoProgressColors, VideoProgressIndicator,
 };

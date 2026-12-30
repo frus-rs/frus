@@ -1328,6 +1328,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pollster 0.3.0",
  "rfd",
+ "ring",
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
@@ -2190,6 +2191,7 @@ dependencies = [
 name = "messenger-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
 ]
 

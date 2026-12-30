@@ -44,7 +44,7 @@ mod heif;
 mod reduce;
 mod system;
 
-pub use reduce::{animation, reduce, Reduced};
+pub use reduce::{animation, reduce, reduce_pixels, turn, Reduced};
 pub use system::{set_system_decoder, SystemDecoder};
 
 /// A decoding failure: an unrecognised format, or corrupt data.

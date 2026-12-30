@@ -150,6 +150,9 @@ audio = ["video", "windows/Media_Capture", "windows/Media_Devices", "windows/Med
 video = [
     "windows/Win32_Media_MediaFoundation",
     "windows/Win32_Graphics_Imaging",
+    # Going to a moment of a video, for its still picture (milestone 1045).
+    "windows/Win32_System_Com_StructuredStorage",
+    "windows/Win32_System_Variant",
     "web-sys/HtmlVideoElement",
     "web-sys/HtmlMediaElement",
     "web-sys/MediaError",

@@ -223,3 +223,30 @@ fn a_message_is_kept_as_it_was() {
     let kept = serde_json::to_string(&message).unwrap();
     assert_eq!(serde_json::from_str::<Message>(&kept).unwrap(), message);
 }
+
+#[test]
+fn a_video_carries_what_it_looks_like() {
+    let video = |preview| Body::Video {
+        media: "1".into(),
+        mime: "video/mp4".into(),
+        seconds: 4,
+        preview,
+    };
+    let preview = Preview {
+        jpeg: vec![0xff, 0xd8, 0xff, 0],
+        width: 360,
+        height: 202,
+    };
+    let seen = video(Some(preview));
+    let written = serde_json::to_string(&seen).unwrap();
+    assert!(written.contains("/9j/AA=="), "{written}");
+    assert_eq!(serde_json::from_str::<Body>(&written).unwrap(), seen);
+
+    // One written before there were previews, or by an application that could not take one.
+    let without = serde_json::to_string(&video(None)).unwrap();
+    assert!(!without.contains("preview"), "{without}");
+    assert_eq!(serde_json::from_str::<Body>(&without).unwrap(), video(None));
+
+    let broken = written.replace("/9j/AA==", "not base64");
+    assert!(serde_json::from_str::<Body>(&broken).is_err());
+}

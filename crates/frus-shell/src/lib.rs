@@ -530,6 +530,10 @@ pub use purchases::{
     FakeOutcome, FakeStore, Product, ProductKind, ProductsResponse, PurchaseError, PurchaseStatus,
     PurchaseSubscription, PurchaseUpdate, Purchases,
 };
+/// A still picture out of a video (features `video` and `images`, milestone 1045):
+/// [`VideoStill`].
+#[cfg(all(feature = "video", feature = "images"))]
+pub use video::VideoStill;
 /// Video playback (feature `video`, milestone 797): [`VideoPlayerController`], [`VideoPlayer`].
 #[cfg(feature = "video")]
 pub use video::{
