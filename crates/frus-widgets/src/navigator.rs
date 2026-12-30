@@ -236,6 +236,22 @@ impl<Msg> Widget<Msg> for Navigator<Msg> {
         }
     }
 
+    // The whole of a parent that has no size of its own yet is nothing: the room is asked
+    // for, and the style's is what stands where none is granted.
+    fn fill_axes(&self, _theme: &crate::Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.fills,
+            vertical: self.fills,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: self.fills,
+            vertical: self.fills,
+        }
+    }
+
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         &self.children
     }

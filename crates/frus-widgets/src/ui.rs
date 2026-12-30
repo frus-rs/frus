@@ -3209,14 +3209,15 @@ impl Fills {
     /// offer replaces it. Dropping it too made a snack bar with an action, which lays its
     /// button out as a child, keep its measured width where the same bar without one
     /// filled (milestone 766).
-    fn bounded_by(self, style: &frus_layout::Style) -> Self {
+    fn bounded_by(self, style: &frus_layout::Style, own: Fills) -> Self {
         let auto = |d| matches!(d, frus_layout::Dimension::Auto);
         // A box with an aspect ratio decides its children's size from its own, as the
         // reference's `AspectRatio` hands its child tight constraints: nothing inside it
         // reaches past it (milestone 633).
+        // It may ask for the room itself, by a width of the whole of it.
         if style.aspect_ratio.is_some() {
             return Fills {
-                horizontal: false,
+                horizontal: own.horizontal && style.width == frus_layout::Dimension::Percent(1.0),
                 vertical: false,
                 ..self
             };
@@ -3407,7 +3408,7 @@ fn build_layout_node<'a, Msg>(
     if widget.overflow_box().is_some() {
         return (
             layout.leaf(effective_style(widget, id, runtime, theme), own_baseline),
-            Fills::default(),
+            Fills::own(widget, theme),
         );
     }
     // A box that **transforms the space on offer**: its child is laid out in a box derived
@@ -3971,7 +3972,8 @@ fn build_layout_node<'a, Msg>(
         // container's size is its child's, so the request keeps going; along it the
         // container divides the room up and the request stops. A container with a single
         // child divides nothing, and passes the whole request on.
-        let mut fills = Fills::own(widget, theme);
+        let own = Fills::own(widget, theme);
+        let mut fills = own;
         // A grid divides its room on both axes and sizes its cells itself — the
         // reference's grid hands its tiles tight constraints — so a cell's request stops at
         // it (milestone 633).
@@ -4018,7 +4020,7 @@ fn build_layout_node<'a, Msg>(
         }
         (
             layout.container(style, &child_ids),
-            fills.bounded_by(&style),
+            fills.bounded_by(&style, own),
         )
     }
 }

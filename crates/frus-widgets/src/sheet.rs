@@ -743,6 +743,22 @@ impl<Msg: Clone + 'static> Widget<Msg> for DraggableScrollableSheet<Msg> {
         }
     }
 
+    // The whole of a parent that has no size of its own yet is nothing: the room is asked
+    // for, and the style's is what stands where none is granted.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: true,
+            vertical: true,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: true,
+            vertical: true,
+        }
+    }
+
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         self.built.get_or_init(|| {
             let child = self.child.borrow_mut().take();

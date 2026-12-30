@@ -54,6 +54,14 @@ impl<Msg: Clone> Widget<Msg> for AspectRatio<Msg> {
         }
     }
 
+    // The width of a parent that has none of its own yet is nothing: it is asked for.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: true,
+            vertical: false,
+        }
+    }
+
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         &self.children
     }

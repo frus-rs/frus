@@ -1144,6 +1144,14 @@ impl<Msg> frus_widgets::Widget<Msg> for CameraPreview {
         frus_widgets::Widget::<Msg>::style(&texture)
     }
 
+    fn fill_axes(&self, _theme: &frus_widgets::Theme) -> frus_widgets::FillAxes {
+        frus_widgets::FillAxes::BOTH
+    }
+
+    fn soft_extent(&self) -> frus_widgets::FillAxes {
+        frus_widgets::FillAxes::BOTH
+    }
+
     fn children(&self) -> &[Box<dyn frus_widgets::Widget<Msg>>] {
         &[]
     }

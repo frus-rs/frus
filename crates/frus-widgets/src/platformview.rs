@@ -488,6 +488,22 @@ macro_rules! embedded_view {
                 self.0.style()
             }
 
+            // The width of a parent that has none of its own yet is nothing: it is asked for, and the
+            // style's is what stands where it is not granted.
+            fn fill_axes(&self, _theme: &crate::theme::Theme) -> crate::widget::FillAxes {
+                crate::widget::FillAxes {
+                    horizontal: self.0.width.is_none(),
+                    vertical: false,
+                }
+            }
+
+            fn soft_extent(&self) -> crate::widget::FillAxes {
+                crate::widget::FillAxes {
+                    horizontal: self.0.width.is_none(),
+                    vertical: false,
+                }
+            }
+
             fn children(&self) -> &[Box<dyn Widget<Msg>>] {
                 self.0.children()
             }
@@ -699,6 +715,22 @@ impl<Msg> Widget<Msg> for UnsupportedView {
             width: Dimension::Percent(1.0),
             height: Dimension::Percent(1.0),
             ..Default::default()
+        }
+    }
+
+    // The whole of a parent that has no size of its own yet is nothing: the room is asked
+    // for, and the style's is what stands where none is granted.
+    fn fill_axes(&self, _theme: &Theme) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: true,
+            vertical: true,
+        }
+    }
+
+    fn soft_extent(&self) -> crate::widget::FillAxes {
+        crate::widget::FillAxes {
+            horizontal: true,
+            vertical: true,
         }
     }
 
