@@ -60,6 +60,10 @@ any release may break.
 - **An example of a messenger** (J1037): `frus-examples/messenger`, conversations with text, photos,
   videos and voice messages between devices of the same network, with its server. What is written
   without a network goes when it is back; the ticks say what arrived and what was read.
+- **Notifications in the messenger** (J1040). A bell turns them on, in a browser and on Android
+  through UnifiedPush, for the messages that come while the application is closed; its server
+  encrypts and signs them itself. In `frus-push`, `dismiss` takes a notification away once its
+  messages have been read.
 - **Fixed: a deep page no longer ends a Windows program** (J1038). The event loop had the 1 MB of
   stack Windows gives a program's first thread; it now has 8, as on Linux and macOS.
 - **Fixed: on Windows, a program that keeps a player or a camera to its end closes without an

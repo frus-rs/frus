@@ -9,9 +9,11 @@
 //! | `POST /receipts` | [`Receipts`] | |
 //! | `POST /typing` | [`Typing`] | |
 //! | `POST /media` | the bytes, with their `Content-Type` | [`Media`] |
+//! | `GET /push` | | [`PushKey`] |
+//! | `POST /push` | [`PushAddress`] | |
 //! | `GET /media/ID` | | the bytes, or the `Range` of them asked for |
 //!
-//! Every request but `join` and the reading of a media carries the session's token:
+//! Every request but `join`, `GET /push` and the reading of a media carries the session's token:
 //! `Authorization: Bearer TOKEN`.
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +132,22 @@ pub struct Typing {
 pub struct Media {
     pub id: String,
 }
+
+/// The key the server signs its push messages with: a device asks for an address under it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushKey {
+    pub key: String,
+}
+
+/// Where the device of this session is reached while the application is closed, or nowhere any
+/// more.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushAddress {
+    pub address: Option<String>,
+}
+
+/// The value of a push message that says whose conversation it is about.
+pub const CONVERSATION: &str = "conversation";
 
 /// Something that happened, as each person is told of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

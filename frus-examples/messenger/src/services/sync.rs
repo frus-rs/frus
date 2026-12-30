@@ -11,6 +11,7 @@ use frus::{spawn_local, Lifecycle, Model};
 use messenger_protocol::{Body, Outgoing};
 use web_time::Instant;
 
+use super::alerts::Alerts;
 use super::api::{Api, ApiError};
 use super::media;
 use super::store::Store;
@@ -25,6 +26,7 @@ const TYPING_AGAIN: Duration = Duration::from_secs(3);
 struct Inner {
     model: Model<Messenger>,
     store: RefCell<Store>,
+    alerts: Alerts,
     /// Ends the request for news under way.
     news: RefCell<CancelToken>,
     /// Goes up at each start: the task of an earlier one sees that it is not wanted any more.
@@ -50,11 +52,12 @@ pub fn new_id() -> String {
 }
 
 impl Sync {
-    pub fn new(model: Model<Messenger>) -> Self {
+    pub fn new(model: Model<Messenger>, alerts: Alerts) -> Self {
         Self {
             inner: Rc::new(Inner {
                 model,
                 store: RefCell::default(),
+                alerts,
                 news: RefCell::new(CancelToken::new()),
                 round: Cell::new(0),
                 sending: Cell::new(false),
@@ -85,8 +88,16 @@ impl Sync {
                 });
                 this.see();
                 this.follow();
+                this.tell_alerts();
             }
         });
+    }
+
+    /// Whoever is signed in is the one notifications are for.
+    fn tell_alerts(&self) {
+        if let Some(api) = self.api() {
+            self.inner.alerts.signed_in(api);
+        }
     }
 
     fn api(&self) -> Option<Api> {
@@ -108,11 +119,13 @@ impl Sync {
             .model
             .update(|m| *m = Messenger::new(Some(account)));
         self.follow();
+        self.tell_alerts();
         Ok(())
     }
 
     pub fn sign_out(&self) {
         self.stop();
+        self.inner.alerts.signed_out();
         Store::keep_account(None);
         self.inner.model.update(|m| *m = Messenger::default());
         let store = self.inner.store.borrow().clone();
@@ -161,6 +174,9 @@ impl Sync {
         }
         let mut messages = Vec::new();
         self.inner.model.update(|m| messages = m.see());
+        if let Some(peer) = self.inner.model.with(|m| m.reading.clone()) {
+            self.inner.alerts.read(peer);
+        }
         self.keep(messages);
         self.send_all();
     }
@@ -250,6 +266,7 @@ impl Sync {
         };
         Store::keep_account(Some(&account));
         self.inner.model.update(|m| m.account = Some(account));
+        self.tell_alerts();
         true
     }
 

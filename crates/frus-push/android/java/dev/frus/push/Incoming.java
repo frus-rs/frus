@@ -67,7 +67,7 @@ final class Incoming {
                 .setStyle(new Notification.BigTextStyle().bigText(message.notification.body))
                 .setAutoCancel(true);
         // One for each collapse key, else one for each message.
-        String tag = "push:" + (message.collapseKey != null ? message.collapseKey : message.id);
+        String tag = tag(message.collapseKey != null ? message.collapseKey : message.id);
         Intent launch =
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch != null) {
@@ -79,5 +79,18 @@ final class Incoming {
                     PendingIntent.getActivity(context, tag.hashCode(), launch, flags));
         }
         manager.notify(tag, 0, builder.build());
+    }
+
+    private static String tag(String key) {
+        return "push:" + key;
+    }
+
+    /** Takes away the notification of the messages with this key. */
+    static void dismiss(Context context, String key) {
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        manager.cancel(tag(key), 0);
+        // One Firebase showed by itself has the tag the server gave it.
+        manager.cancel(key, 0);
     }
 }

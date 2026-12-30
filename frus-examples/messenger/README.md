@@ -8,6 +8,13 @@ It comes with its server, a small Rust program, so there is nothing to sign up f
 keeps everything in memory, has no password and speaks plain HTTP: it is there to try the
 application on one's own network, not to be put on the Internet.
 
+The bell above the conversations turns on **notifications**, for the messages that come while the
+application is closed. They work in a browser, and on Android with an application that brings them,
+such as [ntfy](https://ntfy.sh) ([UnifiedPush](https://unifiedpush.org)): no account and nothing of
+Google's. The server reaches them through the Internet, what it sends encrypted for the device
+alone. A tap opens the conversation, and reading it takes the notification away. On the desktop
+there is no bell: `frus-push` has nothing there yet.
+
 ## Run it
 
 ```sh
@@ -35,11 +42,13 @@ from `localhost`.
 | `src/services/sync.rs` | staying in step with the server: news, sending, receipts, coming back after a break |
 | `src/services/store.rs` | the conversations in SQLite, written in one transaction with the place reached in the news |
 | `src/services/api.rs` | the server's functions with `Dio`: a request that waits, an upload with its progress, a download to a file |
+| `src/services/alerts.rs` | notifications with `frus-push`: asking the person at the right time, the device's address told to the server and taken back |
 | `src/services/attach.rs` | a photo, a video, a recording or a picked file made into a message |
 | `src/features/conversation/pages/conversationpage.rs` | `ChatList` and `ChatComposer`, attachments in the bubbles, recording a voice message |
 | `src/features/camera/pages/camerapage.rs` | taking a photo, filming, the other camera, and looking before sending |
 | `src/lib.rs` | the application's model and services put in scope above the router; `on_lifecycle` |
 | `server/src/hub.rs` | the server, with no network in it |
+| `server/src/push.rs` | Web Push from the server's side: a message encrypted for one device, and signed |
 | `tests/app_test.rs` | the application driven as a person uses it, against the real server |
 
 ## The ideas
@@ -57,13 +66,18 @@ from `localhost`.
   file again.
 - **In the background it stops asking.** The request for news ends at `Lifecycle::Paused` and starts
   again at `Lifecycle::Resumed`; a message is read only while the person is in front of it.
+- **An address is told again at each start.** A device's changes at times, and this server forgets:
+  telling it again costs one request and needs nothing remembered about who knows what.
+- **The server pushes every message**, to someone who has the application open too: it cannot know at
+  once that a page was closed. An application in front shows nothing for it.
 - **The size of a photo travels with it**, so its place in the conversation is known before it
   arrives and nothing jumps.
 
 ## The Web
 
 A browser has neither files nor SQLite here: the conversations come from the server each time the
-page opens, and what waits to be sent is lost if the page is closed. By hand:
+page opens, and what waits to be sent is lost if the page is closed. `frus build web` makes the
+site. By hand, without the bell (the scripts of `frus-push` are what `frus` adds):
 
 ```sh
 cargo build --lib --target wasm32-unknown-unknown --profile web-release
@@ -74,5 +88,5 @@ python -m http.server --directory web 8000
 
 ## What it leaves out
 
-Groups, notifications while it is closed, encryption between the two devices, and a picture of a
+Groups, encryption between the two devices, and a picture of a
 video before it is opened.

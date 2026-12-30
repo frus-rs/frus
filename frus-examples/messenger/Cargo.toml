@@ -26,6 +26,9 @@ frus = { path = "../../crates/frus", features = [
     "audio",           # voice messages
     "file-picker",     # photos and videos already on the device
 ] }
+# Notifications while the application is closed. Without its default feature: nothing of
+# Google's goes into the Android package.
+frus-push = { path = "../../crates/frus-push", default-features = false }
 messenger-protocol = { path = "protocol" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }

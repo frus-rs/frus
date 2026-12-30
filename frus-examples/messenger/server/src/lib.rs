@@ -7,19 +7,21 @@
 //! up.
 
 pub mod hub;
+pub mod push;
 
 use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use messenger_protocol::{Join, Media, Outgoing, Receipts, Typing};
+use messenger_protocol::{Join, Media, Outgoing, PushAddress, PushKey, Receipts, Typing};
 use serde::{de::DeserializeOwned, Serialize};
 use tiny_http::{Header, Method, Request, Response, ResponseBox};
 
-use hub::{File, Hub, Refusal, ECHO};
+use hub::{File, Hub, Notice, Refusal, ECHO};
+use push::{Failure, Pusher};
 
 /// How long a request for news waits. Under the half minute after which some networks forget a
 /// connection nothing goes through.
@@ -39,16 +41,30 @@ impl Server {
     /// Listens on `address`; port 0 takes a free one.
     pub fn start(address: SocketAddr) -> io::Result<Self> {
         let http = Arc::new(tiny_http::Server::http(address).map_err(io::Error::other)?);
-        let hub = Arc::new(Hub::default());
+        let (told, notices) = mpsc::channel();
+        let hub = Arc::new(Hub::new(told));
+        let pusher = Arc::new(Pusher::default());
         let stopped = Arc::new(AtomicBool::new(false));
+        {
+            let (hub, pusher) = (Arc::downgrade(&hub), pusher.clone());
+            // Ends with the hub, which holds the other end.
+            std::thread::spawn(move || {
+                for notice in notices {
+                    let Some(hub) = hub.upgrade() else { break };
+                    let pusher = pusher.clone();
+                    // A thread each: a push service that is slow holds nobody else's back.
+                    std::thread::spawn(move || tell(&hub, &pusher, &notice));
+                }
+            });
+        }
         let accepting = {
             let (http, hub, stopped) = (http.clone(), hub.clone(), stopped.clone());
             std::thread::spawn(move || {
                 while !stopped.load(Ordering::Acquire) {
                     let Ok(request) = http.recv() else { continue };
-                    let hub = hub.clone();
+                    let (hub, pusher) = (hub.clone(), pusher.clone());
                     // A thread each: most of them wait for news.
-                    std::thread::spawn(move || serve(&hub, request));
+                    std::thread::spawn(move || serve(&hub, &pusher, request));
                 }
             })
         };
@@ -86,8 +102,26 @@ impl Drop for Server {
     }
 }
 
-fn serve(hub: &Arc<Hub>, mut request: Request) {
-    let mut response = answer(hub, &mut request).unwrap_or_else(|refusal| {
+/// Tells someone's devices. A network may be away for a moment: it tries again, twice.
+fn tell(hub: &Hub, pusher: &Pusher, notice: &Notice) {
+    for address in &notice.addresses {
+        for pause in [Some(2), Some(10), None] {
+            match (pusher.send(address, &notice.text), pause) {
+                (Ok(()), _) => {}
+                (Err(Failure::Gone), _) => hub.forget(address),
+                (Err(Failure::Service(_)), Some(pause)) => {
+                    std::thread::sleep(Duration::from_secs(pause));
+                    continue;
+                }
+                (Err(why), _) => eprintln!("a notification did not go: {why:?}"),
+            }
+            break;
+        }
+    }
+}
+
+fn serve(hub: &Arc<Hub>, pusher: &Pusher, mut request: Request) {
+    let mut response = answer(hub, pusher, &mut request).unwrap_or_else(|refusal| {
         let code = match refusal {
             Refusal::Invalid => 400,
             Refusal::Unknown => 401,
@@ -112,7 +146,7 @@ fn serve(hub: &Arc<Hub>, mut request: Request) {
     let _ = request.respond(response);
 }
 
-fn answer(hub: &Arc<Hub>, request: &mut Request) -> Result<ResponseBox, Refusal> {
+fn answer(hub: &Arc<Hub>, pusher: &Pusher, request: &mut Request) -> Result<ResponseBox, Refusal> {
     let url = request.url().to_owned();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let method = request.method().clone();
@@ -121,6 +155,11 @@ fn answer(hub: &Arc<Hub>, request: &mut Request) -> Result<ResponseBox, Refusal>
     }
     if let (Method::Get, Some(id)) = (&method, path.strip_prefix("/media/")) {
         return Ok(part(&*hub.file(id)?, field(request, "Range")));
+    }
+    if (&method, path) == (&Method::Get, "/push") {
+        return Ok(json(&PushKey {
+            key: pusher.public_key(),
+        }));
     }
     if (&method, path) == (&Method::Post, "/join") {
         return Ok(json(&hub.join(&read::<Join>(request)?.name)?));
@@ -153,6 +192,14 @@ fn answer(hub: &Arc<Hub>, request: &mut Request) -> Result<ResponseBox, Refusal>
         }
         (Method::Post, "/typing") => {
             hub.typing(&me, &read::<Typing>(request)?.to);
+            Ok(Response::empty(204).boxed())
+        }
+        (Method::Post, "/push") => {
+            let address = read::<PushAddress>(request)?.address;
+            if !address.as_deref().is_none_or(Pusher::accepts) {
+                return Err(Refusal::Invalid);
+            }
+            hub.reach(token, address);
             Ok(Response::empty(204).boxed())
         }
         (Method::Post, "/media") => {
