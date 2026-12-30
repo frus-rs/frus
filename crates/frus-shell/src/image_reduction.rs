@@ -89,6 +89,7 @@ impl ImageReduction {
         if let Some(reduced) = browser::apply(self, picture).await {
             return Ok(reduced);
         }
+        crate::system_images::install();
         let (how, picture) = (self.clone(), picture.clone());
         #[cfg(not(web))]
         return blocking::unblock(move || how.here(&picture)).await;

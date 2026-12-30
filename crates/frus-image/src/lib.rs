@@ -12,8 +12,9 @@
 //!
 //! **Formats.** PNG and JPEG always. GIF, WebP and AVIF with the `gif`, `webp` and `avif`
 //! features, off by default because most applications ship none of them. AVIF is read
-//! everywhere but the web and 32-bit ARM, still pictures only. HEIC is not read; convert
-//! such pictures to AVIF, WebP or JPEG. Bytes in a format the build cannot read are refused
+//! everywhere but the web and 32-bit ARM, still pictures only. HEIC is not read here, and is
+//! where the system reads it ([`set_system_decoder`]); convert such pictures to AVIF, WebP or
+//! JPEG for the others. Bytes in a format the build cannot read are refused
 //! with a message that names the format and, where there is one, the feature that reads it.
 //!
 //! **Animation.** [`decode`] and [`decode_at`] give the first picture of an animated GIF,
@@ -39,9 +40,12 @@ use image::ImageDecoder;
 
 #[cfg(avif)]
 mod avif;
+mod heif;
 mod reduce;
+mod system;
 
 pub use reduce::{animation, reduce, Reduced};
+pub use system::{set_system_decoder, SystemDecoder};
 
 /// A decoding failure: an unrecognised format, or corrupt data.
 #[derive(Debug)]
@@ -153,6 +157,10 @@ fn on_its_side(orientation: Orientation) -> bool {
 
 /// The picture in `bytes`, upright, after the check that names a missing decoder.
 fn load(bytes: &[u8]) -> Result<image::DynamicImage, DecodeError> {
+    if let Some(system) = system::of(bytes) {
+        let picture = system::decode(system, bytes, DecodeSize::FULL)?;
+        return Ok(image::DynamicImage::ImageRgba8(picture));
+    }
     if let Some(error) = not_in_this_build(bytes) {
         return Err(error);
     }
@@ -204,6 +212,9 @@ pub fn decode(bytes: &[u8]) -> Result<ImageData, DecodeError> {
 /// # Ok(()) }
 /// ```
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if let Some(system) = system::of(bytes) {
+        return system::dimensions(system, bytes);
+    }
     #[cfg(avif)]
     if sniff(bytes) == Sniffed::Heif {
         return avif::is_avif(bytes)
@@ -252,10 +263,19 @@ pub fn decode_at(bytes: &[u8], size: DecodeSize) -> Result<ImageData, DecodeErro
             return Ok(scaled);
         }
     }
-    let decoded = load(bytes)?;
-    let rgba = decoded.to_rgba8();
-    drop(decoded);
-    let (width, height) = size.target(rgba.width(), rgba.height());
+    let (rgba, (width, height)) = if let Some(system) = system::of(bytes) {
+        let full = system::dimensions(system, bytes);
+        let rgba = system::decode(system, bytes, size)?;
+        // The size asked for is a share of the file's, not of what the system gave.
+        let (width, height) = full.unwrap_or(rgba.dimensions());
+        (rgba, size.target(width, height))
+    } else {
+        let decoded = load(bytes)?;
+        let rgba = decoded.to_rgba8();
+        drop(decoded);
+        let (width, height) = size.target(rgba.width(), rgba.height());
+        (rgba, (width, height))
+    };
     let rgba = downsample(rgba, width, height);
     Ok(ImageData::from_rgba(width, height, rgba.into_raw()))
 }
@@ -332,7 +352,7 @@ pub fn decode_frames(bytes: &[u8]) -> Result<Vec<Frame>, DecodeError> {
 /// Fails, rather than taking the memory, once the frames kept pass
 /// [`FRAMES_MEMORY_LIMIT`].
 pub fn decode_frames_at(bytes: &[u8], size: DecodeSize) -> Result<Vec<Frame>, DecodeError> {
-    if let Some(error) = not_in_this_build(bytes) {
+    if let Some(error) = system::refused(bytes) {
         return Err(error);
     }
     if !is_animated(bytes) {

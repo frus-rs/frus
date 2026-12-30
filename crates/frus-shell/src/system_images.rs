@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
+
+//! HEIC pictures, read by the system (feature `images`, milestone 1044): by Android 9 and later,
+//! and by a Windows that has Microsoft's HEIF and HEVC extensions, as most have. Elsewhere, and
+//! in a file the system refuses, a HEIC stays an error that names it.
+
+/// Tells the image decoder how, once.
+pub(crate) fn install() {
+    #[cfg(any(android, windows))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            frus_image::set_system_decoder(frus_image::SystemDecoder {
+                // Android leaves the turning to its caller.
+                upright: cfg!(windows),
+                dimensions: system::dimensions,
+                decode: system::decode,
+            });
+        });
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    //! The Windows Imaging Component.
+
+    use frus_widgets::{DecodeSize, ImageData};
+    use windows::core::{Interface, Result};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode,
+        IWICBitmapSource, IWICColorContext, IWICImagingFactory, WICBitmapDitherTypeNone,
+        WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+
+    /// Runs `work` with COM ready on this thread, which may be any.
+    fn with_com<T>(work: impl FnOnce() -> Result<T>) -> Option<T> {
+        // SAFETY: undone below, when it was done here: a thread already set another way says so
+        // by an error, and serves as well.
+        let ours = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        // Logged here: what it says is an object of COM's too.
+        let made = work()
+            .map_err(|why| log::debug!("Windows does not read this picture: {why}"))
+            .ok();
+        if ours {
+            // SAFETY: matches the successful call above, and what `work` made is gone.
+            unsafe { CoUninitialize() };
+        }
+        made
+    }
+
+    /// The first picture of `bytes`, which stay where they are while it is used.
+    fn frame(bytes: &[u8]) -> Result<(IWICImagingFactory, IWICBitmapFrameDecode)> {
+        // SAFETY: plain COM calls; the caller keeps `bytes` alive past what is returned.
+        unsafe {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let decoder = factory.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            Ok((factory, decoder.GetFrame(0)?))
+        }
+    }
+
+    pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+        with_com(|| {
+            let (_factory, frame) = frame(bytes)?;
+            let (mut width, mut height) = (0, 0);
+            // SAFETY: two numbers to write to.
+            unsafe { frame.GetSize(&mut width, &mut height)? };
+            Ok((width, height))
+        })
+        .filter(|(width, height)| *width > 0 && *height > 0)
+    }
+
+    pub fn decode(bytes: &[u8], _: DecodeSize) -> Option<ImageData> {
+        with_com(|| {
+            let (factory, frame) = frame(bytes)?;
+            let source = in_srgb(&factory, &frame).unwrap_or(frame.cast()?);
+            let (mut width, mut height) = (0, 0);
+            // SAFETY: the buffer is as long as the size and the stride say.
+            let pixels = unsafe {
+                let rgba = factory.CreateFormatConverter()?;
+                rgba.Initialize(
+                    &source,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )?;
+                rgba.GetSize(&mut width, &mut height)?;
+                let mut pixels = vec![0; width as usize * height as usize * 4];
+                rgba.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+                pixels
+            };
+            Ok(ImageData::from_rgba(width, height, pixels))
+        })
+    }
+
+    /// The picture's colours brought to sRGB, when it says which ones it has: a phone's are
+    /// often wider, and dull if taken as they are.
+    fn in_srgb(
+        factory: &IWICImagingFactory,
+        frame: &IWICBitmapFrameDecode,
+    ) -> Option<IWICBitmapSource> {
+        const SRGB: u32 = 1;
+        // SAFETY: plain COM calls, on objects that live here.
+        unsafe {
+            let own: IWICColorContext = factory.CreateColorContext().ok()?;
+            let mut count = 0;
+            frame
+                .GetColorContexts(&mut [Some(own.clone())], &mut count)
+                .ok()?;
+            if count == 0 {
+                return None;
+            }
+            let srgb = factory.CreateColorContext().ok()?;
+            srgb.InitializeFromExifColorSpace(SRGB).ok()?;
+            let turned = factory.CreateColorTransformer().ok()?;
+            turned
+                .Initialize(frame, &own, &srgb, &GUID_WICPixelFormat32bppRGBA)
+                .ok()?;
+            turned.cast().ok()
+        }
+    }
+}
+
+#[cfg(android)]
+mod system {
+    //! `BitmapFactory`, whose classes need no loader of the application's.
+
+    use frus_widgets::{DecodeSize, ImageData};
+    use jni::errors::Result;
+    use jni::objects::{JObject, JValue};
+    use jni::{JNIEnv, JavaVM};
+
+    const OPTIONS: &str = "android/graphics/BitmapFactory$Options";
+
+    /// Runs `work` on this thread, which may be any, and leaves no Java exception behind it.
+    fn with_env<T>(work: impl FnOnce(&mut JNIEnv) -> Result<Option<T>>) -> Option<T> {
+        let context = std::panic::catch_unwind(ndk_context::android_context).ok()?;
+        // SAFETY: the VM of this process, which the activity's start put there.
+        let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
+        let mut env = vm.attach_current_thread_permanently().ok()?;
+        // The thread is never detached: what is made here is let go here.
+        let made = env.with_local_frame(24, |env| {
+            let made = work(env);
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            made
+        });
+        made.unwrap_or_else(|why| {
+            log::debug!("Android does not read this picture: {why}");
+            None
+        })
+    }
+
+    /// The picture's size, once its bytes are in `file`.
+    fn bounds(env: &mut JNIEnv, file: &JObject, length: i32) -> Result<Option<(u32, u32)>> {
+        let options = env.new_object(OPTIONS, "()V", &[])?;
+        env.set_field(&options, "inJustDecodeBounds", "Z", JValue::Bool(1))?;
+        read(env, file, length, &options)?;
+        let width = env.get_field(&options, "outWidth", "I")?.i()?;
+        let height = env.get_field(&options, "outHeight", "I")?.i()?;
+        // Minus one, when it is not a picture.
+        Ok((width > 0 && height > 0).then_some((width as u32, height as u32)))
+    }
+
+    fn read<'a>(
+        env: &mut JNIEnv<'a>,
+        file: &JObject,
+        length: i32,
+        options: &JObject,
+    ) -> Result<JObject<'a>> {
+        env.call_static_method(
+            "android/graphics/BitmapFactory",
+            "decodeByteArray",
+            "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;",
+            &[
+                JValue::Object(file),
+                JValue::Int(0),
+                JValue::Int(length),
+                JValue::Object(options),
+            ],
+        )?
+        .l()
+    }
+
+    pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+        with_env(|env| {
+            let file: JObject = env.byte_array_from_slice(bytes)?.into();
+            bounds(env, &file, bytes.len() as i32)
+        })
+    }
+
+    pub fn decode(bytes: &[u8], size: DecodeSize) -> Option<ImageData> {
+        with_env(|env| {
+            let file: JObject = env.byte_array_from_slice(bytes)?.into();
+            let length = bytes.len() as i32;
+            let Some((width, height)) = bounds(env, &file, length)? else {
+                return Ok(None);
+            };
+            let options = env.new_object(OPTIONS, "()V", &[])?;
+            // Halved as long as it covers what is asked: a photograph whole is 48 MB.
+            let (wanted, _) = size.target(width, height);
+            let mut sample = 1;
+            while width / (sample * 2) >= wanted.max(1) {
+                sample *= 2;
+            }
+            env.set_field(&options, "inSampleSize", "I", JValue::Int(sample as i32))?;
+            env.set_field(&options, "inPremultiplied", "Z", JValue::Bool(0))?;
+            let srgb = env
+                .get_static_field(
+                    "android/graphics/ColorSpace$Named",
+                    "SRGB",
+                    "Landroid/graphics/ColorSpace$Named;",
+                )?
+                .l()?;
+            let srgb = env
+                .call_static_method(
+                    "android/graphics/ColorSpace",
+                    "get",
+                    "(Landroid/graphics/ColorSpace$Named;)Landroid/graphics/ColorSpace;",
+                    &[JValue::Object(&srgb)],
+                )?
+                .l()?;
+            env.set_field(
+                &options,
+                "inPreferredColorSpace",
+                "Landroid/graphics/ColorSpace;",
+                JValue::Object(&srgb),
+            )?;
+            let bitmap = read(env, &file, length, &options)?;
+            if bitmap.is_null() {
+                return Ok(None);
+            }
+            let mut number = |name| env.call_method(&bitmap, name, "()I", &[])?.i();
+            let (width, height) = (number("getWidth")? as u32, number("getHeight")? as u32);
+            let count = number("getByteCount")? as usize;
+            let mut pixels = vec![0; width as usize * height as usize * 4];
+            // Four bytes a pixel, or it is not the format that was asked for.
+            if count == pixels.len() {
+                // SAFETY: `pixels` outlives the buffer, which ends with this call's frame.
+                let buffer =
+                    unsafe { env.new_direct_byte_buffer(pixels.as_mut_ptr(), pixels.len()) }?;
+                env.call_method(
+                    &bitmap,
+                    "copyPixelsToBuffer",
+                    "(Ljava/nio/Buffer;)V",
+                    &[JValue::Object(&buffer)],
+                )?;
+            }
+            // Its pixels are outside Java's memory: not left to the collector.
+            env.call_method(&bitmap, "recycle", "()V", &[])?;
+            Ok((count == pixels.len()).then(|| ImageData::from_rgba(width, height, pixels)))
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::ImageReduction;
+    use frus_widgets::ImageBytes;
+
+    /// A HEIC of 128 by 96, red and green over blue and white, held a quarter clockwise. A
+    /// Windows without Microsoft's extensions reads none: a server has none, and is let off.
+    /// Microsoft's decoder gives its own shade of green, 216 for 255, whoever asks: the colours are
+    /// told apart, not measured.
+    #[test]
+    fn windows_reads_a_heic_upright() {
+        install();
+        let photo = ImageBytes::from(include_bytes!("../testdata/turned.heic").to_vec());
+        let Some(size) = photo.dimensions() else {
+            eprintln!("this Windows reads no HEIC: nothing is checked");
+            return;
+        };
+        assert_eq!(size, (96, 128));
+        let how = ImageReduction::new().max_side(64);
+        let sent = pollster::block_on(how.apply(&photo)).unwrap();
+        assert_eq!((sent.width, sent.height), (48, 64));
+        let shown = frus_image::decode(&sent.bytes).unwrap();
+        for (x, y, colour) in [
+            (8, 8, [0, 0, 255]),
+            (40, 8, [255, 0, 0]),
+            (8, 56, [255, 255, 255]),
+            (40, 56, [0, 255, 0]),
+        ] {
+            let at = (y * 48 + x) * 4;
+            let found = &shown.rgba()[at..at + 3];
+            let near = found.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 48);
+            assert!(near, "{found:?} at {x},{y}, for {colour:?}");
+        }
+        // Cut short, it is an error and not a crash.
+        let cut = ImageBytes::from(photo[..photo.len() / 2].to_vec());
+        assert!(pollster::block_on(how.apply(&cut)).is_err());
+    }
+}

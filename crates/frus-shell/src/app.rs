@@ -643,6 +643,18 @@ mod drag_preview {
     pub const INSERT_THICKNESS: f32 = 3.0;
 }
 
+/// Whether a frame must follow for what images and tasks bring: some are still on their way,
+/// or one came since the counts this frame was built with. Without the second, a picture that
+/// lands **while** a frame is drawn leaves nothing in flight and nothing asked for, and stays
+/// away until something else moves (milestone 1044).
+fn work_awaited(tasks_seen: u64, images_seen: u64) -> bool {
+    // What is in flight first: what leaves it is counted before it does.
+    frus_widgets::images_in_flight() > 0
+        || frus_widgets::tasks_in_flight() > 0
+        || frus_widgets::task_arrivals() != tasks_seen
+        || frus_widgets::image_landings() != images_seen
+}
+
 /// Whether a frame builds the view again rather than repainting the tree it already has:
 /// when something asked for it (`dirty`), while the application's own animations are
 /// moving **and in the frame they stop in**, or for a reason of the frame's own
@@ -3822,6 +3834,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => {
+                // Before the first view asks for a picture.
+                #[cfg(feature = "images")]
+                crate::system_images::install();
                 crate::startup::window_made();
                 #[cfg(any(
                     all(desktop, feature = "file-dialogs"),
@@ -5442,8 +5457,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // (milestone 783).
                 let decoration_asks =
                     ui.wants_animation() || frus_widgets::decorative_animations_moving();
-                let loading =
-                    frus_widgets::images_in_flight() > 0 || frus_widgets::tasks_in_flight() > 0;
+                let loading = work_awaited(self.task_arrivals, self.image_landings);
                 let wants_animation = widget_asks || loading;
 
                 // Keep the interface, for hit testing. The tree is already retained.
@@ -15435,6 +15449,18 @@ mod back_gesture_tests {
             payload: 7,
             boundary: None,
         }
+    }
+
+    /// A picture or a task that came **while** a frame was drawn is in no count of what is in
+    /// flight, and no frame would follow to show it (milestone 1044).
+    #[test]
+    fn what_came_during_a_frame_asks_for_the_next() {
+        let (tasks, images) = (
+            frus_widgets::task_arrivals(),
+            frus_widgets::image_landings(),
+        );
+        assert!(super::work_awaited(tasks.wrapping_sub(1), images));
+        assert!(super::work_awaited(tasks, images.wrapping_sub(1)));
     }
 
     /// **Why the row was under the finger at all**: the frame a transition ends on is built

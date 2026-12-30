@@ -301,6 +301,8 @@ mod file_picker;
 // Making a picture smaller (milestone 1043).
 #[cfg(feature = "images")]
 mod image_reduction;
+#[cfg(feature = "images")]
+mod system_images;
 // In-app purchases (feature `purchases`, milestone 807).
 #[cfg(feature = "purchases")]
 mod purchases;

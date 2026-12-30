@@ -205,8 +205,10 @@ impl<'a> BuildContext<'a> {
                         data: Some(value),
                     };
                 }
-                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+                // In this order: a shell that finds nothing running any more must find the
+                // arrival counted, or it draws no frame to show it in (milestone 1044).
                 arrived();
+                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             }));
             slot
         });
@@ -254,8 +256,10 @@ impl<'a> BuildContext<'a> {
                 if let Ok(mut snapshot) = written.lock() {
                     snapshot.state = ConnectionState::Done;
                 }
-                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+                // In this order: a shell that finds nothing running any more must find the
+                // arrival counted, or it draws no frame to show it in (milestone 1044).
                 arrived();
+                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             }));
             slot
         });
