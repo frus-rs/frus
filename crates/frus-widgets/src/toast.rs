@@ -9,9 +9,9 @@ use std::collections::VecDeque;
 
 use frus_core::{
     BorderRadius, Color, Insets, Point, Rect, ResolvedTextStyle, Role, Scene, SemanticsProperties,
-    ShapeBorder, TextStyle,
+    ShapeBorder, TextAlign, TextBlock, TextStyle,
 };
-use frus_layout::{Align, Dimension, Justify, Style};
+use frus_layout::{Align, Dimension, Style};
 
 use crate::iconbutton::{ICON_BUTTON_ICON_SIZE, ICON_BUTTON_SIZE};
 use crate::interaction::Status;
@@ -133,14 +133,16 @@ pub struct SnackBar<Msg = crate::callback::Callback> {
     close: Option<Msg>,
     close_icon_color: Option<Color>,
     close_label: Option<String>,
-    /// The trailing controls, in order: the action, then the cross.
+    /// The message, then the trailing controls: the action and the cross.
     children: Vec<Box<dyn Widget<Msg>>>,
 }
 
 impl<Msg: Clone + 'static> SnackBar<Msg> {
     /// Creates an informational notification.
+    ///
+    /// A message too long for one line goes on to the next.
     pub fn new(text: impl Into<String>) -> Self {
-        Self {
+        let mut bar = Self {
             text: text.into(),
             kind: SnackBarKind::Info,
             behavior: None,
@@ -159,7 +161,9 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
             close_icon_color: None,
             close_label: None,
             children: Vec::new(),
-        }
+        };
+        bar.rebuild();
+        bar
     }
 
     /// **Where the bar sits** (`snack_bar.dart:405`), over the theme's answer and the
@@ -224,6 +228,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn text_color(mut self, color: Color) -> Self {
         self.text_color = Some(color);
+        self.rebuild();
         self
     }
 
@@ -231,7 +236,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn action_text_color(mut self, color: Color) -> Self {
         self.action_text_color = Some(color);
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -246,6 +251,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn content_text_style(mut self, style: TextStyle) -> Self {
         self.content_text_style = Some(style);
+        self.rebuild();
         self
     }
 
@@ -253,7 +259,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn action_text_style(mut self, style: TextStyle) -> Self {
         self.action_text_style = Some(style);
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -279,7 +285,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     /// on click — typically "UNDO", to undo whatever triggered the notification.
     pub fn action(mut self, label: impl Into<String>, message: Msg) -> Self {
         self.action = Some((label.into().to_uppercase(), message));
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -295,7 +301,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn close_icon(mut self, message: impl Into<Msg>) -> Self {
         self.close = Some(message.into());
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -304,7 +310,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn close_icon_color(mut self, color: Color) -> Self {
         self.close_icon_color = Some(color);
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -313,7 +319,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     #[must_use]
     pub fn close_icon_label(mut self, label: impl Into<String>) -> Self {
         self.close_label = Some(label.into());
-        self.rebuild_controls();
+        self.rebuild();
         self
     }
 
@@ -321,8 +327,12 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     /// `.action(…)` then `.action_text_style(…)` and the reverse describe the same
     /// notification, which a caller is entitled to assume and would otherwise have to
     /// discover.
-    fn rebuild_controls(&mut self) {
-        self.children = Vec::new();
+    fn rebuild(&mut self) {
+        self.children = vec![Box::new(Message {
+            text: self.text.clone(),
+            style: self.content_text_style,
+            color: self.text_color,
+        })];
         if let Some((label, message)) = &self.action {
             self.children.push(Box::new(ActionButton {
                 label: label.clone(),
@@ -345,7 +355,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
 }
 
 impl<Msg: Clone + 'static> Clone for SnackBar<Msg> {
-    /// The bar's controls are made from its action and its cross, so a copy makes its own.
+    /// What the bar holds is made from its own fields, so a copy makes its own.
     fn clone(&self) -> Self {
         let mut copy = Self {
             text: self.text.clone(),
@@ -367,7 +377,7 @@ impl<Msg: Clone + 'static> Clone for SnackBar<Msg> {
             close_label: self.close_label.clone(),
             children: Vec::new(),
         };
-        copy.rebuild_controls();
+        copy.rebuild();
         copy
     }
 }
@@ -383,7 +393,7 @@ impl<Msg: Clone + 'static> SnackBar<Msg> {
     pub(crate) fn map_action(mut self, change: impl FnOnce(Msg) -> Msg) -> Self {
         if let Some((label, message)) = self.action.take() {
             self.action = Some((label, change(message)));
-            self.rebuild_controls();
+            self.rebuild();
         }
         self
     }
@@ -402,17 +412,12 @@ impl<Msg: Clone> SnackBar<Msg> {
 
 impl<Msg> SnackBar<Msg> {
     fn sizing(&self, theme: Option<&Theme>) -> Style {
-        let measured =
-            frus_text::measure_resolved(&self.text, &content_style(self.content_text_style, theme));
-        let action_w = self.action.as_ref().map_or(0.0, |(label, _)| {
-            action_width(label, &action_style(self.action_text_style, theme)) + ACTION_GAP
-        });
         let pad_x = self.pad_x(theme);
         let close_margin = close_margin(pad_x);
-        let close_w = self
-            .close
-            .as_ref()
-            .map_or(0.0, |_| ICON_BUTTON_SIZE + close_margin * 2.0);
+        // What it keeps clear of the page belongs to the **bar**, which is where the
+        // reference keeps it (`snack_bar.dart:823`) — not to whatever is hosting it. It is
+        // part of the bar's box, so that the two together fit in the room there is.
+        let inset = self.inset(theme);
         // The bar is at least as tall as the tallest thing in it. A cross is a 40-pixel
         // box where the action is 32, so a bar sized for the action alone would have cut
         // the top and bottom off it.
@@ -430,35 +435,34 @@ impl<Msg> SnackBar<Msg> {
             }
             SnackBarBehavior::Fixed => None,
         };
-        let mut style = Style {
-            width: Dimension::Length(
-                asked
-                    .unwrap_or((measured.width + pad_x * 2.0 + ACCENT + action_w + close_w).ceil()),
+        // Otherwise as wide as what it holds, up to the room there is, where the message
+        // wraps.
+        Style {
+            width: asked.map_or(Dimension::Auto, |width| {
+                Dimension::Length(width + inset.left + inset.right)
+            }),
+            max_width: Dimension::Percent(1.0),
+            min_height: Dimension::Length(floor + inset.top + inset.bottom),
+            padding: Insets::new(
+                inset.top,
+                inset.right
+                    + if self.close.is_some() {
+                        close_margin
+                    } else {
+                        pad_x
+                    },
+                inset.bottom,
+                inset.left + ACCENT + pad_x,
             ),
-            height: Dimension::Length((measured.height + PAD_Y * 2.0).max(floor).ceil()),
-            // What it keeps clear of the page belongs to the **bar**, which is where the
-            // reference keeps it (`snack_bar.dart:823`) — not to whatever is hosting it.
-            margin: self.inset(theme),
+            // The controls at the end, vertically centred, the cross tight against the end
+            // of the bar.
+            align: Align::Center,
+            gap: match (&self.action, &self.close) {
+                (Some(_), _) => ACTION_GAP.max(close_margin),
+                _ => close_margin,
+            },
             ..Default::default()
-        };
-        // With controls: place them on the right, vertically centred, the cross tight
-        // against the end of the bar.
-        if !self.children.is_empty() {
-            style.justify = Justify::End;
-            style.align = Align::Center;
-            style.gap = close_margin;
-            style.padding = Insets::new(
-                0.0,
-                if self.close.is_some() {
-                    close_margin
-                } else {
-                    pad_x
-                },
-                0.0,
-                0.0,
-            );
         }
-        style
     }
 
     /// Where this bar sits: its own word, then the theme's, then the reference's
@@ -534,12 +538,6 @@ impl<Msg: Clone> Widget<Msg> for SnackBar<Msg> {
         }
     }
 
-    /// The measured width is only a default, replaced by the room offered where the bar
-    /// fills (a fixed bar); a floating bar, which does not ask to fill, keeps it.
-    fn soft_extent(&self) -> crate::widget::FillAxes {
-        crate::widget::FillAxes::WIDTH
-    }
-
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {
         &self.children
     }
@@ -547,6 +545,13 @@ impl<Msg: Clone> Widget<Msg> for SnackBar<Msg> {
     fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
         let o = status.opacity;
         let t = &theme.widgets.snack_bar;
+        let inset = self.inset(Some(theme));
+        let bounds = Rect::new(
+            bounds.x + inset.left,
+            bounds.y + inset.top,
+            (bounds.width - inset.left - inset.right).max(0.0),
+            (bounds.height - inset.top - inset.bottom).max(0.0),
+        );
         // **A fixed bar has no shape.** The reference passes `shape` at all only when the
         // bar is floating (`snack_bar.dart:798`), and a `Material` with no shape has
         // square corners — a bar flush against three edges of the page has nothing to
@@ -596,22 +601,78 @@ impl<Msg: Clone> Widget<Msg> for SnackBar<Msg> {
             0.0,
             Color::TRANSPARENT,
         );
-        scene.text(
-            Point::new(
-                bounds.x + ACCENT + self.pad_x(Some(theme)),
-                bounds.y + PAD_Y,
-            ),
+    }
+
+    fn on_click(&self) -> Option<Msg> {
+        None
+    }
+}
+
+/// A notification's message: it takes the room the controls leave, and wraps in it.
+struct Message {
+    text: String,
+    style: Option<TextStyle>,
+    /// The caller's colour, carried down from the bar.
+    color: Option<Color>,
+}
+
+impl<Msg: Clone> Widget<Msg> for Message {
+    fn style(&self) -> Style {
+        Style {
+            flex_grow: 1.0,
+            // It gives way to the controls, which keep their size.
+            flex_shrink: 1.0,
+            min_width: Dimension::Length(0.0),
+            margin: Insets::new(PAD_Y, 0.0, PAD_Y, 0.0),
+            ..Default::default()
+        }
+    }
+
+    fn children(&self) -> &[Box<dyn Widget<Msg>>] {
+        &[]
+    }
+
+    fn measure(&self, theme: &Theme) -> Option<frus_layout::MeasureFn<'_>> {
+        let style = content_style(self.style, Some(theme));
+        Some(Box::new(move |width, _| {
+            frus_text::measure_wrapped_resolved(&self.text, &style, width)
+        }))
+    }
+
+    fn measure_key(&self, theme: &Theme) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.text.hash(&mut hasher);
+        // Everything the measurement reads of the style, whatever that comes to be.
+        format!("{:?}", content_style(self.style, Some(theme))).hash(&mut hasher);
+        Some(hasher.finish())
+    }
+
+    fn paint(&self, bounds: Rect, status: Status, theme: &Theme, scene: &mut Scene) {
+        let color = self
+            .color
+            .or(theme.widgets.snack_bar.text_color)
+            .unwrap_or(theme.scheme.on_inverse_surface);
+        scene.text_block(
+            Point::new(bounds.x, bounds.y),
             self.text.clone(),
-            &content_style(self.content_text_style, Some(theme)),
-            self.text_color
-                .or(t.text_color)
-                .unwrap_or(theme.scheme.on_inverse_surface)
-                .fade(o),
+            &content_style(self.style, Some(theme)),
+            color.fade(status.opacity),
+            TextBlock {
+                width: Some(bounds.width),
+                soft_wrap: true,
+                align: TextAlign::Start,
+            },
         );
     }
 
     fn on_click(&self) -> Option<Msg> {
         None
+    }
+
+    /// A screen reader reads it, as any text.
+    fn semantics(&self) -> Option<SemanticsProperties> {
+        Some(SemanticsProperties::new(Role::Label).label(self.text.clone()))
     }
 }
 
@@ -876,33 +937,58 @@ mod tests {
         Dismiss,
     }
 
-    /// Everything one notification paints, in one place.
-    fn painted(bar: &SnackBar<()>, theme: &Theme) -> Scene {
-        let mut scene = Scene::new();
-        Widget::<()>::paint(
-            bar,
-            Rect::new(0.0, 0.0, 160.0, 44.0),
-            Status::default(),
+    /// The bar laid out and painted, at the start of a page 600 wide.
+    fn laid<M: Clone + 'static>(bar: &SnackBar<M>, theme: &Theme) -> Scene {
+        let page = crate::Column::<M>::new()
+            .cross_axis_alignment(Align::Start)
+            .child(bar.clone());
+        let ui = crate::build_ui(
+            &page,
+            frus_core::Size::new(600.0, 200.0),
+            &crate::Runtime::default(),
             theme,
-            &mut scene,
         );
-        scene
+        ui.scene().clone()
     }
 
-    /// The corner of the first crisp rectangle covering the whole box.
-    fn corner_of(scene: &Scene) -> Option<f32> {
+    fn painted(bar: &SnackBar<()>, theme: &Theme) -> Scene {
+        laid(bar, theme)
+    }
+
+    /// The bar's surface: the first crisp rectangle wider than the stripe.
+    fn surface(scene: &Scene) -> Option<(Rect, f32, Color)> {
         scene.primitives().iter().find_map(|p| match p {
             Primitive::Rect {
-                rect, radius, blur, ..
-            } if *blur == 0.0 && rect.width == 160.0 => Some(radius.top_left),
+                rect,
+                radius,
+                blur,
+                color,
+                ..
+            } if *blur == 0.0 && rect.width > ACCENT => Some((*rect, radius.top_left, *color)),
             _ => None,
         })
     }
 
-    /// Where the message starts, horizontally.
+    /// What the bar keeps clear on its left and above it, both ways in the insets.
+    fn kept_clear(bar: &SnackBar<Msg>, theme: &Theme) -> Insets {
+        let (at, ..) = surface(&laid(bar, theme)).unwrap();
+        Insets::new(
+            at.y,
+            bar.inset(Some(theme)).right,
+            bar.inset(Some(theme)).bottom,
+            at.x,
+        )
+    }
+
+    fn corner_of(scene: &Scene) -> Option<f32> {
+        surface(scene).map(|(_, corner, _)| corner)
+    }
+
+    /// Where the message starts, from the bar's edge.
     fn text_x(scene: &Scene) -> Option<f32> {
+        let (bar, ..) = surface(scene)?;
         scene.primitives().iter().find_map(|p| match p {
-            Primitive::Text { position, .. } => Some(position.x),
+            Primitive::Text { position, .. } => Some(position.x - bar.x),
             _ => None,
         })
     }
@@ -926,7 +1012,7 @@ mod tests {
             "and its text held in by a fixed bar's padding"
         );
         assert_eq!(
-            Widget::<Msg>::style_themed(&bar, &theme).margin,
+            kept_clear(&bar, &theme),
             Insets::ZERO,
             "a fixed bar keeps nothing clear of the page: that is what fixed means"
         );
@@ -950,19 +1036,15 @@ mod tests {
         );
 
         let bar = SnackBar::<Msg>::new("Saved").behavior(SnackBarBehavior::Floating);
-        assert_eq!(
-            Widget::<Msg>::style_themed(&bar, &theme).margin,
-            INSET_PADDING
-        );
+        assert_eq!(kept_clear(&bar, &theme), INSET_PADDING);
         let own = Insets::uniform(4.0);
         assert_eq!(
-            Widget::<Msg>::style_themed(
+            kept_clear(
                 &SnackBar::<Msg>::new("Saved")
                     .behavior(SnackBarBehavior::Floating)
                     .margin(own),
                 &theme
-            )
-            .margin,
+            ),
             own,
             "and a caller may say what it keeps clear"
         );
@@ -988,7 +1070,7 @@ mod tests {
             "a fixed bar spans what it is given"
         );
         assert_eq!(
-            Widget::<Msg>::style_themed(&fixed, &theme).margin,
+            kept_clear(&fixed, &theme),
             Insets::ZERO,
             "and keeps nothing clear, whatever it was told"
         );
@@ -1000,46 +1082,28 @@ mod tests {
     fn a_theme_places_every_bar_at_once() {
         let mut theme = Theme::default();
         theme.widgets.snack_bar.behavior = Some(SnackBarBehavior::Floating);
-        let scene = {
-            let mut scene = Scene::new();
-            Widget::<()>::paint(
-                &SnackBar::<()>::new("Saved"),
-                Rect::new(0.0, 0.0, 160.0, 44.0),
-                Status::default(),
-                &theme,
-                &mut scene,
-            );
-            scene
-        };
+        let scene = painted(&SnackBar::<()>::new("Saved"), &theme);
         assert_eq!(
             corner_of(&scene),
             Some(SNACK_BAR_RADIUS),
             "the theme's word"
         );
         assert_eq!(
-            Widget::<Msg>::style_themed(&SnackBar::<Msg>::new("Saved"), &theme).margin,
+            kept_clear(&SnackBar::<Msg>::new("Saved"), &theme),
             INSET_PADDING
         );
         assert_eq!(
-            Widget::<Msg>::style_themed(
+            kept_clear(
                 &SnackBar::<Msg>::new("Saved").behavior(SnackBarBehavior::Fixed),
                 &theme
-            )
-            .margin,
+            ),
             Insets::ZERO,
             "and one bar may still answer for itself"
         );
     }
 
-    /// The colour of the first crisp rectangle covering the whole box: the bar's surface,
-    /// drawn before the stripe that sits on one edge of it.
     fn surface_of(scene: &Scene) -> Option<Color> {
-        scene.primitives().iter().find_map(|p| match p {
-            Primitive::Rect {
-                rect, color, blur, ..
-            } if *blur == 0.0 && rect.width == 160.0 => Some(*color),
-            _ => None,
-        })
+        surface(scene).map(|(.., color)| color)
     }
 
     fn text_color(scene: &Scene) -> Option<Color> {
@@ -1049,26 +1113,21 @@ mod tests {
         })
     }
 
-    /// The width a notification asks for.
+    /// The width a notification takes.
     fn width_of(bar: &SnackBar<Msg>) -> f32 {
-        match Widget::<Msg>::style_themed(bar, &Theme::default()).width {
-            Dimension::Length(w) => w,
-            other => panic!("a notification names its width, got {other:?}"),
-        }
+        surface(&laid(bar, &Theme::default())).unwrap().0.width
     }
 
-    /// The height a notification asks for.
+    /// The height a notification takes.
     fn height_of(bar: &SnackBar<Msg>) -> f32 {
-        match Widget::<Msg>::style_themed(bar, &Theme::default()).height {
-            Dimension::Length(h) => h,
-            other => panic!("a notification names its height, got {other:?}"),
-        }
+        surface(&laid(bar, &Theme::default())).unwrap().0.height
     }
 
-    /// Paints one of a notification's trailing controls, in its own box.
+    /// Paints one of a notification's trailing controls, in its own box: they follow the
+    /// message.
     fn control(bar: &SnackBar<Msg>, index: usize, status: Status, theme: &Theme) -> Scene {
         let mut scene = Scene::new();
-        Widget::<Msg>::children(bar)[index].paint(
+        Widget::<Msg>::children(bar)[index + 1].paint(
             Rect::new(0.0, 0.0, ICON_BUTTON_SIZE, ICON_BUTTON_SIZE),
             status,
             theme,
@@ -1085,13 +1144,13 @@ mod tests {
     #[test]
     fn a_close_icon_is_a_button_that_says_what_it_does() {
         let bar = SnackBar::new("Message archived").close_icon(Msg::Dismiss);
-        let children = Widget::<Msg>::children(&bar);
+        let children = &Widget::<Msg>::children(&bar)[1..];
         assert_eq!(children.len(), 1, "the cross, and nothing else");
         assert_eq!(children[0].on_click(), Some(Msg::Dismiss));
         assert!(children[0].focusable(), "and the keyboard can reach it");
 
         let heard = |bar: &SnackBar<Msg>| {
-            Widget::<Msg>::children(bar)[0]
+            Widget::<Msg>::children(bar)[1]
                 .semantics()
                 .and_then(|s| s.label)
                 .expect("a cross with no name is a cross nobody can use")
@@ -1115,7 +1174,7 @@ mod tests {
         let bar = SnackBar::new("Message archived")
             .close_icon(Msg::Dismiss)
             .action("Undo", Msg::Undo);
-        let children = Widget::<Msg>::children(&bar);
+        let children = &Widget::<Msg>::children(&bar)[1..];
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].on_click(), Some(Msg::Undo));
         assert_eq!(children[1].on_click(), Some(Msg::Dismiss));
@@ -1125,12 +1184,12 @@ mod tests {
     /// as it. A bar sized for the action alone is 32 high, and the cross is 40.
     #[test]
     fn a_bar_with_a_cross_makes_room_for_it() {
-        let bare = SnackBar::new("Saved");
-        let crossed = SnackBar::new("Saved").close_icon(Msg::Dismiss);
+        let bare = SnackBar::new("Saved").behavior(SnackBarBehavior::Floating);
+        let crossed = bare.clone().close_icon(Msg::Dismiss);
         assert!(
             (width_of(&crossed)
                 - width_of(&bare)
-                - (ICON_BUTTON_SIZE + close_margin(PAD_X_FIXED) * 2.0))
+                - (ICON_BUTTON_SIZE + close_margin(PAD_X_FLOATING) * 2.0 - PAD_X_FLOATING))
                 .abs()
                 < 1.0,
             "{} against {}",
@@ -1258,7 +1317,7 @@ mod tests {
     fn the_action_takes_the_inverted_accent() {
         let theme = Theme::default();
         let bar = SnackBar::<()>::new("Deleted").action("Undo", ());
-        let kids = Widget::<()>::children(&bar);
+        let kids = &Widget::<()>::children(&bar)[1..];
         let mut scene = Scene::new();
         kids[0].paint(
             Rect::new(0.0, 0.0, 60.0, ACTION_H),
@@ -1312,12 +1371,12 @@ mod tests {
 
     #[test]
     fn action_is_clickable_and_uppercased() {
-        // Without an action: no children.
+        // Without an action: the message alone.
         let plain = SnackBar::<Msg>::new("Item deleted");
-        assert!(Widget::<Msg>::children(&plain).is_empty());
+        assert_eq!(Widget::<Msg>::children(&plain).len(), 1);
         // With an action: an uppercased button that emits the message.
         let toast = SnackBar::new("Item deleted").action("Undo", Msg::Undo);
-        let kids = Widget::<Msg>::children(&toast);
+        let kids = &Widget::<Msg>::children(&toast)[1..];
         assert_eq!(kids.len(), 1);
         assert_eq!(kids[0].on_click(), Some(Msg::Undo));
         assert!(kids[0].focusable());
