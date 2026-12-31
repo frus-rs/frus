@@ -62,11 +62,14 @@
 //! Behind the `notifications` feature, on the desktop, Android and the Web.
 
 use std::fmt;
+#[cfg(desktop)]
+use std::path::Path;
 use std::path::PathBuf;
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
 #[cfg(desktop)]
-use std::sync::Mutex;
+use winit::window::Window;
 
 /// A notification from the application, described: its title, the text under it, its buttons,
 /// a picture and whether it makes a sound. Shown by [`show`](Self::show), from a background
@@ -200,7 +203,7 @@ impl SystemNotification {
             })
             .map_err(error)?;
         if answer == NotificationResponse::Clicked {
-            RAISE.store(true, Ordering::Relaxed);
+            raise();
         }
         Ok(answer)
     }
@@ -218,7 +221,7 @@ impl SystemNotification {
     /// The notification, for the desktop's library.
     #[cfg(desktop)]
     fn native(&self) -> notify_rust::Notification {
-        let sender = SENDER.lock().ok().and_then(|sender| sender.clone());
+        let sender = sender();
         let mut native = notify_rust::Notification::new();
         native.summary(&self.title).body(&self.body);
         for (id, label) in &self.buttons {
@@ -330,46 +333,118 @@ impl Sender {
     /// The icon written to the application's cache folder, where the system can read it; `None`
     /// without an icon or a cache folder.
     fn icon_file(&self) -> Option<PathBuf> {
-        let png = self.icon.as_deref()?;
-        let dir = std::env::current_exe().ok().and_then(|exe| {
-            crate::cache_dir::desktop(
-                std::env::consts::OS,
-                |name| std::env::var_os(name),
-                exe.file_stem()?,
-            )
-        })?;
-        let path = dir.join("notification-icon.png");
-        if std::fs::read(&path).ok().as_deref() != Some(png) {
-            std::fs::create_dir_all(&dir).ok()?;
-            std::fs::write(&path, png).ok()?;
-        }
-        Some(path)
+        whole(&folder()?.join(ICON), self.icon.as_deref()?)
     }
+
+    /// Kept for the runs without a window, which have no title or icon of their own to send
+    /// a notification under (milestone 1055).
+    fn keep(&self, folder: &Path) {
+        let icon = folder.join(ICON);
+        let kept = match &self.icon {
+            Some(png) => whole(&icon, png).is_some(),
+            None => std::fs::remove_file(&icon).is_ok() || !icon.exists(),
+        };
+        if whole(&folder.join(NAME), self.name.as_bytes()).is_none() || !kept {
+            log::debug!("notifications: the application's name and icon could not be kept");
+        }
+    }
+
+    /// The one the last window kept, or the program's name when none did.
+    fn kept(folder: Option<&Path>, program: &str) -> Self {
+        let read = |name| std::fs::read(folder?.join(name)).ok();
+        Self {
+            name: read(NAME)
+                .and_then(|name| String::from_utf8(name).ok())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| program.to_owned()),
+            icon: read(ICON),
+        }
+    }
+}
+
+#[cfg(desktop)]
+const NAME: &str = "notification-name.txt";
+#[cfg(desktop)]
+const ICON: &str = "notification-icon.png";
+
+/// The application's cache folder.
+#[cfg(desktop)]
+fn folder() -> Option<PathBuf> {
+    crate::cache_dir::desktop(
+        std::env::consts::OS,
+        |name| std::env::var_os(name),
+        std::env::current_exe().ok()?.file_stem()?,
+    )
+}
+
+/// The file at `path`, holding `bytes`: written only when it does not already.
+#[cfg(desktop)]
+fn whole(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    if std::fs::read(path).ok().as_deref() != Some(bytes) {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(path, bytes).ok()?;
+    }
+    Some(path.to_owned())
+}
+
+/// Who sends a notification now: the window's application or, with no window, what the last
+/// one kept.
+#[cfg(desktop)]
+fn sender() -> Option<Sender> {
+    if let Some(sender) = SENDER.lock().ok()?.clone() {
+        return Some(sender);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let program = exe.file_stem()?.to_string_lossy();
+    Some(Sender::kept(folder().as_deref(), &program))
 }
 
 #[cfg(desktop)]
 static SENDER: Mutex<Option<Sender>> = Mutex::new(None);
 
-/// A click asked for the window to come forward, which the interface's thread does when the
-/// click's message arrives. On Android the system opens the application itself.
+/// The application's window, which a click on a notification brings forward. On Android the
+/// system opens the application itself.
 #[cfg(desktop)]
-static RAISE: AtomicBool = AtomicBool::new(false);
+static WINDOW: Mutex<Weak<Window>> = Mutex::new(Weak::new());
+
+/// Brings the window forward, at once: the application may have nothing to do with the click,
+/// and send its interface no message (milestone 1055). Called from the thread that waited for
+/// the click, never the interface's, which does what is asked here.
+#[cfg(desktop)]
+fn raise() {
+    let Some(window) = WINDOW.lock().ok().and_then(|window| window.upgrade()) else {
+        return;
+    };
+    window.set_minimized(false);
+    // A window still minimised cannot take the focus.
+    for _ in 0..20 {
+        if window.is_minimized() != Some(true) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    window.focus_window();
+}
 
 /// The application's window exists: notifications are sent under its title and icon.
 #[cfg(desktop)]
-pub(crate) fn window_made(title: &str, icon: Option<&[u8]>) {
-    if let Ok(mut slot) = SENDER.lock() {
-        *slot = Some(Sender {
-            name: title.to_owned(),
-            icon: icon.map(<[u8]>::to_vec),
-        });
+pub(crate) fn window_made(window: &Arc<Window>, title: &str, icon: Option<&[u8]>) {
+    let sender = Sender {
+        name: title.to_owned(),
+        icon: icon.map(<[u8]>::to_vec),
+    };
+    // Only an application with entry points runs without a window.
+    if crate::headless::has_entries() {
+        if let Some(folder) = folder() {
+            sender.keep(&folder);
+        }
     }
-}
-
-/// Whether a click asked for the window to come forward since the last call.
-#[cfg(desktop)]
-pub(crate) fn take_raise() -> bool {
-    RAISE.swap(false, Ordering::Relaxed)
+    if let Ok(mut slot) = WINDOW.lock() {
+        *slot = Arc::downgrade(window);
+    }
+    if let Ok(mut slot) = SENDER.lock() {
+        *slot = Some(sender);
+    }
 }
 
 /// The sender's identity on Windows, which a toast cannot be shown without.
@@ -462,6 +537,29 @@ mod tests {
         assert_eq!(notification.title, "Water the plants");
         assert_eq!(notification.body, "Due today");
         assert_eq!(SystemNotification::new("Done").body, "");
+    }
+
+    /// **A run without a window sends under the name and icon the last window had.**
+    #[test]
+    fn the_sender_is_kept_for_the_runs_without_a_window() {
+        let folder = std::env::temp_dir().join(format!("frus-sender-{}", std::process::id()));
+        let kept = || {
+            let sender = Sender::kept(Some(&folder), "plants");
+            (sender.name, sender.icon)
+        };
+        assert_eq!(kept(), ("plants".into(), None));
+        let mut sender = Sender {
+            name: "Water the plants".into(),
+            icon: Some(vec![1, 2, 3]),
+        };
+        sender.keep(&folder);
+        assert_eq!(kept(), ("Water the plants".into(), Some(vec![1, 2, 3])));
+        // The icon goes with the application that no longer has one.
+        sender.icon = None;
+        sender.keep(&folder);
+        assert_eq!(kept(), ("Water the plants".into(), None));
+        assert_eq!(Sender::kept(None, "plants").name, "plants");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// **Buttons keep their order, and the picture and the silence are kept.**
@@ -567,14 +665,6 @@ mod tests {
             None
         };
         assert_eq!(sound(false), expected);
-    }
-
-    /// **A raise is taken once.**
-    #[test]
-    fn a_raise_is_taken_once() {
-        RAISE.store(true, Ordering::Relaxed);
-        assert!(take_raise());
-        assert!(!take_raise());
     }
 
     /// **The Windows identity holds only what one may**: the program's name, with anything

@@ -3207,8 +3207,24 @@ impl<A: Application> App<A> {
             .unwrap_or_default()
     }
 
+    /// A minimised window is not the one in use, and Windows may leave it the focus all the
+    /// same, when nothing else takes it: no `Focused(false)` comes, and winit says it only by
+    /// the window's size (milestone 1055).
+    #[cfg(windows)]
+    fn minimised_or_back(&mut self) {
+        let Some(window) = self.win.window.as_ref().filter(|window| window.has_focus()) else {
+            return;
+        };
+        match (self.lifecycle, window.is_minimized() == Some(true)) {
+            (Lifecycle::Resumed, true) => self.set_lifecycle(Lifecycle::Inactive),
+            (Lifecycle::Inactive, false) => self.set_lifecycle(Lifecycle::Resumed),
+            _ => {}
+        }
+    }
+
     /// Notifies the app of a lifecycle **change**; never the same state twice in a row.
     fn set_lifecycle(&mut self, state: Lifecycle) {
+        crate::application::lifecycle_is(state);
         if self.lifecycle != state {
             self.lifecycle = state;
             self.app.on_lifecycle(state);
@@ -3845,9 +3861,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 crate::interface_thread::window_made();
                 #[cfg(all(desktop, feature = "file-dialogs"))]
                 crate::file_dialog::window_made(&window);
-                #[cfg(all(desktop, feature = "notifications"))]
-                crate::notification::window_made(&self.app.title(), self.app.icon().png());
                 let window = Arc::new(window);
+                #[cfg(all(desktop, feature = "notifications"))]
+                crate::notification::window_made(&window, &self.app.title(), self.app.icon().png());
                 crate::platform::window_made(&window);
                 window
             }
@@ -4082,14 +4098,6 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
     /// A message produced by an effect, on a background thread: we apply it and ask
     /// for another frame.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, message: A::Message) {
-        // A click on a notification brings the window forward with its message.
-        #[cfg(all(desktop, feature = "notifications"))]
-        if crate::notification::take_raise() {
-            if let Some(window) = self.main_window() {
-                window.set_minimized(false);
-                window.focus_window();
-            }
-        }
         self.dispatch(message);
         self.request_redraw();
     }
@@ -4282,6 +4290,8 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // A turn of the phone turns the camera's preview with it (milestone 798).
                 #[cfg(all(android, feature = "camera"))]
                 crate::camera::display_changed();
+                #[cfg(windows)]
+                self.minimised_or_back();
                 self.resize_surface(size.width, size.height);
                 if let Some(window) = &self.win.window {
                     window.request_redraw();

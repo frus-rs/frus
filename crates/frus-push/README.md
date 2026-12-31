@@ -2,7 +2,8 @@
 
 Push messages for [frus](https://github.com/frus-rs/frus) applications: what a server sends to an
 application, open or closed. On Android they come through Firebase Cloud Messaging or
-UnifiedPush, in a browser through its own Web Push; the other platforms answer an error for now.
+UnifiedPush, in a browser through its own Web Push, on Windows and Linux through a UnifiedPush
+server of your own; Apple's systems answer an error for now.
 
 ```sh
 cargo add frus-push
@@ -20,6 +21,10 @@ goes into the package.
 **The web, and UnifiedPush:** make a pair of VAPID keys for your server, and give the application the public one
 before anything else: `frus_push::set_web_key(key).await?`.
 
+**Windows and Linux:** run a server such as [ntfy](https://ntfy.sh), and name it before anything
+else: `frus_push::set_server("https://push.example.com")?`. `receive_when_closed(true)` receives
+while the application is closed too.
+
 ```rust,ignore
 // The address your server sends to. Send it at each start: it changes at times.
 let token = frus_push::token().await?;
@@ -31,7 +36,7 @@ while let Some(Ok(message)) = messages.next().await {
 }
 ```
 
-On Android, a message with data only, while the application is behind or closed, runs the entry point named
+On Android, Windows and Linux, a message with data only, while the application is behind or closed, runs the entry point named
 `push`, with no window:
 
 ```rust,ignore

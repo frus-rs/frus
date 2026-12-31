@@ -7,7 +7,8 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
 | --- | --- |
 | Android | Firebase Cloud Messaging (devices with Google Play services), or UnifiedPush (any device, nothing of Google's) |
 | The web | the browser's own Web Push, with no account to open |
-| iOS, macOS, Windows, Linux | not yet: every call answers an error |
+| Windows, Linux | a UnifiedPush server of your own, such as ntfy: no account to open |
+| iOS, macOS | not yet: every call answers an error |
 
 ## Setting it up on Android with Firebase
 
@@ -64,6 +65,36 @@ let token = frus_push::token().await?;
 - The page needs an `https://` address; `localhost` works too.
 - On an iPhone or an iPad, only a site the person added to the home screen has Web Push.
 
+## Setting it up on Windows and Linux
+
+Messages come from a server you run, or a public one: any that speaks as [ntfy](https://ntfy.sh)
+does. ntfy is one free program; run it with a `base-url` people's computers can reach, and with a
+`cache-file`, so that messages wait for a computer that is off (twelve hours, unless you say more).
+
+1. Add the crate: `cargo add frus-push`.
+2. Name the server at each start, before anything else:
+
+```rust,ignore
+frus_push::set_server("https://push.example.com")?;
+let token = frus_push::token().await?;
+```
+
+Messages are encrypted for the device: the server in between cannot read them.
+
+An application that is closed receives nothing; what was sent meanwhile arrives at its next start.
+To receive while it is closed, a process of it with no window has to run. Add its entry point, and
+turn it on when the person agrees, in the settings for example:
+
+```rust,ignore
+frus::main!(app(), headless: { "push" => on_push, "push-listen" => frus_push::listen });
+
+frus_push::receive_when_closed(true)?;
+```
+
+It starts at once, and each time the person signs in. `receive_when_closed(false)` ends it within a
+few seconds. While it runs on Windows, the program's file cannot be replaced: turn it off before an
+update.
+
 ## The device's address
 
 Your server sends to a **token**. Send it the token at each start, since it changes at times, and
@@ -83,18 +114,18 @@ async fn register() -> Result<(), frus_push::PluginError> {
 `delete_token()` gives it up, at sign-out for example. `subscribe("news")` receives what the server
 sends to a topic, without the server keeping a list of tokens.
 
-On the web and with UnifiedPush the token is a subscription as JSON (`endpoint` and `keys`), which
+On the web, on Windows and Linux, and with UnifiedPush the token is a subscription as JSON (`endpoint` and `keys`), which
 the Web Push libraries of every server language take as it is; Firebase's is a plain text. A server
 tells them apart by the first character, `{`. Only Firebase has topics: elsewhere `subscribe`
 answers `unsupported`, and the server keeps its list of tokens.
 
 | Error | When |
 | --- | --- |
-| `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called |
+| `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called. Windows and Linux: `set_server` was not called |
 | `choose_service` | Android: several distributors, and none is the default one |
 | `action_required` | the distributor waits for the person: ask them to open it |
 | `denied` | the web: the person refused the notifications |
-| `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Either: no network |
+| `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Windows and Linux: the server did not answer. Any: no network |
 | `unsupported` | a topic without Firebase, a service the device does not have, or a browser or an address without Web Push |
 | `failed` | anything else the service answers; the message says what |
 
@@ -115,6 +146,9 @@ while let Some(Ok(message)) = messages.next().await {
 }
 ```
 
+**On Windows** a click counts while the notification is on the screen, not later from the
+notification centre. The notification's image is not shown on Windows or Linux.
+
 **On the web** a browser wants something shown for each message that arrives while no page of yours
 is visible. So one with data only is shown too, with the site's name as its title and the data's
 `text`, if there is one, as its text; the `push` entry point does not run there. A tap brings the
@@ -125,11 +159,12 @@ does not hand the title and the text back: put what you need, such as the conver
 data.
 
 `dismiss(key)` takes away the notification of the messages with this `collapse_key`: call it when
-the person has read them in the application.
+the person has read them in the application. Windows and Linux answer `unsupported`.
 
-## While the application is closed (Android)
+## While the application is closed
 
-A message with data only runs a headless entry point named `push`, with no window:
+On Android, Windows and Linux, a message with data only runs a headless entry point named `push`,
+with no window:
 
 ```rust,ignore
 use frus::JobNotification;
@@ -151,11 +186,13 @@ fn on_push(cx: &frus::HeadlessContext) -> frus::anyhow::Result<()> {
 frus::main!(app(), headless: { "push" => on_push });
 ```
 
-- It has about twenty seconds. For longer work, schedule a job from it (`frus::schedule_job`).
+- On Windows and Linux it runs with the application behind another one, and with the application
+  closed when `receive_when_closed` is on.
+- On Android it has about twenty seconds. For longer work, schedule a job from it (`frus::schedule_job`).
 - What it leaves for the window goes through storage: the preferences, a file, a database.
 - Without that entry point, a message that arrives behind another application goes to `messages()`
   if the application still runs, and is lost otherwise.
-- Send such messages with `"android": {"priority": "high"}`, or Android may hold them while the
+- On Android, send such messages with `"android": {"priority": "high"}`, or Android may hold them while the
   phone sleeps.
 - After *Force stop* in the settings, nothing arrives until the person opens the application again.
 - Some phones do not let a closed application start. On Huawei's (EMUI), UnifiedPush messages wait
@@ -179,7 +216,7 @@ frus::main!(app(), headless: { "push" => on_push });
 
 Firebase's console sends one with a notification, by hand, which is enough for a first try.
 
-**To a browser, or with UnifiedPush**, with a Web Push library for your server's language, which encrypts and signs. In
+**To a browser, to Windows or Linux, or with UnifiedPush**, with a Web Push library for your server's language, which encrypts and signs. In
 Node:
 
 ```js

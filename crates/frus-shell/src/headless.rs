@@ -70,6 +70,12 @@ pub fn __register_headless(entries: &'static [(&'static str, HeadlessEntry)]) {
     let _ = ENTRIES.set(entries);
 }
 
+/// Whether the application has entry points: it may run with no window.
+#[cfg(all(desktop, feature = "notifications"))]
+pub(crate) fn has_entries() -> bool {
+    ENTRIES.get().is_some_and(|entries| !entries.is_empty())
+}
+
 fn entry(name: &str) -> Option<HeadlessEntry> {
     ENTRIES
         .get()?

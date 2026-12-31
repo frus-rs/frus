@@ -156,6 +156,14 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Push messages on Windows and Linux** (J1055). `frus-push` receives them from a UnifiedPush
+  server of your own, such as ntfy, named with `set_server`: no account to open, and the token is
+  the one Web Push libraries take. `receive_when_closed` also receives with the application
+  closed. `frus::app_lifecycle()` says from any thread whether the application is in use.
+- **Fixed: notifications on the desktop** (J1055). One sent by a background job of a closed
+  application came under the name "Windows PowerShell" on Windows, and without the application's
+  name and icon on Linux. A click brings a minimised window back at once, where it waited for the
+  application's next message. A minimised window that Windows leaves the focus is `Inactive`.
 - **Push messages without Google** (J1034). `frus-push` also receives through UnifiedPush, by the
   distributor the person installed (ntfy, Sunup): `services()` lists what the device has and
   `use_service` chooses. Without its default feature `firebase`, nothing of Google's goes into
