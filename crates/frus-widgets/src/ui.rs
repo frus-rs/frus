@@ -3114,6 +3114,17 @@ pub(crate) fn build_layout<'a, Msg>(
     theme: &Theme,
     layout: &mut Layout<'a, BaselineData>,
 ) -> NodeId {
+    build_layout_root(widget, id, runtime, theme, layout).0
+}
+
+/// [`build_layout`], and what the subtree asks of the room.
+fn build_layout_root<'a, Msg>(
+    widget: &'a dyn Widget<Msg>,
+    id: WidgetId,
+    runtime: &'a Runtime,
+    theme: &Theme,
+    layout: &mut Layout<'a, BaselineData>,
+) -> (NodeId, Fills) {
     let (node, fills) = build_layout_scoped(widget, id, runtime, theme, layout, true);
     // A root that took over its lone child's default (milestone 779) has the whole room to
     // give it: the default gives way, as it would to a parent that grants the room.
@@ -3134,7 +3145,7 @@ pub(crate) fn build_layout<'a, Msg>(
     if fills.vertical {
         layout.fill_root(node, false);
     }
-    node
+    (node, fills)
 }
 
 /// The axes a subtree asks to **fill** rather than shrink-wrap.
@@ -3152,6 +3163,12 @@ pub(crate) struct Fills {
     /// node's own style, not the subtree's request.
     soft_horizontal: bool,
     soft_vertical: bool,
+    /// The axes on which the subtree has **no size but the room's** (milestone 1050): a
+    /// video, or a line that holds one. Unlike a plain request it is granted along a shared
+    /// line too, where it takes what the others leave, and so it goes up through lines. An
+    /// axis set here is always asked for above.
+    room_horizontal: bool,
+    room_vertical: bool,
 }
 
 impl Fills {
@@ -3168,6 +3185,39 @@ impl Fills {
             vertical: asked.vertical,
             soft_horizontal: soft.horizontal && asked.horizontal,
             soft_vertical: soft.vertical && asked.vertical,
+            ..Fills::default()
+        }
+    }
+
+    /// What a widget of this style asks for: a default that is the whole of its parent is no
+    /// size at all, and leaves it the room.
+    fn of<Msg>(widget: &dyn Widget<Msg>, theme: &Theme, style: &frus_layout::Style) -> Self {
+        let own = Fills::own(widget, theme);
+        let whole = frus_layout::Dimension::Percent(1.0);
+        Fills {
+            room_horizontal: own.soft_horizontal && style.width == whole,
+            room_vertical: own.soft_vertical && style.height == whole,
+            ..own
+        }
+    }
+
+    /// Whether this subtree has no size but the room's on one axis.
+    fn room(self, horizontal: bool) -> bool {
+        if horizontal {
+            self.room_horizontal
+        } else {
+            self.room_vertical
+        }
+    }
+
+    /// Asks for the room on an axis where something inside has no other size.
+    fn take_room(&mut self, horizontal: bool) {
+        if horizontal {
+            self.horizontal = true;
+            self.room_horizontal = true;
+        } else {
+            self.vertical = true;
+            self.room_vertical = true;
         }
     }
 
@@ -3219,12 +3269,18 @@ impl Fills {
             return Fills {
                 horizontal: own.horizontal && style.width == frus_layout::Dimension::Percent(1.0),
                 vertical: false,
+                room_horizontal: false,
+                room_vertical: false,
                 ..self
             };
         }
+        let horizontal = auto(style.width) || self.soft_horizontal;
+        let vertical = auto(style.height) || self.soft_vertical;
         Fills {
-            horizontal: self.horizontal && (auto(style.width) || self.soft_horizontal),
-            vertical: self.vertical && (auto(style.height) || self.soft_vertical),
+            horizontal: self.horizontal && horizontal,
+            vertical: self.vertical && vertical,
+            room_horizontal: self.room_horizontal && horizontal,
+            room_vertical: self.room_vertical && vertical,
             ..self
         }
     }
@@ -3406,10 +3462,9 @@ fn build_layout_node<'a, Msg>(
     // its own. That separation is the whole feature — a child sharing this node's layout
     // could never be bigger than it.
     if widget.overflow_box().is_some() {
-        return (
-            layout.leaf(effective_style(widget, id, runtime, theme), own_baseline),
-            Fills::own(widget, theme),
-        );
+        let style = effective_style(widget, id, runtime, theme);
+        let fills = Fills::of(widget, theme, &style);
+        return (layout.leaf(style, own_baseline), fills);
     }
     // A box that **transforms the space on offer**: its child is laid out in a box derived
     // from this one's, in a tree of its own, and this box is then as big as what came back
@@ -3690,6 +3745,29 @@ fn build_layout_node<'a, Msg>(
                 NestedTree::new(runtime, (child_id(id, i, layer.as_ref()), Nested::Layer))
             })
             .collect();
+        // It asks for the room when that is all a layer deciding its size has for one, a video
+        // under its controls (milestone 1050), or when no layer decides it.
+        let mut fills = Fills::own(widget, theme);
+        let pinned = layers.iter().all(|layer| layer.positioned().is_some());
+        if pinned && !layers.is_empty() {
+            fills.take_room(true);
+            fills.take_room(false);
+        } else if fit != crate::StackFit::Expand {
+            for (layer, tree) in layers.iter().zip(&nested) {
+                if layer.positioned().is_some() {
+                    continue;
+                }
+                let asked = tree.ahead(|inner| {
+                    build_layout_root(layer.as_ref(), tree.key.0, runtime, theme, inner)
+                });
+                for horizontal in [true, false] {
+                    if asked.room(horizontal) {
+                        fills.take_room(horizontal);
+                    }
+                }
+            }
+        }
+        let fills = fills.bounded_by(&style, fills);
         let measure: frus_layout::MeasureFn<'a> = Box::new(move |w, h| {
             let mut size = Size::new(0.0, 0.0);
             // Under `Expand` the stack is the room; otherwise its largest unpinned layer.
@@ -3727,10 +3805,7 @@ fn build_layout_node<'a, Msg>(
                 frus_core::fits(size.height).min(h.unwrap_or(f32::INFINITY)),
             )
         });
-        return (
-            layout.measured_leaf(style, own_baseline, measure),
-            Fills::own(widget, theme),
-        );
+        return (layout.measured_leaf(style, own_baseline, measure), fills);
     }
 
     // Scrollables, interactive viewports, fitters (`FittedBox`), navigators, virtualised
@@ -3749,10 +3824,9 @@ fn build_layout_node<'a, Msg>(
     {
         // Nothing bubbles out of these: what is inside is laid out somewhere else, to
         // constraints of its own, and cannot have an opinion about this box.
-        return (
-            layout.leaf(effective_style(widget, id, runtime, theme), own_baseline),
-            Fills::own(widget, theme),
-        );
+        let style = effective_style(widget, id, runtime, theme);
+        let fills = Fills::of(widget, theme, &style);
+        return (layout.leaf(style, own_baseline), fills);
     }
     // A portal only lays out its anchor (child 0); the overlay is deferred.
     if widget.overlay().is_some() {
@@ -3805,21 +3879,16 @@ fn build_layout_node<'a, Msg>(
     if children.is_empty() {
         // A leaf measured under constraints (a paragraph that wraps…): taffy calls the
         // closure during the computation.
+        let style = effective_style(widget, id, runtime, theme);
+        let fills = Fills::of(widget, theme, &style);
         if let Some(measure) = widget.measure(theme) {
+            let key = measured_content_key(widget.measure_key(theme));
             return (
-                layout.measured_leaf_keyed(
-                    effective_style(widget, id, runtime, theme),
-                    own_baseline,
-                    measured_content_key(widget.measure_key(theme)),
-                    measure,
-                ),
-                Fills::own(widget, theme),
+                layout.measured_leaf_keyed(style, own_baseline, key, measure),
+                fills,
             );
         }
-        (
-            layout.leaf(effective_style(widget, id, runtime, theme), own_baseline),
-            Fills::own(widget, theme),
-        )
+        (layout.leaf(style, own_baseline), fills)
     } else {
         let mut style = effective_style(widget, id, runtime, theme);
         let built: Vec<(NodeId, Fills)> = children
@@ -3850,6 +3919,8 @@ fn build_layout_node<'a, Msg>(
         // A lone child's default size, on each axis it gave way on: this box takes it over
         // (below).
         let mut inherited: [Option<f32>; 2] = [None, None];
+        // A box that lines its children up, and divides what is left between those that ask.
+        let line = !style.overlap && !style.is_grid() && !style.flex_wrap;
         for (index, (node, fills)) in built.iter().enumerate() {
             for horizontal in [true, false] {
                 if !fills.wants(horizontal) {
@@ -3863,8 +3934,10 @@ fn build_layout_node<'a, Msg>(
                 // **unbounded** and `Max` quietly degrades to `Min`: there is no maximum
                 // to take. The exception is a parent with a single child — a padding, an
                 // alignment, a decorated box — which passes its own constraints straight
-                // down, and there the run does fill.
-                if parallel && !alone {
+                // down, and there the run does fill. And a child that has no size but the
+                // room's takes what the others leave (milestone 1050): the reference stops
+                // with an error there, and the whole of the parent ran past its end.
+                if parallel && !alone && !(line && fills.room(horizontal)) {
                     continue;
                 }
                 // A size that was only a default gives way to the room (milestone 590).
@@ -3880,7 +3953,7 @@ fn build_layout_node<'a, Msg>(
                 layout.fill_parent(*node, horizontal, parallel);
                 // Here the child is alone, and filling is being the size of this box, as the
                 // reference's `MainAxisSize.max` is under a bound: what it holds may be higher.
-                if parallel && !horizontal {
+                if parallel && !horizontal && alone {
                     layout.bound_height(*node);
                 }
             }
@@ -3972,7 +4045,7 @@ fn build_layout_node<'a, Msg>(
         // container's size is its child's, so the request keeps going; along it the
         // container divides the room up and the request stops. A container with a single
         // child divides nothing, and passes the whole request on.
-        let own = Fills::own(widget, theme);
+        let own = Fills::of(widget, theme, &style);
         let mut fills = own;
         // A grid divides its room on both axes and sizes its cells itself — the
         // reference's grid hands its tiles tight constraints — so a cell's request stops at
@@ -3996,6 +4069,18 @@ fn build_layout_node<'a, Msg>(
                 }
             }
             fills = fills.merge(passed);
+            // A line that holds one is as long as its own room, as with a flexible child.
+            for horizontal in [true, false] {
+                let parallel = horizontal == style.flex_direction.is_horizontal();
+                let granted = if parallel {
+                    alone || line
+                } else {
+                    cross_granted
+                };
+                if child.room(horizontal) && granted {
+                    fills.take_room(horizontal);
+                }
+            }
         }
         // **The default the lone child gave up is this box's now** (milestone 779), as a
         // portal takes its anchor's (milestone 767). The child fills this box; the box is as
@@ -4088,6 +4173,29 @@ impl<'a> NestedTree<'a> {
         }
     }
 
+    /// Builds the tree before any question is asked of it, for what it asks of the room.
+    fn ahead(&self, build: impl FnOnce(&mut Layout<'a, BaselineData>) -> (NodeId, Fills)) -> Fills {
+        let mut fills = Fills::default();
+        let state = self.built(|layout| {
+            let (node, asked) = build(layout);
+            fills = asked;
+            node
+        });
+        *self.tree.borrow_mut() = Some(state);
+        fills
+    }
+
+    fn built(
+        &self,
+        build: impl FnOnce(&mut Layout<'a, BaselineData>) -> NodeId,
+    ) -> NestedState<'a> {
+        let mut layout = Layout::new();
+        NestedLayouts::begin(self.runtime, self.key, &mut layout);
+        let node = build(&mut layout);
+        let snapshot = layout.style_snapshot(node);
+        (layout, node, snapshot)
+    }
+
     /// The size the tree comes out at when `compute` lays it out, `build` making it at the
     /// first question.
     pub(crate) fn measure(
@@ -4096,13 +4204,7 @@ impl<'a> NestedTree<'a> {
         compute: impl FnOnce(&mut Layout<'a, BaselineData>, NodeId),
     ) -> Size {
         let mut slot = self.tree.borrow_mut();
-        let (layout, node, snapshot) = slot.get_or_insert_with(|| {
-            let mut layout = Layout::new();
-            NestedLayouts::begin(self.runtime, self.key, &mut layout);
-            let node = build(&mut layout);
-            let snapshot = layout.style_snapshot(node);
-            (layout, node, snapshot)
-        });
+        let (layout, node, snapshot) = slot.get_or_insert_with(|| self.built(build));
         layout.restore_style(*node, snapshot);
         compute(layout, *node);
         layout.size_of(*node)

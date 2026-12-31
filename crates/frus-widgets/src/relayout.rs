@@ -831,6 +831,23 @@ impl Walk<'_> {
                     );
                 }
             }
+            // A stack is as big as its layers that are not pinned, and asks for the room when
+            // they do: blind to them, it kept the box they had before (milestone 1050).
+            if widget.stack() && widget.stack_measured() {
+                let fills = widget.fill_axes(theme);
+                (fills.horizontal, fills.vertical).hash(hasher);
+                (widget.stack_fit() as u8).hash(hasher);
+                let layers = widget.children();
+                layers.len().hash(hasher);
+                for (i, layer) in layers.iter().enumerate() {
+                    let pinned = layer.positioned().is_some();
+                    pinned.hash(hasher);
+                    if !pinned {
+                        let layer = layer.as_ref();
+                        self.node(layer, child_id(id, i, layer), theme, hasher, flags, ambient);
+                    }
+                }
+            }
             return;
         }
         // A box that transforms its constraints is sized from its child, laid out in a tree of
@@ -979,6 +996,26 @@ mod tests {
         let fills: crate::Row<()> = crate::Row::new().child(Container::new());
         let hugs: crate::Row<()> = crate::Row::new().shrink_wrap().child(Container::new());
         assert_ne!(sig(&fills), sig(&hugs));
+    }
+
+    /// A stack follows its layers from one frame to the next (milestone 1050).
+    #[test]
+    fn a_stack_grows_with_its_largest_layer() {
+        let rt = Runtime::default();
+        let theme = crate::theme::Theme::default();
+        let c = Constraints::definite(Size::new(300.0, 400.0));
+        let page = |height: f32| -> Flex<()> {
+            let layer = Container::new().width(10.0).height(height);
+            Flex::column().child(crate::Stack::new().layer(layer))
+        };
+        let stack = |rects: &(Vec<Rect>, Vec<Overflowing>)| rects.0[1].height;
+        let mut cache = LayoutCache::default();
+        let short = cache.rects(WidgetId::ROOT, &page(80.0), &rt, &theme, c);
+        assert_eq!(stack(&short), 80.0);
+        let grown = cache.rects(WidgetId::ROOT, &page(160.0), &rt, &theme, c);
+        assert_eq!(stack(&grown), 160.0);
+        cache.rects(WidgetId::ROOT, &page(160.0), &rt, &theme, c);
+        assert_eq!(cache.hits, 1, "and the same page is still reused");
     }
 
     /// **A viewport that is as tall as its content grows with it** (milestone 714). A

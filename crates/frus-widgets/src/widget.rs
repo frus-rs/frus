@@ -1926,7 +1926,8 @@ pub trait Widget<Msg = crate::callback::Callback> {
     /// The axes on which this widget's size is **only a default** (milestone 590): the
     /// room on offer replaces it wherever the widget is asked to fill that axis and the
     /// layout can grant it — alone in a box, or across a row or a column. Where it cannot,
-    /// along a line shared with other children, the default stands.
+    /// along a line shared with other children, the default stands; a default that is the
+    /// whole of the parent (`Dimension::Percent(1.0)`) takes what the others leave there.
     ///
     /// The reference gives a list, a page view or a field **all the room offered**, and has
     /// nothing to give when that room is unbounded: it stops with an error. A default that
