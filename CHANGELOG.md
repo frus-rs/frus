@@ -75,6 +75,12 @@ any release may break.
   system's own decoder and encoder, says how far it is, and leaves out the place it was filmed at.
   Android, Windows, Linux and the web, where it takes as long as the video lasts; the messenger's
   videos go through it.
+- **Fixed: a video or a texture beside others in a column** (J1050). With no size of its own, it was
+  as long as the whole column or row and ran past its end. It now takes what the others leave, as
+  does a column, a row or a box that holds one. A `Stack` over a video takes the room too, where it
+  had no height.
+- **Fixed: a `Stack` whose layer changed size could keep its old size** (J1050) until something else
+  in the page changed.
 - **HEIC pictures on Linux** (J1049). With the `images` feature, `Image` and `ImageReduction` read a
   HEIC through the system's libheif and its HEVC decoder, when both are installed (on Debian and
   Ubuntu, `libheif1` and `libheif-plugin-libde265`), upright and with the wide colours of a phone
