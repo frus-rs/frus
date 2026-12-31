@@ -40,12 +40,14 @@ use image::ImageDecoder;
 
 #[cfg(avif)]
 mod avif;
+mod hdr;
 mod heic;
 mod heif;
 mod planes;
 mod reduce;
 mod system;
 
+pub use hdr::hdr_to_srgb;
 pub use heic::{decode_heic, heic_dimensions, HeicPicture, HevcPicture};
 pub use reduce::{animation, reduce, reduce_pixels, turn, Reduced};
 pub use system::{set_system_decoder, SystemDecoder};
@@ -1089,6 +1091,29 @@ mod tests {
                 is_the_card(&img);
                 assert_eq!(dimensions(file), Some((64, 48)));
             }
+        }
+
+        /// **An HDR picture is brought to sRGB** (milestone 1054): the card said to be PQ, ten bits
+        /// a sample, is what its values are for PQ.
+        #[test]
+        fn an_hdr_avif_is_brought_to_srgb() {
+            let mut file = include_bytes!("../testdata/card10.avif").to_vec();
+            let said = file.windows(4).position(|name| name == b"nclx").unwrap() + 4;
+            let plain = decode(&file).unwrap();
+            file[said + 1] = 1;
+            file[said + 3] = 16;
+            let hdr = decode(&file).unwrap();
+            let mut meant = plain.rgba().to_vec();
+            assert!(hdr_to_srgb(&mut meant, 16, 1));
+            assert_ne!(meant, plain.rgba());
+            let most = meant
+                .iter()
+                .zip(hdr.rgba())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(most < Some(8), "{most:?}");
+            file[said + 3] = 13;
+            assert_eq!(decode(&file).unwrap().rgba(), plain.rgba());
         }
 
         /// **Its alpha is the auxiliary picture's**: opaque on the left, clear on the right.

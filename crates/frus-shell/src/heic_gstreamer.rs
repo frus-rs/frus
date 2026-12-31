@@ -119,12 +119,13 @@ unsafe extern "C" fn arrived(sink: Ptr, user: *mut c_void) -> c_int {
         let Some(planes) = packed(picture.width as usize, picture.height as usize, data) else {
             return;
         };
-        let (matrix, full_range) = colours(picture.colorimetry);
+        let (matrix, transfer, full_range) = colours(picture.colorimetry);
         let mut taken = taken.lock().unwrap_or_else(|e| e.into_inner());
         taken.push(HevcPicture {
             width: picture.width,
             height: picture.height,
             planes,
+            transfer,
             matrix,
             full_range,
         });
@@ -153,18 +154,24 @@ fn packed(width: usize, height: usize, data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The matrix, by its number in a file, and whether the range is full: `bt709`, `bt601` and the
-/// like, or the four numbers `range:matrix:transfer:primaries`.
-fn colours(colorimetry: &str) -> (u16, bool) {
+/// The matrix and the transfer, by their numbers in a file, and whether the range is full: `bt709`,
+/// `bt601` and the like, or GStreamer's four numbers `range:matrix:transfer:primaries`.
+fn colours(colorimetry: &str) -> (u16, u16, bool) {
     let mut numbers = colorimetry.split(':');
-    let (range, matrix) = (numbers.next(), numbers.next());
+    let (range, matrix, transfer) = (numbers.next(), numbers.next(), numbers.next());
     let matrix = match (matrix, colorimetry) {
         (Some("3"), _) | (None, "bt709") => 1,
         (Some("6"), _) | (None, "bt2020" | "bt2020-10" | "bt2100-pq" | "bt2100-hlg") => 9,
         // As pictures are when nothing is said.
         _ => 6,
     };
-    (matrix, colorimetry.contains(':') && range == Some("1"))
+    let transfer = match (transfer, colorimetry) {
+        (Some("14"), _) | (None, "bt2100-pq") => 16,
+        (Some("15"), _) | (None, "bt2100-hlg") => 18,
+        _ => 2,
+    };
+    let full = colorimetry.contains(':') && range == Some("1");
+    (matrix, transfer, full)
 }
 
 #[cfg(test)]
@@ -173,12 +180,14 @@ mod tests {
 
     #[test]
     fn colours_are_numbered_as_in_a_file() {
-        assert_eq!(colours("bt709"), (1, false));
-        assert_eq!(colours("bt601"), (6, false));
-        assert_eq!(colours("1:4:7:1"), (6, true));
-        assert_eq!(colours("2:3:5:1"), (1, false));
-        assert_eq!(colours("1:6:0:0"), (9, true));
-        assert_eq!(colours(""), (6, false));
+        assert_eq!(colours("bt709"), (1, 2, false));
+        assert_eq!(colours("bt601"), (6, 2, false));
+        assert_eq!(colours("1:4:7:1"), (6, 2, true));
+        assert_eq!(colours("2:3:5:1"), (1, 2, false));
+        assert_eq!(colours("1:6:0:0"), (9, 2, true));
+        assert_eq!(colours("bt2100-pq"), (9, 16, false));
+        assert_eq!(colours("1:6:15:7"), (9, 18, true));
+        assert_eq!(colours(""), (6, 2, false));
     }
 
     /// 6 by 2 is 8 bytes of luma a row, and 3 of chroma are 4.

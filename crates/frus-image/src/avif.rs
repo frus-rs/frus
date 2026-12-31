@@ -7,8 +7,7 @@
 //! mirroring), the alpha item that refers to it, and the tiles of a grid. Each AV1 item is
 //! decoded by rav1d, the Rust port of the dav1d decoder, and its YUV planes turned into
 //! RGBA with the matrix and range the file gives (its `colr` box first, then the AV1
-//! sequence header). HDR transfer functions are not tone-mapped: such a picture is shown
-//! with its values read as sRGB.
+//! sequence header). An HDR one, PQ or HLG, is brought to sRGB (see [`crate::hdr`]).
 
 use std::ffi::c_int;
 use std::ptr::NonNull;
@@ -204,10 +203,11 @@ unsafe fn read_planes(picture: &Dav1dPicture) -> Planes {
         _ => Some((0, 0)),
     };
     // SAFETY: the sequence header lives as long as the picture.
-    let (matrix, full_range) = picture
-        .seq_hdr
-        .map(|h| unsafe { (h.as_ref().mtrx as u16, h.as_ref().color_range != 0) })
-        .unwrap_or((2, false));
+    let header = picture.seq_hdr.map(|header| unsafe { header.as_ref() });
+    let [primaries, transfer, matrix] = header.map_or([2; 3], |said| {
+        [said.pri as u16, said.trc as u16, said.mtrx as u16]
+    });
+    let full_range = header.is_some_and(|said| said.color_range != 0);
     let read = |plane: usize, w: usize, h: usize| -> Vec<u16> {
         let Some(data) = picture.data[plane] else {
             return Vec::new();
@@ -250,6 +250,8 @@ unsafe fn read_planes(picture: &Dav1dPicture) -> Planes {
             Vec::new()
         },
         chroma_width: cw,
+        primaries,
+        transfer,
         matrix,
         full_range,
     }

@@ -75,6 +75,8 @@ any release may break.
   system's own decoder and encoder, says how far it is, and leaves out the place it was filmed at.
   Android, Windows, Linux and the web, where it takes as long as the video lasts; the messenger's
   videos go through it.
+- **HDR pictures are brought to sRGB** (J1054): an AVIF in PQ or HLG, and a HEIC on Linux, came out grey
+  and flat. Ordinary tones are kept, and what is brighter than a page is held without losing its hue.
 - **Fixed: a `Stack` with none but `Positioned` layers in a page that scrolls** (J1053) had no height and
   was not seen. It is now as high as they need.
 - **HEIC pictures on Linux by GStreamer** (J1052), where libheif is missing or has no HEVC decoder and

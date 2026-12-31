@@ -24,6 +24,9 @@ pub struct HevcPicture {
     /// The luma, then the two planes of chroma, half as wide and as high, rounded up (4:2:0):
     /// 8 bits a sample, no padding.
     pub planes: Vec<u8>,
+    /// The number of what its values stand for (16 for PQ, 18 for HLG, 2 when it is not known), when
+    /// the file does not say.
+    pub transfer: u16,
     /// The number of the matrix that made it (1 for BT.709, 6 for BT.601, 9 for BT.2020), when
     /// the file does not say.
     pub matrix: u16,
@@ -31,7 +34,7 @@ pub struct HevcPicture {
     pub full_range: bool,
 }
 
-/// A HEIC, decoded: upright, not premultiplied, in its own colours.
+/// A HEIC, decoded: upright, not premultiplied, in its own colours, or in sRGB for an HDR one.
 #[derive(Debug)]
 pub struct HeicPicture {
     /// The pixels.
@@ -63,17 +66,21 @@ pub fn decode_heic(
 ) -> Option<HeicPicture> {
     let file = File::read(bytes).ok()?;
     let id = file.primary;
-    let mut out = item(&file, id, false, &decode)?;
+    let (mut out, hdr) = item(&file, id, false, &decode)?;
     if let Some(alpha) = file.alpha {
-        if let Some(plane) = item(&file, alpha, true, &decode) {
+        if let Some((plane, _)) = item(&file, alpha, true, &decode) {
             out.set_alpha(&plane, file.premultiplied);
         }
     }
     let out = out.transformed(&file.transforms(id));
     Some(HeicPicture {
         image: ImageData::from_rgba(out.width, out.height, out.pixels),
-        profile: file.profile(id).map(<[u8]>::to_vec),
-        primaries: file.colour(id).primaries,
+        profile: file.profile(id).filter(|_| !hdr).map(<[u8]>::to_vec),
+        primaries: if hdr {
+            Some(1)
+        } else {
+            file.colour(id).primaries
+        },
     })
 }
 
@@ -89,13 +96,13 @@ fn streams(file: &File<'_>, id: u32) -> Option<Vec<Vec<u8>>> {
     }
 }
 
-/// Item `id` decoded: its colours, or its luma as an alpha.
+/// Item `id` decoded: its colours, or its luma as an alpha; and whether it was HDR.
 fn item(
     file: &File<'_>,
     id: u32,
     alpha: bool,
     decode: &impl Fn(&[Vec<u8>]) -> Option<Vec<HevcPicture>>,
-) -> Option<Rgba> {
+) -> Option<(Rgba, bool)> {
     let (width, height) = file.size(id).ok()?;
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return None;
@@ -106,22 +113,22 @@ fn item(
         return None;
     }
     let colour = file.colour(id);
+    let mut hdr = false;
     let mut pieces = Vec::with_capacity(decoded.len());
     for picture in decoded {
         let planes = Planes::from_i420(picture)?;
+        hdr |= planes.hdr(colour).is_some();
         pieces.push(match alpha {
             true => planes.to_alpha(colour),
             false => planes.to_rgba(colour),
         });
     }
-    match file.item(id).ok()?.kind {
-        Kind::Grid => {
-            let (columns, _) = file.tiles(id).ok()?;
-            Some(Rgba::assembled(width, height, columns, &pieces))
-        }
-        // A decoder may give the rows and columns HEVC adds to fill its last blocks.
-        _ => Some(Rgba::assembled(width, height, 1, &pieces)),
-    }
+    // A decoder may give the rows and columns HEVC adds to fill its last blocks.
+    let columns = match file.item(id).ok()?.kind {
+        Kind::Grid => file.tiles(id).ok()?.0,
+        _ => 1,
+    };
+    Some((Rgba::assembled(width, height, columns, &pieces), hdr))
 }
 
 /// Item `id` as a byte stream: its parameter sets, then its slices, each after a start code
@@ -199,6 +206,7 @@ mod tests {
                 width: 128,
                 height: 96,
                 planes,
+                transfer: 2,
                 matrix: 6,
                 full_range: true,
             }])
@@ -222,10 +230,45 @@ mod tests {
                 width: 128,
                 height: 96,
                 planes: vec![0; 10],
+                transfer: 2,
                 matrix: 6,
                 full_range: true,
             }])
         };
         assert!(decode_heic(TURNED, short).is_none());
+    }
+
+    /// One that says it is HDR, in the file or by its decoder, comes in sRGB (milestone 1054).
+    #[test]
+    fn an_hdr_picture_is_brought_to_srgb() {
+        let grey = |file: &[u8], transfer: u16| {
+            let picture = decode_heic(file, |_| {
+                let mut planes = vec![148; 128 * 96];
+                planes.resize(128 * 96 * 3 / 2, 128);
+                Some(vec![HevcPicture {
+                    width: 128,
+                    height: 96,
+                    planes,
+                    transfer,
+                    matrix: 9,
+                    full_range: true,
+                }])
+            })
+            .unwrap();
+            (picture.image.rgba()[0], picture.primaries)
+        };
+        assert_eq!(grey(TURNED, 2), (148, Some(1)));
+        // The file is what is believed.
+        assert_eq!(grey(TURNED, 16), (148, Some(1)));
+        let mut hdr = TURNED.to_vec();
+        let said = hdr.windows(4).position(|name| name == b"nclx").unwrap() + 4;
+        hdr[said + 1] = 9;
+        assert_eq!(grey(&hdr, 2), (148, Some(9)));
+        hdr[said + 3] = 16;
+        let (page, primaries) = grey(&hdr, 2);
+        assert!((234..242).contains(&page), "{page}");
+        assert_eq!(primaries, Some(1));
+        hdr[said + 3] = 2;
+        assert_eq!(grey(&hdr, 16).0, page);
     }
 }
