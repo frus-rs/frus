@@ -399,9 +399,13 @@ where
         if from_memo {
             self.tree.restore_below(node);
         }
-        compute_cached_layout(self, node, inputs, |view, node, inputs| {
+        compute_cached_layout(self, node, inputs, |view, node, mut inputs| {
             view.tree.computed += 1;
             let index = usize::from(node);
+            let known = &mut inputs.known_dimensions;
+            if let (Some(width), None) = (known.width, known.height) {
+                known.height = shared_ratio(&view.tree.nodes[index].style).map(|r| width / r);
+            }
             let display = view.tree.nodes[index].style.display;
             let has_children = !view.tree.nodes[index].children.is_empty();
             match (display, has_children) {
@@ -424,6 +428,13 @@ where
             }
         })
     }
+}
+
+/// The ratio of a box whose width is its share of a row (`Layout::share_line`): taffy derives a
+/// height from a width the style gives, not from one the row decided.
+fn shared_ratio(style: &Style) -> Option<f32> {
+    let shares = style.flex_basis == taffy::Dimension::Percent(0.0) && style.size == Size::auto();
+    style.aspect_ratio.filter(|_| shares)
 }
 
 impl<T, M> CacheTree for View<'_, T, M> {

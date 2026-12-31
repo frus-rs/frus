@@ -75,25 +75,14 @@ impl VideoPlayer {
 impl StatelessWidget for VideoPlayer {
     fn build(&self, _cx: &BuildContext) -> Box<dyn Widget> {
         let label = self.label.clone().unwrap_or_else(|| "Video".into());
-        match self.controller.texture_id() {
-            Some(id) => {
-                let mut picture = Texture::new(id).fit(self.fit).semantic_label(label);
-                if let Some(color) = self.background {
-                    picture = picture.background(color);
-                }
-                Box::new(picture)
-            }
-            None => {
-                let mut empty = Container::new().flex(1.0);
-                if let Some(color) = self.background {
-                    empty = empty.color(color);
-                }
-                Box::new(Semantics::new(
-                    SemanticsProperties::new(Role::Image).label(label),
-                    empty,
-                ))
-            }
+        // Before the film is open, the texture of none: the same box, with nothing in it.
+        let id = self.controller.texture_id();
+        let id = id.unwrap_or_else(|| frus_widgets::TextureId::from_u64(0));
+        let mut picture = Texture::new(id).fit(self.fit).semantic_label(label);
+        if let Some(color) = self.background {
+            picture = picture.background(color);
         }
+        Box::new(picture)
     }
 }
 

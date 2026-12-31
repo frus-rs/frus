@@ -1043,6 +1043,7 @@ pub use frus_core::{ResolvedTextStyle, TextRun, DEFAULT_LINE_HEIGHT, DEFAULT_TEX
 /// [`Image::network`].
 pub use frus_core::{image_fetcher, set_image_fetcher, ImageFetcher};
 pub use frus_layout::{
-    Align, AlignContent, Dimension, FlexDirection, Justify, Overflowing, Side, Style as LayoutStyle,
+    Align, AlignContent, Dimension, FlexDirection, Justify, MeasureFn, Overflowing, Side,
+    Style as LayoutStyle,
 };
 pub use remote::images_in_flight;
