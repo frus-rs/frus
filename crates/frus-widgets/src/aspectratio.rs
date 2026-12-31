@@ -15,6 +15,9 @@ use crate::widget::Widget;
 /// column 100 wide, `AspectRatio::new(2.0)` gives a 100×50 box and
 /// `AspectRatio::new(0.5)` a 100×200 one.
 ///
+/// Beside others in a row, it takes the width they leave, and no more than the height of the
+/// row allows (milestone 1051).
+///
 /// The ratio follows the usual convention (taffy's included): `width / height`
 /// — `2.0` is twice as wide as it is tall, `0.5` twice as tall as it is wide.
 ///

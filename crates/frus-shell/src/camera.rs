@@ -1083,7 +1083,9 @@ pub(crate) fn display_changed() {
 /// # }
 /// ```
 pub struct CameraPreview {
-    texture: Option<frus_widgets::Texture>,
+    /// The camera's, or that of no camera.
+    texture: frus_widgets::Texture,
+    live: bool,
     fit: frus_widgets::BoxFit,
     background: frus_widgets::Color,
     semantic_label: String,
@@ -1093,14 +1095,18 @@ impl CameraPreview {
     /// The preview of `controller`'s camera.
     pub fn new(controller: &CameraController) -> Self {
         let mut preview = Self::empty();
-        preview.texture = controller.texture_id().map(frus_widgets::Texture::new);
+        if let Some(id) = controller.texture_id() {
+            preview.texture = frus_widgets::Texture::new(id);
+            preview.live = true;
+        }
         preview
     }
 
     /// A preview of no camera: its background, until there is one.
     pub fn empty() -> Self {
         Self {
-            texture: None,
+            texture: frus_widgets::Texture::new(TextureId::from_u64(0)),
+            live: false,
             fit: frus_widgets::BoxFit::Contain,
             background: frus_widgets::Color::BLACK,
             semantic_label: "Camera preview".into(),
@@ -1127,21 +1133,19 @@ impl CameraPreview {
     }
 
     fn texture(&self) -> Option<frus_widgets::Texture> {
-        let id = self.texture.as_ref()?.id();
-        Some(
-            frus_widgets::Texture::new(id)
+        self.live.then(|| {
+            frus_widgets::Texture::new(self.texture.id())
                 .fit(self.fit)
                 .background(self.background)
-                .semantic_label(self.semantic_label.clone()),
-        )
+                .semantic_label(self.semantic_label.clone())
+        })
     }
 }
 
 impl<Msg> frus_widgets::Widget<Msg> for CameraPreview {
     fn style(&self) -> frus_widgets::LayoutStyle {
         // The room on offer, as the texture takes it.
-        let texture = frus_widgets::Texture::new(TextureId::from_u64(0));
-        frus_widgets::Widget::<Msg>::style(&texture)
+        frus_widgets::Widget::<Msg>::style(&self.texture)
     }
 
     fn fill_axes(&self, _theme: &frus_widgets::Theme) -> frus_widgets::FillAxes {
@@ -1150,6 +1154,15 @@ impl<Msg> frus_widgets::Widget<Msg> for CameraPreview {
 
     fn soft_extent(&self) -> frus_widgets::FillAxes {
         frus_widgets::FillAxes::BOTH
+    }
+
+    // As high as its picture is wide where nothing bounds it, in a column that scrolls.
+    fn measure(&self, theme: &frus_widgets::Theme) -> Option<frus_widgets::MeasureFn<'_>> {
+        frus_widgets::Widget::<Msg>::measure(&self.texture, theme)
+    }
+
+    fn measure_key(&self, theme: &frus_widgets::Theme) -> Option<u64> {
+        frus_widgets::Widget::<Msg>::measure_key(&self.texture, theme)
     }
 
     fn children(&self) -> &[Box<dyn frus_widgets::Widget<Msg>>] {
@@ -1172,9 +1185,8 @@ impl<Msg> frus_widgets::Widget<Msg> for CameraPreview {
     }
 
     fn paint_source(&self) -> Option<u64> {
-        self.texture
-            .as_ref()
-            .and_then(frus_widgets::Widget::<Msg>::paint_source)
+        self.live
+            .then(|| frus_widgets::Widget::<Msg>::paint_source(&self.texture))?
     }
 
     fn on_click(&self) -> Option<Msg> {

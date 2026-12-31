@@ -281,6 +281,38 @@ impl<'a, T> Layout<'a, T> {
         self.tree.set_style(node, style);
     }
 
+    /// Gives a node **what the others leave** along its parent's line, after it has been built:
+    /// a box with no size of its own there (milestone 1051). Its content counts only where the
+    /// line has no end, and there it is as long as that. One that grows already is left alone.
+    ///
+    /// A box with a ratio is derived from its length, and held to the height of the line.
+    pub fn share_line(&mut self, node: NodeId, horizontal: bool) {
+        let mut style = self.tree.style(node).clone();
+        if style.flex_grow != 0.0 {
+            return;
+        }
+        let (size, least) = if horizontal {
+            (&mut style.size.width, &mut style.min_size.width)
+        } else {
+            (&mut style.size.height, &mut style.min_size.height)
+        };
+        *size = taffy::Dimension::Auto;
+        if matches!(least, taffy::Dimension::Auto) {
+            *least = taffy::Dimension::Length(0.0);
+        }
+        style.flex_grow = 1.0;
+        style.flex_shrink = 1.0;
+        // A share of a length that is known, and the content where it is not.
+        style.flex_basis = taffy::Dimension::Percent(0.0);
+        if horizontal
+            && style.aspect_ratio.is_some()
+            && matches!(style.max_size.height, taffy::Dimension::Auto)
+        {
+            style.max_size.height = taffy::Dimension::Percent(1.0);
+        }
+        self.tree.set_style(node, style);
+    }
+
     /// Lets a node **give way** along its parent's main axis, after it has been built.
     ///
     /// The default is not to: the reference hands an inflexible child of a row or a

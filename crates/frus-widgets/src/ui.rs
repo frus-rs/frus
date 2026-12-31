@@ -3194,8 +3194,10 @@ impl Fills {
     fn of<Msg>(widget: &dyn Widget<Msg>, theme: &Theme, style: &frus_layout::Style) -> Self {
         let own = Fills::own(widget, theme);
         let whole = frus_layout::Dimension::Percent(1.0);
+        // A box with a ratio takes the width there is and derives its height.
+        let derived = style.aspect_ratio.is_some() && own.horizontal;
         Fills {
-            room_horizontal: own.soft_horizontal && style.width == whole,
+            room_horizontal: (own.soft_horizontal || derived) && style.width == whole,
             room_vertical: own.soft_vertical && style.height == whole,
             ..own
         }
@@ -3269,7 +3271,7 @@ impl Fills {
             return Fills {
                 horizontal: own.horizontal && style.width == frus_layout::Dimension::Percent(1.0),
                 vertical: false,
-                room_horizontal: false,
+                room_horizontal: own.room_horizontal,
                 room_vertical: false,
                 ..self
             };
@@ -3937,7 +3939,10 @@ fn build_layout_node<'a, Msg>(
                 // down, and there the run does fill. And a child that has no size but the
                 // room's takes what the others leave (milestone 1050): the reference stops
                 // with an error there, and the whole of the parent ran past its end.
-                if parallel && !alone && !(line && fills.room(horizontal)) {
+                if parallel && !alone {
+                    if line && fills.room(horizontal) {
+                        layout.share_line(*node, horizontal);
+                    }
                     continue;
                 }
                 // A size that was only a default gives way to the room (milestone 590).
@@ -3953,7 +3958,7 @@ fn build_layout_node<'a, Msg>(
                 layout.fill_parent(*node, horizontal, parallel);
                 // Here the child is alone, and filling is being the size of this box, as the
                 // reference's `MainAxisSize.max` is under a bound: what it holds may be higher.
-                if parallel && !horizontal && alone {
+                if parallel && !horizontal {
                     layout.bound_height(*node);
                 }
             }

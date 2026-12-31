@@ -736,7 +736,9 @@ impl Walk<'_> {
         let theme = scoped.as_deref().unwrap_or(theme);
         // What this node's fingerprint reads from the runtime besides its configuration
         // (milestone 857): a subtree holding one has no fingerprint to keep.
-        if crate::ui::layout_reads_runtime(widget) {
+        // A texture as high as its frame is wide reads that frame (milestone 1051).
+        let external = widget.paint_source().is_some() && widget.measure_key(theme).is_some();
+        if external || crate::ui::layout_reads_runtime(widget) {
             flags.dynamic = true;
         }
         if scoped.is_some() {

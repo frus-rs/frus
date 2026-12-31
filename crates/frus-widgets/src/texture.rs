@@ -151,6 +151,14 @@ impl Texture {
         self
     }
 
+    /// The width of the frame for a height of one; that of most films before the first.
+    fn ratio(&self) -> f32 {
+        frus_core::textures()
+            .frame_info(self.id)
+            .filter(|info| info.width > 0 && info.height > 0)
+            .map_or(16.0 / 9.0, |info| info.width as f32 / info.height as f32)
+    }
+
     /// Where the frame is drawn in `bounds`, and which part of it: `None` before the first
     /// frame or once the texture is gone.
     fn placement(&self, bounds: Rect) -> Option<(ImageData, Rect, Rect)> {
@@ -191,6 +199,25 @@ impl<Msg> Widget<Msg> for Texture {
             horizontal: self.width.is_none(),
             vertical: self.height.is_none(),
         }
+    }
+
+    // Where nothing bounds its height, in a column that scrolls, the width and the frame's
+    // proportions give it; and the height it was given, its width.
+    fn measure(&self, _theme: &Theme) -> Option<frus_layout::MeasureFn<'_>> {
+        let (ratio, given) = (self.ratio(), self.height);
+        Some(Box::new(move |width, height| match (width, given) {
+            (Some(width), _) => Size::new(
+                width,
+                frus_core::fits(width / ratio).min(height.unwrap_or(f32::INFINITY)),
+            ),
+            (None, Some(given)) => Size::new(frus_core::fits(given * ratio), given),
+            (None, None) => Size::ZERO,
+        }))
+    }
+
+    fn measure_key(&self, _theme: &Theme) -> Option<u64> {
+        let given = self.height.map_or(u32::MAX, f32::to_bits);
+        Some(u64::from(self.ratio().to_bits()) << 32 | u64::from(given))
     }
 
     fn children(&self) -> &[Box<dyn Widget<Msg>>] {

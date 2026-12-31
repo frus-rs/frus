@@ -58,8 +58,9 @@ A child wrapped in `Expanded` takes the room the others leave; several share it 
 `flex` factor. `Flexible` may take that room but keeps its own size when it needs less — what
 long text wants, so that it wraps instead of running off the edge. `Spacer` is an empty
 `Expanded`: it pushes what follows to the far end.
-A video, a camera preview or a texture with no size of its own does the same without `Expanded`; in a
-column that scrolls there is no room to share, so give it a height or an `AspectRatio`.
+A video, a camera preview or a texture with no size of its own does the same without `Expanded`. In a
+column that scrolls there is no room to share: it is as high as its picture is wide. An `AspectRatio`
+in a row also takes the width the others leave.
 
 ```rust
 use frus::{Expanded, Flexible, Icon, Icons, Row, Spacer, Text, TextField, Widget};
