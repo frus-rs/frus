@@ -1,6 +1,6 @@
 [package]
 name = "frus-push"
-description = "frus — push messages: what a server sends to an application, open or closed (Firebase or UnifiedPush on Android, Web Push in browsers)"
+description = "frus — push messages: what a server sends to an application, open or closed (Firebase or UnifiedPush on Android, Web Push in browsers, a server of your own on Windows and Linux)"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -15,6 +15,20 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE", "/src/**", "/an
 frus = { path = "../frus", version = "0.9" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The desktops receive from a UnifiedPush server of your own, and decrypt Web Push here.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+frus = { path = "../frus", version = "0.9", features = ["net", "notifications"] }
+aes-gcm = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+hkdf = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+pollster.workspace = true
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [dev-dependencies]
 pollster.workspace = true

@@ -10,8 +10,9 @@
 //! application the person installed, such as ntfy, hands them over ([`services`],
 //! [`use_service`]); without the default feature `firebase`, nothing of Google's goes into the
 //! package. In a browser they come through its own Web Push: give your
-//! server's public key with [`set_web_key`] first. On the other platforms every call answers an
-//! error for now.
+//! server's public key with [`set_web_key`] first. On Windows and Linux they come from a UnifiedPush
+//! server of your own, such as ntfy: name it with [`set_server`] first. On Apple's systems every
+//! call answers an error for now.
 //!
 //! # The device's address
 //!
@@ -64,6 +65,11 @@
 
 #![deny(missing_docs)]
 
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+mod web_push;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -73,6 +79,60 @@ pub use frus::plugin::PluginError;
 /// The name of the headless entry point that receives a message with data only while the
 /// application is not in front: `frus::main!(app, headless: { "push" => on_push })`.
 pub const HEADLESS: &str = "push";
+
+/// The name of the headless entry point that receives while the application is closed, on Windows
+/// and Linux: `frus::main!(app, headless: { "push-listen" => frus_push::listen })`. See
+/// [`receive_when_closed`].
+pub const LISTEN: &str = "push-listen";
+
+/// The UnifiedPush server that Windows and Linux receive through: the address of a server that
+/// speaks as [ntfy](https://ntfy.sh) does, yours or a public one. Call it at each start, before
+/// [`token`]: messages sent while the application was closed then arrive. The other platforms have
+/// a service already, and take no notice.
+///
+/// # Errors
+///
+/// When `url` is not the address of a server (`https://push.example.com`).
+pub fn set_server(url: &str) -> Result<(), PluginError> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return desktop::set_server(url);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = url;
+        Ok(())
+    }
+}
+
+/// Whether messages are received while the application is closed, on Windows and Linux: a process of
+/// the application with no window is started now and each time the person signs in. It needs the
+/// entry point [`LISTEN`]. Off until it is asked for; ask the person, and say so in the settings.
+/// The other platforms receive by themselves, and take no notice.
+///
+/// # Errors
+///
+/// When the system refuses the setting, or the process cannot be started.
+pub fn receive_when_closed(on: bool) -> Result<(), PluginError> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return desktop::receive_when_closed(on);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = on;
+        Ok(())
+    }
+}
+
+/// The entry point named [`LISTEN`]: it receives until [`receive_when_closed`] is turned off or the
+/// address is given up, and leaves the messages to the application while that is open.
+///
+/// # Errors
+///
+/// When the application's folder cannot be written.
+pub fn listen(_: &frus::HeadlessContext) -> frus::anyhow::Result<()> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return desktop::listen();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Ok(())
+}
 
 /// A message from the server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +188,7 @@ pub struct Service {
 }
 
 /// What each platform's side answers.
-#[frus::plugin]
+#[frus::plugin(windows = desktop::handler, linux = desktop::handler)]
 pub trait PushApi {
     /// Your server's public key (VAPID), which [`token`] is made for in a browser and with
     /// UnifiedPush; set it before. Firebase has no use for it.
@@ -205,7 +265,7 @@ mod tests {
     }
 
     /// A platform with no side yet answers, and does not keep the application waiting.
-    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[test]
     fn a_platform_without_push_answers_an_error() {
         let error = pollster::block_on(token()).unwrap_err();

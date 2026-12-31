@@ -1,0 +1,960 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
+
+//! Windows and Linux (milestone 1055): the application keeps a connection to a UnifiedPush server
+//! of the developer's choosing, one that speaks as ntfy does. The address is a Web Push
+//! subscription, as a browser's.
+//!
+//! Two processes may listen: the application, and one with no window that [`listen`] runs for the
+//! time it is closed. The window holds a lock while it lives, and the other then leaves it every
+//! message.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::{prelude::BASE64_STANDARD, prelude::BASE64_URL_SAFE_NO_PAD as BASE64, Engine};
+use frus::plugin::{Answer, Emitter, Handler, PluginError};
+use frus::{log, Lifecycle, SystemNotification, WebSocket, WebSocketMessage, WebSocketOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::web_push::Keys;
+use crate::{Message, Notification, PushApi, Service, HEADLESS, LISTEN};
+
+const SERVICE: &str = "server";
+/// What is kept for the application until it asks: messages that came before it did.
+const WAITING: usize = 100;
+/// A connection that says nothing is asked whether it is there: the computer may have slept.
+const PING: Duration = Duration::from_secs(120);
+/// How often the listener looks at what the window changed.
+const WATCH: Duration = Duration::from_secs(10);
+const CONNECT: Duration = Duration::from_secs(15);
+const LONGEST_WAIT: Duration = Duration::from_secs(300);
+
+// --- What is kept on the disk ---
+
+/// The address this device has, and up to where its messages were read.
+#[derive(Clone, Serialize, Deserialize)]
+struct Address {
+    server: String,
+    topic: String,
+    own: String,
+    auth: String,
+    /// The time of the last message, in seconds, and the ids of those of that second.
+    since: i64,
+    seen: Vec<String>,
+}
+
+impl Address {
+    fn new(server: &str) -> Option<Self> {
+        const LETTERS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ab";
+        // What a server knows a UnifiedPush address by: `up` and twelve letters, no one's guess.
+        let mut random = [0; 12];
+        getrandom::fill(&mut random).ok()?;
+        let topic = random.map(|n| char::from(LETTERS[usize::from(n) % 64]));
+        let keys = Keys::new()?;
+        Some(Self {
+            server: server.to_owned(),
+            topic: format!("up{}", String::from_iter(topic)),
+            own: BASE64.encode(keys.own),
+            auth: BASE64.encode(keys.auth),
+            since: now(),
+            seen: Vec::new(),
+        })
+    }
+
+    fn keys(&self) -> Option<Keys> {
+        Some(Keys {
+            own: BASE64.decode(&self.own).ok()?.try_into().ok()?,
+            auth: BASE64.decode(&self.auth).ok()?.try_into().ok()?,
+        })
+    }
+
+    /// What the server that sends is given: a Web Push subscription.
+    fn token(&self) -> Option<String> {
+        let point = BASE64.encode(self.keys()?.point()?);
+        Some(
+            serde_json::json!({
+                "endpoint": format!("{}/{}?up=1", self.server, self.topic),
+                "keys": { "p256dh": point, "auth": self.auth },
+            })
+            .to_string(),
+        )
+    }
+
+    /// Where its messages come from, those missed first.
+    fn stream(&self) -> String {
+        let server = self.server.replacen("http", "ws", 1);
+        format!("{server}/{}/ws?since={}", self.topic, self.since)
+    }
+
+    /// Whether the message `id` of the time `at` is a new one; it no longer is afterwards.
+    fn take(&mut self, id: &str, at: i64) -> bool {
+        if at < self.since || self.seen.iter().any(|seen| seen == id) {
+            return false;
+        }
+        if at > self.since {
+            self.since = at;
+            self.seen.clear();
+        }
+        self.seen.push(id.to_owned());
+        true
+    }
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs() as i64)
+}
+
+/// The files of the application this keeps.
+#[derive(Clone)]
+struct Place(PathBuf);
+
+impl Place {
+    fn here() -> Result<Self, PluginError> {
+        frus::app_data_dir()
+            .map(Self)
+            .ok_or_else(|| failed("the application has no folder for its data"))
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(format!("frus-push{name}"))
+    }
+
+    fn address(&self) -> Option<Address> {
+        let text = std::fs::read(self.file(".json")).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    fn keep(&self, address: &Address) -> std::io::Result<()> {
+        whole(&self.file(".json"), &serde_json::to_vec(address)?)
+    }
+
+    /// Holds the lock `name`; `None` when another process does.
+    fn lock(&self, name: &str) -> std::io::Result<Option<File>> {
+        let mut options = OpenOptions::new();
+        let file = options.create(true).truncate(false).write(true);
+        let file = file.open(self.file(name))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(why)) => Err(why),
+        }
+    }
+}
+
+/// Writes a file at once: the other process reads the old one or the new one.
+fn whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let beside = path.with_extension(format!("{}.new", std::process::id()));
+    std::fs::write(&beside, bytes)?;
+    std::fs::rename(&beside, path)
+}
+
+fn failed(why: impl std::fmt::Display) -> PluginError {
+    PluginError::new("failed", why.to_string())
+}
+
+// --- What a server sends ---
+
+/// What ntfy says of each message.
+#[derive(Deserialize)]
+struct Line {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    time: i64,
+    event: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    encoding: String,
+}
+
+impl Line {
+    fn body(&self) -> Option<Vec<u8>> {
+        match self.encoding.as_str() {
+            "base64" => BASE64_STANDARD.decode(&self.message).ok(),
+            _ => Some(self.message.clone().into_bytes()),
+        }
+    }
+}
+
+/// The text a server sent. Anything but a JSON object is the data's `text`, as in a browser; `id`
+/// is the message's when it gives none.
+fn read(text: &[u8], id: &str) -> Message {
+    let all = String::from_utf8_lossy(text);
+    let Ok(Value::Object(from)) = serde_json::from_str(&all) else {
+        let text = (!all.is_empty()).then(|| ("text".to_owned(), all.into_owned()));
+        return Message {
+            id: Some(id.to_owned()),
+            data: text.into_iter().collect(),
+            ..Message::default()
+        };
+    };
+    let plain = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let text = |from: &serde_json::Map<String, Value>, key: &str| {
+        from.get(key).filter(|value| !value.is_null()).map(plain)
+    };
+    let shown = from.get("notification").and_then(Value::as_object);
+    let data = from.get("data").and_then(Value::as_object);
+    Message {
+        id: text(&from, "id").or_else(|| Some(id.to_owned())),
+        from: text(&from, "from"),
+        sent_at: from.get("sent_at").and_then(Value::as_i64),
+        collapse_key: text(&from, "collapse_key"),
+        notification: shown.map(|shown| Notification {
+            title: text(shown, "title"),
+            body: text(shown, "body"),
+            image: text(shown, "image"),
+        }),
+        data: data
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), plain(value)))
+            .collect(),
+    }
+}
+
+// --- The connection ---
+
+/// Who listens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Window,
+    Closed,
+}
+
+#[derive(Default)]
+struct Side {
+    server: Option<String>,
+    /// Counts the changes of address: a connection ends at the next.
+    turn: u64,
+    listening: bool,
+    socket: Option<Arc<WebSocket>>,
+    messages: Option<Emitter<Message>>,
+    opened: Option<Emitter<Message>>,
+    waiting: Vec<Message>,
+    waiting_opened: Vec<Message>,
+}
+
+static SIDE: OnceLock<Mutex<Side>> = OnceLock::new();
+static CHANGED: Condvar = Condvar::new();
+
+fn side() -> MutexGuard<'static, Side> {
+    let side = SIDE.get_or_init(Mutex::default);
+    side.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Ends the connection there is, and any wait for the next.
+fn turn(side: &mut Side) {
+    side.turn += 1;
+    if let Some(socket) = side.socket.take() {
+        socket.close();
+    }
+    CHANGED.notify_all();
+}
+
+/// Starts listening in the application's process, when it has an address and does not yet.
+fn start() {
+    let Ok(place) = Place::here() else { return };
+    // The listener's own process may ask for the token, from the `push` entry point: it is not
+    // the window for that.
+    if place.address().is_none() || LISTENER.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(why) = listener(&place) {
+        log::warn!("push: messages will not come while the application is closed: {why}");
+    }
+    let mut side = side();
+    if side.listening {
+        return;
+    }
+    let thread = std::thread::Builder::new().name("frus-push".into());
+    side.listening = thread
+        .spawn(move || {
+            // Held while the process lives: another one with no window then stays quiet.
+            static WINDOW: OnceLock<File> = OnceLock::new();
+            if WINDOW.get().is_none() {
+                match place.lock(".window") {
+                    Ok(Some(lock)) => drop(WINDOW.set(lock)),
+                    Ok(None) => {
+                        log::info!("push: another window of this application receives");
+                        return;
+                    }
+                    Err(why) => log::warn!("push: {why}"),
+                }
+            }
+            keep_listening(&place, Role::Window);
+        })
+        .is_ok();
+}
+
+/// Connects, and again each time the connection is lost, while this device has an address.
+fn keep_listening(place: &Place, role: Role) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        let turn = {
+            let mut side = side();
+            let kept = place.address().is_some() && (role == Role::Window || wanted(place));
+            if !kept {
+                side.listening = false;
+                return;
+            }
+            side.turn
+        };
+        match connection(place, role, turn) {
+            Ok(true) => wait = Duration::from_secs(1),
+            Ok(false) => {}
+            Err(why) => log::info!("push: {why}; again in {} s", wait.as_secs()),
+        }
+        let side = side();
+        if side.turn == turn {
+            // Not every device at once, when a server comes back.
+            let mut random = [0];
+            let _ = getrandom::fill(&mut random);
+            let some = wait.mul_f32(1.0 + f32::from(random[0]) / 512.0);
+            let _ = CHANGED.wait_timeout_while(side, some, |side| side.turn == turn);
+            wait = (wait * 2).min(LONGEST_WAIT);
+        }
+    }
+}
+
+/// One connection, until it ends: whether the server answered.
+fn connection(place: &Place, role: Role, turn: u64) -> Result<bool, String> {
+    let address = place.address().ok_or("no address")?;
+    let options = WebSocketOptions::new(address.stream())
+        .connect_timeout(CONNECT)
+        .ping_interval(PING);
+    let socket = pollster::block_on(options.connect()).map_err(|why| why.to_string())?;
+    let socket = Arc::new(socket);
+    {
+        let mut side = side();
+        if side.turn != turn {
+            return Ok(false);
+        }
+        side.socket = Some(socket.clone());
+    }
+    let mut answered = false;
+    while let Some(next) = pollster::block_on(socket.next()) {
+        let next = match next {
+            Ok(WebSocketMessage::Text(text)) => text,
+            Ok(_) => continue,
+            // A connection that worked and was cut is made again at once.
+            Err(why) if answered => {
+                log::debug!("push: {why}");
+                break;
+            }
+            Err(why) => return Err(why.to_string()),
+        };
+        answered = true;
+        if role == Role::Closed && !wanted(place) {
+            break;
+        }
+        // The window reads everything while it is there, and says up to where.
+        if role == Role::Closed && matches!(place.lock(".window"), Ok(None)) {
+            continue;
+        }
+        if side().turn != turn {
+            break;
+        }
+        if let Some(message) = taken(place, &address.topic, &next) {
+            deliver(place, role, message);
+        }
+    }
+    Ok(answered)
+}
+
+/// The message in a line of the server's, when it is one, new and for this device. It is noted
+/// before it is given: one that ends the application is not given to it for ever.
+fn taken(place: &Place, topic: &str, line: &str) -> Option<Message> {
+    let line: Line = serde_json::from_str(line).ok()?;
+    if line.event != "message" {
+        return None;
+    }
+    let mut address = place.address().filter(|address| address.topic == topic)?;
+    if !address.take(&line.id, line.time) {
+        return None;
+    }
+    if let Err(why) = place.keep(&address) {
+        log::warn!("push: {why}");
+    }
+    let Some(text) = line.body().and_then(|body| address.keys()?.open(&body)) else {
+        log::warn!("push: a message that was not written for this device is left out");
+        return None;
+    };
+    Some(read(&text, &line.id))
+}
+
+// --- Where a message goes ---
+
+#[derive(Debug, PartialEq, Eq)]
+enum Way {
+    Application,
+    Shown,
+    Headless,
+}
+
+fn way(message: &Message, now: Option<Lifecycle>) -> Way {
+    match (now, &message.notification) {
+        (Some(Lifecycle::Resumed), _) => Way::Application,
+        (_, Some(_)) => Way::Shown,
+        (_, None) => Way::Headless,
+    }
+}
+
+fn deliver(place: &Place, role: Role, message: Message) {
+    let now = match role {
+        Role::Window => frus::app_lifecycle(),
+        Role::Closed => None,
+    };
+    match way(&message, now) {
+        Way::Application => arrived(message),
+        Way::Shown => {
+            let place = place.clone();
+            let thread = std::thread::Builder::new().name("frus-push-shown".into());
+            let shown = thread.spawn(move || show(&place, role, message));
+            if let Err(why) = shown {
+                log::warn!("push: {why}");
+            }
+        }
+        Way::Headless => {
+            let input = serde_json::to_string(&message).unwrap_or_default();
+            match frus::run_headless(HEADLESS, Some(&input)) {
+                Err(frus::JobError::NoSuchEntry(_)) if role == Role::Window => arrived(message),
+                Err(why) => log::warn!("push: {why}"),
+                Ok(()) => {}
+            }
+        }
+    }
+}
+
+/// Shows the notification, and waits for what the person does with it.
+fn show(place: &Place, role: Role, message: Message) {
+    let shown = message.notification.clone().unwrap_or_default();
+    let notification = SystemNotification::new(shown.title.unwrap_or_default())
+        .body(shown.body.unwrap_or_default());
+    match notification.show() {
+        Ok(frus::NotificationResponse::Clicked) if role == Role::Window => {
+            let mut side = side();
+            match &side.opened {
+                Some(opened) if opened.is_open() => opened.emit(&message),
+                _ => later(&mut side.waiting_opened, message),
+            }
+        }
+        Ok(frus::NotificationResponse::Clicked) => {
+            let kept = serde_json::to_vec(&message)
+                .map_err(std::io::Error::other)
+                .and_then(|text| whole(&place.file("-opened.json"), &text));
+            let opened = kept
+                .and_then(|()| std::env::current_exe())
+                .and_then(|program| std::process::Command::new(program).spawn());
+            if let Err(why) = opened {
+                log::warn!("push: the application could not be opened: {why}");
+            }
+        }
+        Ok(_) => {}
+        Err(why) => log::warn!("push: {why}"),
+    }
+}
+
+fn arrived(message: Message) {
+    let mut side = side();
+    match &side.messages {
+        Some(messages) if messages.is_open() => messages.emit(&message),
+        _ => later(&mut side.waiting, message),
+    }
+}
+
+fn later(waiting: &mut Vec<Message>, message: Message) {
+    if waiting.len() == WAITING {
+        waiting.remove(0);
+    }
+    waiting.push(message);
+}
+
+// --- While the application is closed ---
+
+/// Whether [`receive_when_closed`] is on.
+fn wanted(place: &Place) -> bool {
+    place.file(".closed").exists()
+}
+
+/// The window is another process, and a quiet server wakes nobody: what the window changed — the
+/// address, or that nothing is wanted any more — is looked at now and then.
+fn watch(place: &Place) {
+    let now = || {
+        (
+            wanted(place),
+            place
+                .address()
+                .map(|address| (address.server, address.topic)),
+        )
+    };
+    let mut before = now();
+    while before.0 && before.1.is_some() {
+        std::thread::sleep(WATCH);
+        let after = now();
+        if after != before {
+            turn(&mut side());
+            before = after;
+        }
+    }
+}
+
+pub(crate) fn listen() -> frus::anyhow::Result<()> {
+    let place = Place::here()?;
+    // One is enough.
+    let Some(_alone) = place.lock(".listener")? else {
+        return Ok(());
+    };
+    let watched = place.clone();
+    std::thread::Builder::new()
+        .name("frus-push-watch".into())
+        .spawn(move || watch(&watched))?;
+    LISTENER.store(true, Ordering::Relaxed);
+    keep_listening(&place, Role::Closed);
+    Ok(())
+}
+
+/// This process is the listener.
+static LISTENER: AtomicBool = AtomicBool::new(false);
+
+/// Starts the listener, when it is wanted, has an address to listen at and does not run: before
+/// the first token there is none, and it may have been ended since the person signed in.
+fn listener(place: &Place) -> std::io::Result<()> {
+    if !wanted(place) || place.address().is_none() || place.lock(".listener")?.is_none() {
+        return Ok(());
+    }
+    let mut listener = std::process::Command::new(std::env::current_exe()?);
+    listener.args(["--frus-job", LISTEN]);
+    listener.stdin(std::process::Stdio::null());
+    listener.stdout(std::process::Stdio::null());
+    listener.stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console, and not ended with the one the application was started from.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        listener.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        listener.process_group(0);
+    }
+    let started = listener.spawn()?;
+    // Unix keeps a process that ended until the one that started it has asked.
+    #[cfg(unix)]
+    std::thread::Builder::new()
+        .name("frus-push-listener".into())
+        .spawn(move || {
+            let mut started = started;
+            started.wait()
+        })?;
+    #[cfg(windows)]
+    drop(started);
+    Ok(())
+}
+
+pub(crate) fn receive_when_closed(on: bool) -> Result<(), PluginError> {
+    let place = Place::here()?;
+    let program = std::env::current_exe().map_err(failed)?;
+    let mark = place.file(".closed");
+    if !on {
+        // The listener looks at the mark every few seconds ([`watch`]).
+        if mark.exists() {
+            std::fs::remove_file(&mark).map_err(failed)?;
+        }
+        return at_sign_in(&program, false).map_err(failed);
+    }
+    std::fs::write(&mark, []).map_err(failed)?;
+    at_sign_in(&program, true).map_err(failed)?;
+    listener(&place).map_err(failed)
+}
+
+/// Starts the listener when the person signs in, or no longer.
+#[cfg(windows)]
+fn at_sign_in(program: &Path, on: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    };
+
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
+    let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let name = program.file_stem().unwrap_or_default().to_string_lossy();
+    let name = wide(&format!("{name} (push)"));
+    // SAFETY: live wide strings that end with a NUL, and the size of the last in bytes.
+    let status = unsafe {
+        if on {
+            let line = wide(&format!("\"{}\" --frus-job {LISTEN}", program.display()));
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                path.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                line.as_ptr().cast(),
+                (line.len() * 2) as u32,
+            )
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, path.as_ptr(), name.as_ptr())
+        }
+    };
+    match status {
+        ERROR_SUCCESS => Ok(()),
+        ERROR_FILE_NOT_FOUND if !on => Ok(()),
+        status => Err(std::io::Error::from_raw_os_error(status as i32)),
+    }
+}
+
+/// Starts the listener when the person signs in, or no longer: a desktop file of theirs.
+#[cfg(target_os = "linux")]
+fn at_sign_in(program: &Path, on: bool) -> std::io::Result<()> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
+        .ok_or_else(|| std::io::Error::other("no folder for the person's settings"))?;
+    let folder = config.join("autostart");
+    let name = program.file_stem().unwrap_or_default().to_string_lossy();
+    let file = folder.join(format!("{name}-push.desktop"));
+    if !on {
+        return match std::fs::remove_file(file) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(&folder)?;
+    let line = in_quotes(&program.to_string_lossy());
+    std::fs::write(
+        file,
+        format!(
+            "[Desktop Entry]\nType=Application\nName={name} (push)\nNoDisplay=true\n\
+             Exec={line} --frus-job {LISTEN}\n"
+        ),
+    )
+}
+
+/// A path as a desktop file's `Exec` takes it: quoted, twice escaped, and `%` doubled.
+#[cfg(target_os = "linux")]
+fn in_quotes(path: &str) -> String {
+    let mut out = String::from("\"");
+    for letter in path.chars() {
+        match letter {
+            '\\' => out.push_str(r"\\\\"),
+            '"' | '`' | '$' => out.extend([r"\\", letter.encode_utf8(&mut [0; 4])]),
+            '%' => out.push_str("%%"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+// --- What the application asks ---
+
+pub(crate) fn set_server(url: &str) -> Result<(), PluginError> {
+    let server = url.trim_end_matches('/');
+    let host = server
+        .strip_prefix("https://")
+        .or_else(|| server.strip_prefix("http://"));
+    if host.is_none_or(|host| host.is_empty() || host.contains(['?', '#', ' '])) {
+        return Err(failed(format!("not the address of a server: {url}")));
+    }
+    side().server = Some(server.to_owned());
+    // The address it has was made for this one: receive from now on.
+    let known = Place::here()?.address();
+    if known.is_some_and(|known| known.server == server) {
+        start();
+    }
+    Ok(())
+}
+
+fn token() -> Result<String, PluginError> {
+    let place = Place::here()?;
+    let server = side().server.clone().ok_or_else(|| {
+        PluginError::new(
+            "not_configured",
+            "no server to receive from: call frus_push::set_server first",
+        )
+    })?;
+    if let Some(known) = place.address().filter(|known| known.server == server) {
+        start();
+        return known
+            .token()
+            .ok_or_else(|| failed("the address is damaged"));
+    }
+    let new = Address::new(&server).ok_or_else(|| failed("no random numbers"))?;
+    // Tried before it is given: an address that leads nowhere would be sent to for nothing.
+    let options = WebSocketOptions::new(new.stream()).connect_timeout(CONNECT);
+    let unreachable = |why: String| PluginError::new("service_unavailable", why);
+    let socket = pollster::block_on(options.connect())
+        .map_err(|why| unreachable(format!("{server} does not answer: {why}")))?;
+    socket.close();
+    place.keep(&new).map_err(failed)?;
+    turn(&mut side());
+    start();
+    let token = new.token().ok_or_else(|| failed("no key could be made"))?;
+    if let Some(changes) = TOKENS.lock().ok().and_then(|tokens| tokens.clone()) {
+        changes.emit(&token);
+    }
+    Ok(token)
+}
+
+static TOKENS: Mutex<Option<Emitter<String>>> = Mutex::new(None);
+
+/// Answers from a thread: these wait for the network and the disk.
+fn off<T: Serialize + Send + 'static>(
+    answer: Answer<T>,
+    work: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
+) {
+    let thread = std::thread::Builder::new().name("frus-push-asks".into());
+    let _ = thread.spawn(move || match work() {
+        Ok(value) => answer.ok(&value),
+        Err(why) => answer.error(why),
+    });
+}
+
+struct Desktop;
+
+impl PushApi for Desktop {
+    fn set_web_key(&self, _key: String, answer: Answer<()>) {
+        // ntfy takes messages under any key.
+        answer.ok(&());
+    }
+
+    fn services(&self, answer: Answer<Vec<Service>>) {
+        let server = side().server.clone();
+        let all: Vec<Service> = server
+            .into_iter()
+            .map(|server| Service {
+                id: SERVICE.into(),
+                name: server.split_once("://").map_or("", |(_, host)| host).into(),
+            })
+            .collect();
+        answer.ok(&all);
+    }
+
+    fn use_service(&self, id: Option<String>, answer: Answer<()>) {
+        match id.as_deref() {
+            None | Some(SERVICE) => answer.ok(&()),
+            Some(id) => answer.error(PluginError::new(
+                PluginError::UNSUPPORTED,
+                format!("this device has no service {id:?}"),
+            )),
+        }
+    }
+
+    fn token(&self, answer: Answer<String>) {
+        off(answer, token);
+    }
+
+    fn delete_token(&self, answer: Answer<()>) {
+        off(answer, || {
+            let address = Place::here()?.file(".json");
+            if address.exists() {
+                std::fs::remove_file(address).map_err(failed)?;
+            }
+            turn(&mut side());
+            Ok(())
+        });
+    }
+
+    fn subscribe(&self, _topic: String, answer: Answer<()>) {
+        answer.error(no_topics());
+    }
+
+    fn unsubscribe(&self, _topic: String, answer: Answer<()>) {
+        answer.error(no_topics());
+    }
+
+    fn dismiss(&self, _collapse_key: String, answer: Answer<()>) {
+        answer.error(PluginError::new(
+            PluginError::UNSUPPORTED,
+            "a notification of the desktop's is taken away by the person",
+        ));
+    }
+
+    fn listen_messages(&self, events: Emitter<Message>) {
+        {
+            let mut side = side();
+            for message in side.waiting.drain(..) {
+                events.emit(&message);
+            }
+            side.messages = Some(events);
+        }
+        start();
+    }
+
+    fn listen_opened(&self, events: Emitter<Message>) {
+        // The one whose notification was clicked with the application closed.
+        let kept = Place::here().ok().and_then(|place| {
+            let file = place.file("-opened.json");
+            let text = std::fs::read(&file).ok()?;
+            let _ = std::fs::remove_file(file);
+            serde_json::from_slice::<Message>(&text).ok()
+        });
+        let mut side = side();
+        for message in kept.into_iter().chain(side.waiting_opened.drain(..)) {
+            events.emit(&message);
+        }
+        side.opened = Some(events);
+    }
+
+    fn listen_token_changes(&self, events: Emitter<String>) {
+        if let Ok(mut tokens) = TOKENS.lock() {
+            *tokens = Some(events);
+        }
+    }
+}
+
+fn no_topics() -> PluginError {
+    PluginError::new(PluginError::UNSUPPORTED, "only Firebase has topics")
+}
+
+/// What `PLUGIN` is given.
+pub(crate) fn handler() -> Box<dyn Handler> {
+    Box::new(Desktop.into_handler())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(name: &str) -> Place {
+        let folder = std::env::temp_dir().join(format!("frus-push-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Place(folder)
+    }
+
+    #[test]
+    fn an_address_is_a_subscription_kept_from_one_start_to_the_next() {
+        let place = place("address");
+        assert!(place.address().is_none());
+        let made = Address::new("https://push.example.com/ntfy").unwrap();
+        place.keep(&made).unwrap();
+        let kept = place.address().unwrap();
+        assert_eq!(kept.token(), made.token());
+        let token: Value = serde_json::from_str(&kept.token().unwrap()).unwrap();
+        let endpoint = token["endpoint"].as_str().unwrap();
+        let topic = endpoint.strip_prefix("https://push.example.com/ntfy/up");
+        assert_eq!(topic.unwrap().len(), 12 + "?up=1".len(), "{endpoint}");
+        let key = BASE64.decode(token["keys"]["p256dh"].as_str().unwrap());
+        assert_eq!(key.unwrap().len(), 65);
+        let stream = kept.stream();
+        assert!(
+            stream.starts_with("wss://push.example.com/ntfy/up"),
+            "{stream}"
+        );
+        let near = Address::new("http://192.168.1.2:80").unwrap().stream();
+        assert!(near.starts_with("ws://192.168.1.2:80/up"), "{near}");
+        std::fs::remove_dir_all(place.0).unwrap();
+    }
+
+    /// The server sends again those of the second it is asked from.
+    #[test]
+    fn a_message_is_taken_once() {
+        let mut address = Address::new("https://push.example.com").unwrap();
+        let at = address.since;
+        assert!(address.take("a", at));
+        assert!(address.take("b", at));
+        assert!(!address.take("a", at));
+        assert!(address.take("c", at + 5));
+        assert!(!address.take("b", at));
+        assert!(!address.take("c", at + 5));
+        assert!(address.take("d", at + 5));
+    }
+
+    #[test]
+    fn what_is_not_for_this_device_is_left_out() {
+        let place = place("others");
+        let address = Address::new("https://push.example.com").unwrap();
+        place.keep(&address).unwrap();
+        let line = |event: &str| {
+            format!(
+                r#"{{"id":"x","time":{},"event":"{event}","message":"hi"}}"#,
+                address.since
+            )
+        };
+        assert!(taken(&place, &address.topic, &line("open")).is_none());
+        assert!(place.address().unwrap().seen.is_empty());
+        assert!(taken(&place, "another", &line("message")).is_none());
+        // In the clear: anyone who knows the address could have written it.
+        assert!(taken(&place, &address.topic, &line("message")).is_none());
+        assert_eq!(place.address().unwrap().seen, ["x"]);
+        assert!(taken(&place, &address.topic, "not a line").is_none());
+        std::fs::remove_dir_all(place.0).unwrap();
+    }
+
+    #[test]
+    fn a_message_is_what_the_server_wrote() {
+        let sent = br#"{"notification":{"title":"Ana","body":null},"sent_at":12,
+            "data":{"conversation":42,"text":"hi"},"collapse_key":"c"}"#;
+        let message = read(sent, "m1");
+        assert_eq!(message.id.as_deref(), Some("m1"));
+        assert_eq!(message.sent_at, Some(12));
+        assert_eq!(message.collapse_key.as_deref(), Some("c"));
+        assert_eq!(message.data["conversation"], "42");
+        let shown = message.notification.unwrap();
+        assert_eq!((shown.title.as_deref(), shown.body), (Some("Ana"), None));
+        assert_eq!(read(b"plain", "m2").data["text"], "plain");
+        assert_eq!(read(b"[1]", "m3").data["text"], "[1]");
+        assert!(read(b"", "m4").data.is_empty());
+    }
+
+    #[test]
+    fn a_message_goes_where_the_person_is() {
+        let shown = read(br#"{"notification":{"title":"T"}}"#, "a");
+        let data = read(br#"{"data":{"a":"b"}}"#, "b");
+        let front = Some(Lifecycle::Resumed);
+        assert_eq!(way(&shown, front), Way::Application);
+        assert_eq!(way(&data, front), Way::Application);
+        for behind in [Some(Lifecycle::Inactive), Some(Lifecycle::Paused), None] {
+            assert_eq!(way(&shown, behind), Way::Shown);
+            assert_eq!(way(&data, behind), Way::Headless);
+        }
+    }
+
+    #[test]
+    fn a_server_is_an_address_of_the_web() {
+        for wrong in [
+            "",
+            "push.example.com",
+            "ftp://a",
+            "https://",
+            "https://a b",
+            "https://a?b",
+        ] {
+            assert_eq!(set_server(wrong).unwrap_err().code, "failed", "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_lock_is_held_by_one() {
+        let place = place("lock");
+        let held = place.lock(".window").unwrap();
+        assert!(held.is_some());
+        assert!(place.lock(".window").unwrap().is_none());
+        assert!(place.lock(".listener").unwrap().is_some());
+        drop(held);
+        assert!(place.lock(".window").unwrap().is_some());
+        std::fs::remove_dir_all(place.0).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_s_path_is_quoted() {
+        assert_eq!(in_quotes("/opt/My App/a"), "\"/opt/My App/a\"");
+        assert_eq!(in_quotes("/a$b%c"), r#""/a\\$b%%c""#);
+    }
+}

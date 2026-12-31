@@ -32,6 +32,33 @@ pub enum Lifecycle {
     Detached,
 }
 
+/// Where the application is, as its window last said (milestone 1055): 0 before there is one.
+static NOW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Where the application is, from any thread: what a message that arrives is shown by. `None`
+/// while it has no window, as in a headless entry point. [`Application::on_lifecycle`] hears of
+/// each change.
+pub fn app_lifecycle() -> Option<Lifecycle> {
+    match NOW.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(Lifecycle::Resumed),
+        2 => Some(Lifecycle::Inactive),
+        3 => Some(Lifecycle::Paused),
+        4 => Some(Lifecycle::Detached),
+        _ => None,
+    }
+}
+
+/// Records it, for [`app_lifecycle`].
+pub(crate) fn lifecycle_is(state: Lifecycle) {
+    let number = match state {
+        Lifecycle::Resumed => 1,
+        Lifecycle::Inactive => 2,
+        Lifecycle::Paused => 3,
+        Lifecycle::Detached => 4,
+    };
+    NOW.store(number, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// How a location is written in a browser's address bar — see [`Application::location`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum LocationStrategy {

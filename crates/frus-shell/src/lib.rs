@@ -435,7 +435,7 @@ pub use app::testing;
 #[cfg(any(test, feature = "testing"))]
 mod tester;
 pub use app::App;
-pub use application::{Application, Lifecycle, LocationStrategy};
+pub use application::{app_lifecycle, Application, Lifecycle, LocationStrategy};
 #[doc(hidden)]
 pub use build_info::{__BuildInfo, __register_build};
 pub use build_info::{app_version, build_mode, flavor, AppVersion, BuildMode};

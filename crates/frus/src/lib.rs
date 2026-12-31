@@ -144,8 +144,9 @@ pub use frus_widgets::*;
 // Framework layer: the [`Application`] trait and its companions (effects, subscriptions,
 // lifecycle).
 pub use frus_shell::{
-    app_data_dir, AppIcon, Application, Command, FrusApp, GlobalShortcut, Lifecycle, RemoteData,
-    Subscription, Taskbar, TaskbarProgress, Tray, Window, WindowKind, DECORATIVE_FRAME_RATE,
+    app_data_dir, app_lifecycle, AppIcon, Application, Command, FrusApp, GlobalShortcut, Lifecycle,
+    RemoteData, Subscription, Taskbar, TaskbarProgress, Tray, Window, WindowKind,
+    DECORATIVE_FRAME_RATE,
 };
 
 // Headless entry points and the jobs that run them with no window (milestone 828).
