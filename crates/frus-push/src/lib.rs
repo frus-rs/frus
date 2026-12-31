@@ -67,6 +67,8 @@
 #![deny(missing_docs)]
 
 #[cfg(any(windows, target_os = "linux"))]
+mod access;
+#[cfg(any(windows, target_os = "linux"))]
 mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 mod web_push;
@@ -99,13 +101,74 @@ pub const LISTEN: &str = "push-listen";
 ///
 /// # Errors
 ///
-/// When `url` is not the address of a server (`https://push.example.com`).
+/// When `url` is not the address of a server (`https://push.example.com`), or holds a name and a
+/// password: those are for [`set_server_access`].
 pub fn set_server(url: &str) -> Result<(), PluginError> {
     #[cfg(any(windows, target_os = "linux"))]
     return desktop::set_server(url);
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = url;
+        Ok(())
+    }
+}
+
+/// What a push server asks for before it gives a device its messages: see [`set_server_access`].
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ServerAccess {
+    /// An access token, such as ntfy's (`tk_…`).
+    Token(String),
+    /// A name and a password.
+    Password {
+        /// The person's name on the server.
+        user: String,
+        /// Their password.
+        password: String,
+    },
+    /// Headers of your own, each with its value, for a server behind something that asks for them.
+    Headers(Vec<(String, String)>),
+}
+
+/// Without the secrets: it may end up in a log.
+impl std::fmt::Debug for ServerAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Token(_) => f.write_str("Token(…)"),
+            Self::Password { user, .. } => write!(f, "Password {{ user: {user:?}, … }}"),
+            Self::Headers(headers) => {
+                let names = headers.iter().map(|(name, _)| name);
+                f.write_str("Headers ")?;
+                f.debug_set().entries(names).finish()
+            }
+        }
+    }
+}
+
+/// Shows the server named with [`set_server`], and no other, that this device may read its
+/// messages. Call it before the first [`token`], and again when the access changes, after a new
+/// sign-in for example; `None` forgets it, at sign-out.
+///
+/// The system's secure store keeps it (the Credential Manager of Windows, the desktop's keyring on
+/// Linux) from one start to the next, and for the time the application is closed. Without a
+/// keyring it lasts until the application ends, and a warning says so. The other platforms take no
+/// notice.
+///
+/// Give each person an access of their own, made by your server: one written in the application can
+/// be read by anyone who has it.
+///
+/// When the server refuses, [`token`] answers the error `access_refused`.
+///
+/// # Errors
+///
+/// `not_configured` without [`set_server`] first, and `failed` for an access that cannot be one, or
+/// one that could not be forgotten.
+pub async fn set_server_access(access: Option<ServerAccess>) -> Result<(), PluginError> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return desktop::set_server_access(access).await;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = access;
         Ok(())
     }
 }
@@ -244,6 +307,8 @@ pub trait PushApi {
     ///
     /// In a browser and with UnifiedPush the token is the subscription as JSON. `choose_service`
     /// says that several UnifiedPush applications are there and none is the default one.
+    /// `access_refused` says that the server named with [`set_server`] wants an access, or no
+    /// longer takes the one it has: see [`set_server_access`].
     ///
     /// A browser asks the person for permission here, some only after a click.
     async fn token() -> String;

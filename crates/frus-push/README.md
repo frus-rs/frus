@@ -26,7 +26,8 @@ before anything else: `frus_push::set_web_key(key).await?`.
 while it is closed, in an MSIX package too. Messages are encrypted for the device, as with Web Push.
 
 **Windows and Linux, with no account:** run a server such as [ntfy](https://ntfy.sh), and name it before anything
-else: `frus_push::set_server("https://push.example.com")?`. `receive_when_closed(true)` receives
+else: `frus_push::set_server("https://push.example.com")?`. A server that asks who reads is given a
+token, a password or headers with `set_server_access`. `receive_when_closed(true)` receives
 while the application is closed too.
 
 ```rust,ignore
