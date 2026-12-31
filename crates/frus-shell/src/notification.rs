@@ -39,10 +39,12 @@
 //!
 //! - **Windows**: a toast. The system needs to know the sender, so the first notification
 //!   records the application under the current user (`HKCU\Software\Classes\AppUserModelId`,
-//!   one key named after the program, with its name and an icon kept in its cache folder). A
-//!   click on the toast while it is on the screen comes back; one in the notification centre
-//!   later does not, as nothing is registered to start the program again. In an MSIX package
-//!   the system has the name and the icon already, and nothing is recorded.
+//!   one key named after the program, with its name and an icon kept in its cache folder, and
+//!   one under `CLSID` with the program to start for a click). A toast that left the screen
+//!   waits in the notification centre, and [`show`](SystemNotification::show) waits with it: it
+//!   answers when the person clicks it or takes it away, or for the oldest of twenty. With the
+//!   application closed, a click opens it again (milestone 1058). In an MSIX package the
+//!   manifest says all this, and nothing is recorded.
 //! - **macOS**: the system's notifications, as the application's bundle. A program run
 //!   outside a bundle is shown as the Finder, which is how macOS attributes it.
 //! - **Linux**: the desktop's notification server, over D-Bus; with no server running,
@@ -194,23 +196,21 @@ impl SystemNotification {
     /// Shows it through the desktop's library, and brings the window forward on a click.
     #[cfg(desktop)]
     fn show_desktop(&self) -> Result<NotificationResponse, NotificationError> {
-        let error = |e: notify_rust::error::Error| NotificationError(e.to_string());
-        let mut answer = NotificationResponse::Closed;
         #[cfg(windows)]
-        if windows::packaged().is_some() {
-            answer = windows::toast(self, true)?;
-            if answer == NotificationResponse::Clicked {
-                raise();
-            }
-            return Ok(answer);
-        }
-        self.native()
-            .show()
-            .map_err(error)?
-            .wait_for_response(|platform: &notify_rust::NotificationResponse| {
-                answer = response(platform);
-            })
-            .map_err(error)?;
+        let answer = crate::notification_windows::show(self)?;
+        #[cfg(not(windows))]
+        let answer = {
+            let error = |e: notify_rust::error::Error| NotificationError(e.to_string());
+            let mut answer = NotificationResponse::Closed;
+            self.native()
+                .show()
+                .map_err(error)?
+                .wait_for_response(|platform: &notify_rust::NotificationResponse| {
+                    answer = response(platform);
+                })
+                .map_err(error)?;
+            answer
+        };
         if answer == NotificationResponse::Clicked {
             raise();
         }
@@ -222,17 +222,25 @@ impl SystemNotification {
     #[cfg(desktop)]
     pub(crate) fn post_desktop(&self) -> Result<(), NotificationError> {
         #[cfg(windows)]
-        if windows::packaged().is_some() {
-            return windows::toast(self, false).map(drop);
-        }
+        return crate::notification_windows::post(self, "");
+        #[cfg(not(windows))]
         self.native()
             .show()
             .map(drop)
             .map_err(|e| NotificationError(e.to_string()))
     }
 
+    /// Shows it without waiting (milestone 1058). A click, at once or later, brings the window or
+    /// starts the application, and gives `key` to
+    /// [`__notification_clicks`](crate::__notification_clicks). What `frus-push` is built on.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn __post(&self, key: &str) -> Result<(), NotificationError> {
+        crate::notification_windows::post(self, key)
+    }
+
     /// The notification, for the desktop's library.
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(windows)))]
     fn native(&self) -> notify_rust::Notification {
         let sender = sender();
         let mut native = notify_rust::Notification::new();
@@ -249,10 +257,6 @@ impl SystemNotification {
         #[cfg(all(unix, not(target_os = "macos")))]
         if self.silent {
             native.hint(notify_rust::Hint::SuppressSound(true));
-        }
-        #[cfg(windows)]
-        if let Some(id) = sender.as_ref().and_then(windows::registered) {
-            native.app_id(&id);
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -305,7 +309,7 @@ pub(crate) fn left_the_shade(recorded: Option<&str>) -> NotificationResponse {
 
 /// What the person did, from what the system reported: a marked action is a button, a close is a
 /// close, and anything else a click on the notification.
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 fn response(platform: &notify_rust::NotificationResponse) -> NotificationResponse {
     use notify_rust::NotificationResponse as Platform;
     match platform {
@@ -317,13 +321,11 @@ fn response(platform: &notify_rust::NotificationResponse) -> NotificationRespons
 
 /// The sound named for a notification: the system's own, or none when it is `silent`. Linux
 /// names none either way — its notification server plays its own, and is told to keep quiet by
-/// a hint — while left unnamed, a Windows toast is silent and a macOS one too.
-#[cfg(desktop)]
+/// a hint — while left unnamed, a macOS one is silent.
+#[cfg(all(desktop, not(windows)))]
 fn sound(silent: bool) -> Option<&'static str> {
-    if silent || cfg!(not(any(windows, target_os = "macos"))) {
+    if silent || cfg!(not(target_os = "macos")) {
         None
-    } else if cfg!(windows) {
-        Some("Default")
     } else {
         Some("NSUserNotificationDefaultSoundName")
     }
@@ -332,10 +334,10 @@ fn sound(silent: bool) -> Option<&'static str> {
 /// Who sends the notifications: the application, as its window presents it.
 #[cfg(desktop)]
 #[derive(Clone, Debug)]
-struct Sender {
+pub(crate) struct Sender {
     /// The window's title. macOS names the sender from the bundle instead.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    name: String,
+    pub(crate) name: String,
     /// The application's icon, as a PNG.
     icon: Option<Vec<u8>>,
 }
@@ -345,7 +347,7 @@ struct Sender {
 impl Sender {
     /// The icon written to the application's cache folder, where the system can read it; `None`
     /// without an icon or a cache folder.
-    fn icon_file(&self) -> Option<PathBuf> {
+    pub(crate) fn icon_file(&self) -> Option<PathBuf> {
         whole(&folder()?.join(ICON), self.icon.as_deref()?)
     }
 
@@ -403,7 +405,7 @@ fn whole(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
 /// Who sends a notification now: the window's application or, with no window, what the last
 /// one kept.
 #[cfg(desktop)]
-fn sender() -> Option<Sender> {
+pub(crate) fn sender() -> Option<Sender> {
     if let Some(sender) = SENDER.lock().ok()?.clone() {
         return Some(sender);
     }
@@ -424,7 +426,7 @@ static WINDOW: Mutex<Weak<Window>> = Mutex::new(Weak::new());
 /// and send its interface no message (milestone 1055). Called from the thread that waited for
 /// the click, never the interface's, which does what is asked here.
 #[cfg(desktop)]
-fn raise() {
+pub(crate) fn raise() {
     let Some(window) = WINDOW.lock().ok().and_then(|window| window.upgrade()) else {
         return;
     };
@@ -437,6 +439,12 @@ fn raise() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     window.focus_window();
+}
+
+/// Whether this process has the application's window.
+#[cfg(windows)]
+pub(crate) fn has_window() -> bool {
+    WINDOW.lock().is_ok_and(|window| window.upgrade().is_some())
 }
 
 /// The application's window exists: notifications are sent under its title and icon.
@@ -458,201 +466,8 @@ pub(crate) fn window_made(window: &Arc<Window>, title: &str, icon: Option<&[u8]>
     if let Ok(mut slot) = SENDER.lock() {
         *slot = Some(sender);
     }
-}
-
-/// The sender's identity on Windows, which a toast cannot be shown without.
-#[cfg(windows)]
-mod windows {
-    use std::sync::OnceLock;
-
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
-
-    use super::{NotificationError, NotificationResponse, Sender, SystemNotification};
-
-    /// Shows a notification of a program in a package (milestone 1057), under the name and icon
-    /// Windows has of it; `wait` is until the person clicks it or it goes away.
-    ///
-    /// The library the others go through has no `activationType`, and without it Windows starts
-    /// the program once more for a click, beside the process that waits for it.
-    pub(super) fn toast(
-        notification: &SystemNotification,
-        wait: bool,
-    ) -> Result<NotificationResponse, NotificationError> {
-        let failed = |why: ::windows::core::Error| NotificationError(why.to_string());
-        let (sender, answers) = std::sync::mpsc::channel();
-        let shown = show(&toast_xml(notification), sender).map_err(failed)?;
-        let answer = if wait {
-            answers.recv().ok()
-        } else {
-            // Windows takes it on a thread of its own, and the process may be about to end.
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            None
-        };
-        drop(shown);
-        Ok(answer.unwrap_or(NotificationResponse::Closed))
-    }
-
-    /// The toast: dropped, it is no longer listened to.
-    fn show(
-        xml: &str,
-        answers: std::sync::mpsc::Sender<NotificationResponse>,
-    ) -> ::windows::core::Result<::windows::UI::Notifications::ToastNotification> {
-        use ::windows::core::{IInspectable, Interface, Ref, HSTRING};
-        use ::windows::Data::Xml::Dom::XmlDocument;
-        use ::windows::Foundation::TypedEventHandler;
-        use ::windows::UI::Notifications::{
-            ToastActivatedEventArgs, ToastDismissedEventArgs, ToastNotification,
-            ToastNotificationManager,
-        };
-
-        let document = XmlDocument::new()?;
-        document.LoadXml(&HSTRING::from(xml))?;
-        let toast = ToastNotification::CreateToastNotification(&document)?;
-        let gone = answers.clone();
-        toast.Activated(&TypedEventHandler::new(
-            move |_, event: Ref<IInspectable>| {
-                let button = event
-                    .as_ref()
-                    .and_then(|event| event.cast::<ToastActivatedEventArgs>().ok())
-                    .and_then(|event| event.Arguments().ok())
-                    .and_then(|argument| super::button(&argument.to_string_lossy()));
-                let _ = answers.send(button.unwrap_or(NotificationResponse::Clicked));
-                Ok(())
-            },
-        ))?;
-        toast.Dismissed(&TypedEventHandler::new(
-            move |_, _: Ref<ToastDismissedEventArgs>| {
-                let _ = gone.send(NotificationResponse::Closed);
-                Ok(())
-            },
-        ))?;
-        ToastNotificationManager::CreateToastNotifier()?.Show(&toast)?;
-        Ok(toast)
-    }
-
-    /// What Windows is told to show.
-    pub(super) fn toast_xml(notification: &SystemNotification) -> String {
-        let text = |text: &str| {
-            // XML has no way to write the other control characters.
-            text.replace(|c: char| c.is_control() && !"\t\n\r".contains(c), "")
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-        };
-        let image = notification.image.as_ref().map_or(String::new(), |image| {
-            format!(
-                r#"<image src="file:///{}"/>"#,
-                text(&image.to_string_lossy())
-            )
-        });
-        let buttons: String = notification
-            .buttons
-            .iter()
-            .map(|(id, label)| {
-                format!(
-                    r#"<action content="{}" arguments="{}{}" activationType="background"/>"#,
-                    text(label),
-                    super::BUTTON,
-                    text(id)
-                )
-            })
-            .collect();
-        let silent = if notification.silent {
-            r#"<audio silent="true"/>"#
-        } else {
-            ""
-        };
-        format!(
-            "<toast activationType=\"background\"><visual><binding template=\"ToastGeneric\">\
-             {image}<text>{}</text><text>{}</text></binding></visual>\
-             <actions>{buttons}</actions>{silent}</toast>",
-            text(&notification.title),
-            text(&notification.body)
-        )
-    }
-
-    /// The application's identity, recorded under the current user the first time it is
-    /// needed in this run; `None` when it could not be.
-    pub(super) fn registered(sender: &Sender) -> Option<String> {
-        static ID: OnceLock<Option<String>> = OnceLock::new();
-        ID.get_or_init(|| {
-            let exe = std::env::current_exe().ok()?;
-            let id = app_id(&exe.file_stem()?.to_string_lossy());
-            let icon = sender.icon_file();
-            let mut values = vec![("DisplayName", sender.name.clone())];
-            if let Some(icon) = icon {
-                values.push(("IconUri", icon.to_string_lossy().into_owned()));
-            }
-            match write(&format!(r"Software\Classes\AppUserModelId\{id}"), &values) {
-                Ok(()) => Some(id),
-                Err(status) => {
-                    log::warn!("notifications: could not record the application ({status})");
-                    None
-                }
-            }
-        })
-        .clone()
-    }
-
-    /// The identity the package of this process gives it; `None` outside of a package.
-    pub(super) fn packaged() -> Option<String> {
-        use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId;
-
-        // `APPLICATION_USER_MODEL_ID_MAX_LENGTH`, its NUL included.
-        let mut id = [0_u16; 130];
-        let mut length = id.len() as u32;
-        // SAFETY: a live buffer of the length given, which the call sets to what it wrote.
-        let status = unsafe { GetCurrentApplicationUserModelId(&mut length, id.as_mut_ptr()) };
-        (status == ERROR_SUCCESS)
-            .then(|| String::from_utf16_lossy(&id[..(length as usize).saturating_sub(1)]))
-    }
-
-    /// The identity a program is recorded under: `frus.app.` and its name, kept to the
-    /// characters such an identity may hold.
-    pub(super) fn app_id(program: &str) -> String {
-        let name: String = program
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .take(100)
-            .collect();
-        format!("frus.app.{name}")
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(Some(0)).collect()
-    }
-
-    /// Writes `values` as strings under `HKEY_CURRENT_USER\path`, creating the key.
-    fn write(path: &str, values: &[(&str, String)]) -> Result<(), u32> {
-        let path = wide(path);
-        for (name, value) in values {
-            let data = wide(value);
-            // SAFETY: the key, name and data are live, NUL-terminated wide strings, and the
-            // size is the data's in bytes, its NUL included.
-            let status = unsafe {
-                RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    path.as_ptr(),
-                    wide(name).as_ptr(),
-                    REG_SZ,
-                    data.as_ptr().cast(),
-                    (data.len() * 2) as u32,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return Err(status);
-            }
-        }
-        Ok(())
-    }
+    #[cfg(windows)]
+    crate::notification_windows::window_made();
 }
 
 #[cfg(all(test, desktop))]
@@ -718,6 +533,7 @@ mod tests {
     /// **A close is a close, a marked action a button, and anything else a click**: the
     /// notification itself, Linux's `default` action and a reply are all the person acting on
     /// the notification.
+    #[cfg(not(windows))]
     #[test]
     fn what_the_system_reports_is_read() {
         use notify_rust::{CloseReason, NotificationResponse as Platform};
@@ -781,60 +597,17 @@ mod tests {
         assert_eq!(left_the_shade(Some("other")), NotificationResponse::Closed);
     }
 
-    /// **A notification makes the system's sound unless it is silent**: named on Windows and
-    /// macOS, where an unnamed one is silent, and left to the server on Linux.
+    /// **A notification makes the system's sound unless it is silent**: named on macOS,
+    /// where an unnamed one is silent, and left to the server on Linux.
+    #[cfg(not(windows))]
     #[test]
     fn the_systems_sound_unless_silent() {
         assert_eq!(sound(true), None);
-        let expected = if cfg!(windows) {
-            Some("Default")
-        } else if cfg!(target_os = "macos") {
+        let expected = if cfg!(target_os = "macos") {
             Some("NSUserNotificationDefaultSoundName")
         } else {
             None
         };
         assert_eq!(sound(false), expected);
-    }
-
-    /// **A packaged program's toast is Windows' own XML**: whatever the text holds, and with the
-    /// clicks left to the process that waits for them.
-    #[cfg(windows)]
-    #[test]
-    fn a_toast_is_xml_whatever_it_says() {
-        use ::windows::core::HSTRING;
-        use ::windows::Data::Xml::Dom::XmlDocument;
-
-        let notification = SystemNotification::new("a < b & \"c\"\u{1}")
-            .body("été\n]]>")
-            .button("yes\"", "Yes & no")
-            .image("C:/a & b.png")
-            .silent();
-        let document = XmlDocument::new().unwrap();
-        document
-            .LoadXml(&HSTRING::from(windows::toast_xml(&notification)))
-            .unwrap();
-        let find = |path: &str| {
-            let node = document.SelectSingleNode(&HSTRING::from(path)).unwrap();
-            node.InnerText().unwrap().to_string_lossy()
-        };
-        assert_eq!(find("/toast/@activationType"), "background");
-        assert_eq!(find("//text[1]"), "a < b & \"c\"");
-        assert_eq!(find("//text[2]"), "été\n]]>");
-        assert_eq!(find("//image/@src"), "file:///C:/a & b.png");
-        assert_eq!(find("//action/@content"), "Yes & no");
-        assert_eq!(find("//action/@arguments"), "button:yes\"");
-        assert_eq!(find("//action/@activationType"), "background");
-        assert_eq!(find("//audio/@silent"), "true");
-    }
-
-    /// **The Windows identity holds only what one may**: the program's name, with anything
-    /// else made a dash, under the framework's prefix.
-    #[cfg(windows)]
-    #[test]
-    fn the_identity_is_the_programs_name() {
-        assert_eq!(windows::packaged(), None, "tests are not in a package");
-        assert_eq!(windows::app_id("frus-demo"), "frus.app.frus-demo");
-        assert_eq!(windows::app_id("my app.v2"), "frus.app.my-app-v2");
-        assert_eq!(windows::app_id(&"x".repeat(300)).len(), 109);
     }
 }

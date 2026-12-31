@@ -184,6 +184,8 @@ mod nfc_web;
 mod notification;
 #[cfg(all(web, feature = "notifications"))]
 mod notification_web;
+#[cfg(all(windows, feature = "notifications"))]
+mod notification_windows;
 mod open_url;
 // Calling the platform yourself: JNI on Android, web-sys on the web (milestone 839).
 #[cfg(test)]
@@ -480,6 +482,9 @@ pub use icon::AppIcon;
 pub use link::{link_among, location_of_link};
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 pub use notification::{NotificationError, NotificationResponse, SystemNotification};
+#[cfg(all(windows, feature = "notifications"))]
+#[doc(hidden)]
+pub use notification_windows::__notification_clicks;
 pub use open_url::{open_url, OpenUrlError};
 pub use pacing::DECORATIVE_FRAME_RATE;
 pub use permission::{open_permission_settings, Permission, PermissionStatus};

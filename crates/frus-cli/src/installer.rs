@@ -265,6 +265,7 @@ pub(crate) fn nsis_script(project: &Project, exe: &Path, extra: &[PathBuf], out:
         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
         project.android_package
     );
+    let notifier = crate::windows_package::notifier(&exe_name);
     let mut files = format!("  File \"{}\"\n", exe.display());
     for file in extra {
         files.push_str(&format!("  File \"{}\"\n", file.display()));
@@ -316,8 +317,12 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\{name}.lnk"
   DeleteRegKey HKCU "{key}"
+  ; What the application recorded for its notifications.
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\{notifier}"
+  DeleteRegKey HKCU "Software\Classes\CLSID\{{{notifier_class}}}"
 SectionEnd
 "#,
+        notifier_class = crate::windows_package::toast_class(&notifier),
         out = out.display(),
         four = four_part_version(&project.version_name(), project.build_number()),
     )
@@ -875,6 +880,14 @@ mod tests {
         assert!(script.contains(r#"Delete "$INSTDIR\dxil.dll""#));
         assert!(script
             .contains(r#"CreateShortcut "$SMPROGRAMS\My App $$Dev.lnk" "$INSTDIR\my_app.exe""#));
+        let class = crate::windows_package::toast_class("frus.app.my_app");
+        for key in [
+            r"AppUserModelId\frus.app.my_app".to_owned(),
+            format!(r"CLSID\{{{class}}}"),
+        ] {
+            let line = format!(r#"DeleteRegKey HKCU "Software\Classes\{key}""#);
+            assert!(script.contains(&line), "{script}");
+        }
         assert_eq!(file_stem(&project), "My-App-Dev");
         // The same script on every system: no full path where a file name belongs.
         assert!(!script.contains(r"$INSTDIR\C:"), "{script}");
