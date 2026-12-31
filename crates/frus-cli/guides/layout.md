@@ -133,7 +133,8 @@ fn gap() -> Box<dyn Widget> {
 ## On top of each other: `Stack`
 
 A `Stack` paints its layers in order, the last on top. `Positioned` pins a layer to the
-stack's edges; `Positioned::fill` covers it.
+stack's edges; `Positioned::fill` covers it. The stack is as big as its largest layer that is not
+pinned. With none, it takes the room there is or, down a page that scrolls, what its layers need.
 
 ```rust
 use frus::{Color, Colors, Container, Positioned, Stack, Text, Widget};

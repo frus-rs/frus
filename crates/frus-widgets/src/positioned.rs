@@ -90,6 +90,18 @@ impl Positioning {
         }
     }
 
+    /// The width asked for in a stack that has none yet: nothing is between two pinned edges.
+    pub(crate) fn width_alone(&self) -> Option<f32> {
+        self.width
+            .filter(|_| self.left.is_none() || self.right.is_none())
+    }
+
+    /// The height asked for in a stack that has none yet.
+    pub(crate) fn height_alone(&self) -> Option<f32> {
+        self.height
+            .filter(|_| self.top.is_none() || self.bottom.is_none())
+    }
+
     /// Where the box goes on one axis, given the stack's extent, the child's own and the
     /// share of the free space the stack's alignment asks for.
     ///

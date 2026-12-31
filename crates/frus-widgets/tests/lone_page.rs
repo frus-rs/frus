@@ -285,3 +285,47 @@ fn a_stack_over_a_texture_takes_the_room() {
         .child(Stack::new().layer(badge));
     assert_eq!(shown(small)[2..], [30.0, 20.0]);
 }
+
+/// With none but pinned layers, a stack in a page that scrolls is as high as they need
+/// (milestone 1053). It had no height there, and nothing of it was seen.
+#[test]
+fn a_stack_of_pinned_layers_has_a_height_in_a_scrolled_page() {
+    let runtime = Runtime::default();
+    let square = |size: f32| Container::new().color(RED).width(size).height(size);
+    let end = || Container::new().color(RED).height(30.0);
+    let in_page = |stack: Stack<()>| {
+        let page = Column::new().child(header()).child(stack).child(end());
+        scrolled(page, &runtime)
+    };
+    // From the top, from the bottom, and across from both sides.
+    let shown = in_page(
+        Stack::new()
+            .layer(Positioned::new(square(40.0)).top(10.0).left(5.0))
+            .layer(Positioned::new(square(60.0)).bottom(20.0).right(0.0)),
+    );
+    assert_eq!(shown[0], [5.0, 60.0, 40.0, 40.0]);
+    assert_eq!(shown[1], [340.0, 50.0, 60.0, 60.0]);
+    assert_eq!(shown[2], [0.0, 130.0, 400.0, 30.0]);
+    // Between two edges a layer is as high as it is alone; a height of its own is kept.
+    let inset = in_page(Stack::new().layer(Positioned::new(texture()).inset(8.0)));
+    assert_eq!(inset[0], [8.0, 58.0, 384.0, 216.0]);
+    assert_eq!(inset[1][1], 50.0 + 216.0 + 16.0);
+    let bar = Container::new().color(RED);
+    let bar = Positioned::new(bar)
+        .left(0.0)
+        .right(0.0)
+        .top(4.0)
+        .height(24.0);
+    let bar = in_page(Stack::new().layer(bar));
+    assert_eq!(bar[0], [0.0, 54.0, 400.0, 24.0]);
+    assert_eq!(bar[1][1], 78.0);
+    // From one frame to the next, it follows its pins; and an empty one is nothing.
+    let lower = in_page(Stack::new().layer(Positioned::new(square(40.0)).top(90.0)));
+    assert_eq!(lower[1][1], 180.0);
+    assert_eq!(in_page(Stack::new()), [[0.0, 50.0, 400.0, 30.0]]);
+    // An unpinned layer is still what sizes it.
+    let both = Stack::new()
+        .layer(square(30.0))
+        .layer(Positioned::new(square(10.0)).top(100.0));
+    assert_eq!(in_page(both).last().unwrap()[1], 80.0);
+}
