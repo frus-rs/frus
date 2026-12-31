@@ -79,6 +79,7 @@ pub struct FrusApp {
     icon: crate::AppIcon,
     on_start: Option<Box<dyn FnOnce()>>,
     on_share: Option<Box<dyn Fn(crate::SharedContent)>>,
+    on_notification: Option<Box<dyn Fn(crate::NotificationClick)>>,
     on_lifecycle: Option<Box<dyn Fn(Lifecycle)>>,
     tray: Option<Box<dyn Fn() -> crate::Tray<Callback>>>,
     taskbar: Option<Box<dyn Fn() -> crate::Taskbar>>,
@@ -162,6 +163,7 @@ impl FrusApp {
             icon: crate::AppIcon::Frus,
             on_start: None,
             on_share: None,
+            on_notification: None,
             on_lifecycle: None,
             tray: None,
             taskbar: None,
@@ -324,6 +326,28 @@ impl FrusApp {
     /// ```
     pub fn on_share(mut self, receive: impl Fn(crate::SharedContent) + 'static) -> Self {
         self.on_share = Some(Box::new(receive));
+        self
+    }
+
+    /// Hands `clicked` **the notification of an earlier run that the person clicked**, or whose
+    /// button they pressed (milestone 1059). See
+    /// [`Application::on_notification`](crate::Application::on_notification) for when it comes; the
+    /// interface is built again afterwards, so a state `clicked` sets shows at once.
+    ///
+    /// ```
+    /// use frus_shell::FrusApp;
+    /// use frus_widgets::text;
+    ///
+    /// let app = FrusApp::from_fn(|_| Box::new(text("Notes"))).on_notification(|click| {
+    ///     match click.button.as_deref() {
+    ///         Some("done") => { /* mark the note `click.data` */ }
+    ///         _ => { /* open the note `click.data` */ }
+    ///     }
+    /// });
+    /// # let _ = app;
+    /// ```
+    pub fn on_notification(mut self, clicked: impl Fn(crate::NotificationClick) + 'static) -> Self {
+        self.on_notification = Some(Box::new(clicked));
         self
     }
 
@@ -658,6 +682,13 @@ impl Application for FrusApp {
     fn on_share(&mut self, shared: crate::SharedContent) -> Command<Callback> {
         if let Some(receive) = &self.on_share {
             receive(shared);
+        }
+        Command::none()
+    }
+
+    fn on_notification(&mut self, click: crate::NotificationClick) -> Command<Callback> {
+        if let Some(clicked) = &self.on_notification {
+            clicked(click);
         }
         Command::none()
     }

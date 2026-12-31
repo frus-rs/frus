@@ -85,6 +85,7 @@ pub struct SystemNotification {
     pub(crate) buttons: Vec<(String, String)>,
     pub(crate) image: Option<PathBuf>,
     pub(crate) silent: bool,
+    pub(crate) data: String,
 }
 
 /// What the person did with a [`SystemNotification`].
@@ -151,6 +152,15 @@ impl SystemNotification {
     /// one, as every other application's does.
     pub fn silent(mut self) -> Self {
         self.silent = true;
+        self
+    }
+
+    /// What the application is told of a click that comes once it was closed: which conversation or
+    /// which task it is about, in a few hundred characters at most (milestone 1059). It comes to
+    /// [`Application::on_notification`](crate::Application::on_notification), on Windows. The text
+    /// is kept by the system beside the notification: no secret belongs there.
+    pub fn data(mut self, data: impl Into<String>) -> Self {
+        self.data = data.into();
         self
     }
 
@@ -222,7 +232,7 @@ impl SystemNotification {
     #[cfg(desktop)]
     pub(crate) fn post_desktop(&self) -> Result<(), NotificationError> {
         #[cfg(windows)]
-        return crate::notification_windows::post(self, "");
+        return crate::notification_windows::post(self, None);
         #[cfg(not(windows))]
         self.native()
             .show()
@@ -236,7 +246,7 @@ impl SystemNotification {
     #[cfg(windows)]
     #[doc(hidden)]
     pub fn __post(&self, key: &str) -> Result<(), NotificationError> {
-        crate::notification_windows::post(self, key)
+        crate::notification_windows::post(self, Some(key))
     }
 
     /// The notification, for the desktop's library.
@@ -439,6 +449,14 @@ pub(crate) fn raise() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     window.focus_window();
+}
+
+/// Brings the event loop round, which gives the application what came on another thread.
+#[cfg(windows)]
+pub(crate) fn wake() {
+    if let Some(window) = WINDOW.lock().ok().and_then(|window| window.upgrade()) {
+        window.request_redraw();
+    }
 }
 
 /// Whether this process has the application's window.

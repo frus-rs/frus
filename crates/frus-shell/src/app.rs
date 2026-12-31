@@ -4147,6 +4147,8 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         }
         #[cfg(all(desktop, feature = "global-shortcuts"))]
         self.shortcut_presses();
+        #[cfg(windows)]
+        self.receive_notification_clicks();
         #[cfg(all(desktop, feature = "tray"))]
         self.tray_events(event_loop);
     }
@@ -9365,6 +9367,20 @@ impl<A: Application> App<A> {
             self.run_command(command);
             self.win.build_dirty = true;
             self.request_redraw();
+        }
+    }
+
+    /// The notifications of an earlier run clicked since the last turn (milestone 1059). Not at a
+    /// frame's start: a button is pressed with the window minimised too, which draws none.
+    #[cfg(windows)]
+    fn receive_notification_clicks(&mut self) {
+        for click in crate::notification_click::take() {
+            let command = self.app.on_notification(click);
+            self.run_command(command);
+            self.each_window(|shell| {
+                shell.win.build_dirty = true;
+                shell.request_redraw();
+            });
         }
     }
 

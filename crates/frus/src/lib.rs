@@ -497,6 +497,10 @@ pub use frus_shell::{open_url, share, OpenUrlError, Share, ShareError, ShareOutc
 /// 801): handed to [`Application::on_share`] or to [`FrusApp::on_share`].
 pub use frus_shell::SharedContent;
 
+/// A notification of an earlier run that the person clicked (milestone 1059): handed to
+/// [`Application::on_notification`] or to [`FrusApp::on_notification`].
+pub use frus_shell::NotificationClick;
+
 /// Native views inside the page (milestones 794, 802): a plugin registers the factory that
 /// makes its views — a Java class on Android, a Rust function on Windows and the web — and the
 /// application embeds them with [`PlatformView`].
