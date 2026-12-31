@@ -4,6 +4,7 @@
 //! What a decoder of still pictures gives, made RGBA, and what a HEIF container asks for next:
 //! crops, turns, mirrors, tiles and an alpha.
 
+use crate::hdr::Hdr;
 use crate::heic::HevcPicture;
 use crate::heif::{Colour, Rgba, Transform};
 
@@ -18,6 +19,8 @@ pub(crate) struct Planes {
     pub u: Vec<u16>,
     pub v: Vec<u16>,
     pub chroma_width: usize,
+    pub primaries: u16,
+    pub transfer: u16,
     pub matrix: u16,
     pub full_range: bool,
 }
@@ -44,13 +47,24 @@ impl Planes {
             u: part(luma, chroma),
             v: part(luma + chroma, chroma),
             chroma_width: half_width,
+            primaries: 2,
+            transfer: picture.transfer,
             matrix: picture.matrix,
             full_range: picture.full_range,
         })
     }
 
+    /// How the picture is read when it is HDR, by what `colour` says or, failing that, the stream.
+    pub fn hdr(&self, colour: Colour) -> Option<Hdr> {
+        let said = |file: Option<u16>, own: u16| file.or((own != 2).then_some(own));
+        Hdr::of(
+            said(colour.transfer, self.transfer),
+            said(colour.primaries, self.primaries),
+        )
+    }
+
     /// The picture in RGBA8, opaque, with the matrix and range `colour` gives or, failing
-    /// that, the stream's own.
+    /// that, the stream's own. An HDR one is brought to sRGB.
     pub fn to_rgba(&self, colour: Colour) -> Rgba {
         let matrix = colour.matrix.unwrap_or(self.matrix);
         let full = colour.full_range.unwrap_or(self.full_range);
@@ -78,6 +92,7 @@ impl Planes {
             9 | 10 => (0.2627, 0.0593),
             _ => (0.299, 0.114),
         };
+        let hdr = self.hdr(colour);
         let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let (w, h) = (self.width as usize, self.height as usize);
         let mut pixels = Vec::with_capacity(w * h * 4);
@@ -108,7 +123,11 @@ impl Planes {
                         }
                     }
                 };
-                pixels.extend_from_slice(&[to8(rgb[0]), to8(rgb[1]), to8(rgb[2]), 255]);
+                let [r, g, b] = match hdr {
+                    Some(hdr) => hdr.to_srgb(rgb),
+                    None => rgb.map(to8),
+                };
+                pixels.extend_from_slice(&[r, g, b, 255]);
             }
         }
         Rgba {

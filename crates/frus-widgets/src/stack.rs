@@ -14,7 +14,8 @@
 //!
 //! **The stack is as big as its largest unpinned layer** (`stack.dart:625`), held to the
 //! room it is given; with none, or under [`StackFit::Expand`], it takes all the room it is
-//! given. Pinned layers never size it. A layer that goes past its edges is clipped there,
+//! given. Pinned layers size it only where there is no room to take, down a page that scrolls,
+//! and none is unpinned: it is then as long as they need. A layer that goes past its edges is clipped there,
 //! unless [`Stack::clip_behavior`] says [`Clip::None`].
 
 use frus_core::{AlignmentDirectional, AlignmentGeometry, Rect, Scene, TextDirection};

@@ -64,6 +64,7 @@ const DISPLAY_P3: c_int = 12;
 struct Nclx {
     version: u8,
     primaries: c_int,
+    transfer: c_int,
 }
 
 macro_rules! functions {
@@ -241,6 +242,21 @@ impl<'a> Picture<'a> {
         }
     }
 
+    /// The numbers of its transfer and of its primaries, when it says them.
+    fn numbers(&self) -> Option<(u16, u16)> {
+        let mut said = null_mut();
+        // SAFETY: what libheif makes is let go once read.
+        unsafe {
+            (self.api.heif_image_handle_get_nclx_color_profile)(self.handle, &mut said).ok()?;
+            if said.is_null() {
+                return None;
+            }
+            let numbers = ((*said).transfer as u16, (*said).primaries as u16);
+            (self.api.heif_nclx_color_profile_free)(said);
+            Some(numbers)
+        }
+    }
+
     /// The colours it is written in, when it says so and they are not sRGB's.
     fn colours(&self) -> Option<ColorProfile> {
         let api = self.api;
@@ -298,6 +314,13 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 pub fn decode(bytes: &[u8], _: DecodeSize) -> Option<ImageData> {
     let picture = Picture::open(bytes)?;
     let (width, height, mut pixels) = picture.pixels()?;
+    // An HDR picture is brought to sRGB at once, whatever its ICC profile says of it.
+    let numbers = picture.numbers();
+    if numbers.is_some_and(|(transfer, primaries)| {
+        frus_image::hdr_to_srgb(&mut pixels, transfer, primaries)
+    }) {
+        return Some(ImageData::from_rgba(width, height, pixels));
+    }
     if let Some(own) = picture.colours() {
         pixels = in_srgb(pixels, &own);
     }

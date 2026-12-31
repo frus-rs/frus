@@ -841,12 +841,29 @@ impl Walk<'_> {
                 (widget.stack_fit() as u8).hash(hasher);
                 let layers = widget.children();
                 layers.len().hash(hasher);
+                // With none but pinned layers it may be what they need (milestone 1053), unless
+                // it was given its size.
+                let given = |side| matches!(side, frus_layout::Dimension::Length(_));
+                let by_pins = !(given(style.width) && given(style.height))
+                    && layers.iter().all(|layer| layer.positioned().is_some());
+                if by_pins {
+                    let direction = widget.stack_direction().unwrap_or(theme.direction);
+                    (direction as u8).hash(hasher);
+                }
                 for (i, layer) in layers.iter().enumerate() {
-                    let pinned = layer.positioned().is_some();
-                    pinned.hash(hasher);
-                    if !pinned {
-                        let layer = layer.as_ref();
-                        self.node(layer, child_id(id, i, layer), theme, hasher, flags, ambient);
+                    let layer = layer.as_ref();
+                    let id = child_id(id, i, layer);
+                    let pins = crate::ui::pins_now(layer, id, runtime);
+                    pins.is_some().hash(hasher);
+                    if let Some(p) = pins.filter(|_| by_pins) {
+                        for v in [
+                            p.left, p.top, p.right, p.bottom, p.width, p.height, p.start, p.end,
+                        ] {
+                            v.map(f32::to_bits).hash(hasher);
+                        }
+                    }
+                    if pins.is_none() || by_pins {
+                        self.node(layer, id, theme, hasher, flags, ambient);
                     }
                 }
             }

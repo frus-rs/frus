@@ -3734,7 +3734,9 @@ fn build_layout_node<'a, Msg>(
     // **A stack that is as big as its largest unpinned layer** (`stack.dart:625`): each such
     // layer is laid out in a tree of its own under the stack's fit, and the stack is the
     // largest of them, held to the room it is offered. With none, or under `Expand`, it is
-    // the room itself — which its fill request asks for.
+    // the room itself — which its fill request asks for. On an axis with no end, a page that
+    // scrolls, there is no room to be: with none it is what its pinned layers need (milestone
+    // 1053), where the reference refuses.
     if widget.stack() && widget.stack_measured() {
         let style = effective_style(widget, id, runtime, theme);
         let owned = owned_theme(theme);
@@ -3770,8 +3772,43 @@ fn build_layout_node<'a, Msg>(
             }
         }
         let fills = fills.bounded_by(&style, fills);
+        let rtl =
+            widget.stack_direction().unwrap_or(theme.direction) == frus_core::TextDirection::Rtl;
         let measure: frus_layout::MeasureFn<'a> = Box::new(move |w, h| {
             let mut size = Size::new(0.0, 0.0);
+            if pinned && (w.is_none() || h.is_none()) {
+                for (layer, tree) in layers.iter().zip(&nested) {
+                    let pins = pins_now(layer.as_ref(), tree.key.0, runtime);
+                    let Some(pins) = pins.map(|pins| pins.for_direction(rtl)) else {
+                        continue;
+                    };
+                    // Laid out as it is drawn, but with nothing between two pins of an axis
+                    // that has no end: what the layer is there is what it needs.
+                    let across = w.map_or(pins.width_alone(), |w| pins.resolved_width(w));
+                    let down = h.map_or(pins.height_alone(), |h| pins.resolved_height(h));
+                    let own = tree.measure(
+                        |inner| build_layout(layer.as_ref(), tree.key.0, runtime, &owned, inner),
+                        |inner, node| {
+                            inner.compute_tight(
+                                node,
+                                across.or(w).unwrap_or(0.0),
+                                down.or(h).unwrap_or(0.0),
+                                across.is_none(),
+                                down.is_none(),
+                            )
+                        },
+                    );
+                    let needs = |near: Option<f32>, own: f32, far: Option<f32>| {
+                        near.unwrap_or(0.0) + own + far.unwrap_or(0.0)
+                    };
+                    if w.is_none() {
+                        size.width = size.width.max(needs(pins.left, own.width, pins.right));
+                    }
+                    if h.is_none() {
+                        size.height = size.height.max(needs(pins.top, own.height, pins.bottom));
+                    }
+                }
+            }
             // Under `Expand` the stack is the room; otherwise its largest unpinned layer.
             // With none, it is nothing here, and its fill request asks for the room.
             let sized_by_layers = fit != crate::StackFit::Expand;
@@ -4151,6 +4188,17 @@ pub(crate) fn natural_baseline<Msg>(
     rects
         .iter()
         .find_map(|(rect, data)| data.copied().flatten().map(|b| rect.y + b - top))
+}
+
+/// Where a stack's layer is pinned in this frame: on its way there, for one that moves.
+pub(crate) fn pins_now<Msg>(
+    layer: &dyn Widget<Msg>,
+    id: WidgetId,
+    runtime: &Runtime,
+) -> Option<crate::Positioning> {
+    let spec = layer.positioned()?;
+    let moving = layer.anim_pins().and_then(|_| runtime.anim_pins(id));
+    Some(moving.unwrap_or(spec))
 }
 
 /// A tree a measurement lays out on its own — a viewport's content, a box's child, a stack's
@@ -8408,12 +8456,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 // layer that jumped there would be the whole bug this animates away.
                 // Both the size and the place come from the one value, so a box cannot be
                 // measured against one frame's pins and placed against another's.
-                let pins = match layer.positioned() {
-                    Some(spec) if layer.anim_pins().is_some() => {
-                        Some(self.runtime.anim_pins(cid).unwrap_or(spec))
-                    }
-                    other => other,
-                };
+                let pins = pins_now(layer.as_ref(), cid, self.runtime);
                 // A start or an end pin is a left or a right once the direction is known
                 // (milestone 589). The stack's layers are placed on the screen as they are,
                 // not mirrored, so this is the one place it is decided.

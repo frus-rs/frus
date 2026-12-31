@@ -130,6 +130,8 @@ pub(crate) enum Transform {
 pub(crate) struct Colour {
     /// The number of its primaries; 2 says nothing, and is `None`.
     pub primaries: Option<u16>,
+    /// How its values stand for light: 16 is PQ and 18 HLG.
+    pub transfer: Option<u16>,
     pub matrix: Option<u16>,
     pub full_range: Option<bool>,
 }
@@ -329,9 +331,10 @@ impl<'a> File<'a> {
         };
         let mut f = Fields::new(said);
         let mut number = || f.u16().ok().filter(|n| *n != 2);
-        let (primaries, _transfer, matrix) = (number(), number(), number());
+        let (primaries, transfer, matrix) = (number(), number(), number());
         Colour {
             primaries,
+            transfer,
             matrix,
             full_range: f.u8().ok().map(|b| b & 0x80 != 0),
         }

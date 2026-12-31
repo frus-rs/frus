@@ -399,6 +399,24 @@ mod tests {
         assert!(near, "{found:?}");
     }
 
+    /// An HDR one is brought to sRGB on Linux, whichever library reads it (milestone 1054): a grey
+    /// that PQ means for the light of a page in the shade.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_hdr_heic_is_brought_to_srgb() {
+        if turned().is_none() {
+            return;
+        }
+        let mut file = include_bytes!("../testdata/tiles.heic").to_vec();
+        let said = file.windows(4).position(|name| name == b"nclx").unwrap() + 4;
+        let grey = |file: &[u8]| frus_image::decode(file).unwrap().rgba()[(80 * 180 + 20) * 4];
+        assert!(grey(&file).abs_diff(140) < 6);
+        file[said + 1] = 9;
+        file[said + 3] = 16;
+        let hdr = grey(&file);
+        assert!((205..235).contains(&hdr), "{hdr}");
+    }
+
     /// Where Linux has the library, run by CI: what the two above check is then libheif's.
     #[cfg(target_os = "linux")]
     #[test]
