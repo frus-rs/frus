@@ -65,6 +65,9 @@ pub(crate) struct Project {
     /// The lines of `[package.metadata.frus.windows.signing]`, `(key, value)`: read by
     /// `windows_package::signing` (milestone 790).
     pub windows_signing: Vec<(String, String)>,
+    /// `[package.metadata.frus.windows] push_app_id`: the Azure application whose messages
+    /// Windows starts the packaged program for (milestone 1057).
+    pub windows_push_app: Option<String>,
     /// What `--flavor`, `--define`, `--build-name` and `--build-number` resolved to, once
     /// applied (see `variant::Variant::apply`); the plain build's otherwise.
     pub variant: crate::variant::Resolved,
@@ -152,6 +155,7 @@ impl Project {
         let mut android_assets = None;
         let mut license = None;
         let mut windows_signing = Vec::new();
+        let mut windows_push_app = None;
         let mut platforms = None;
         let mut deeplink = None;
         let mut android_activity = None;
@@ -210,6 +214,9 @@ impl Project {
                 }
                 (FRUS, "platforms") => platforms = Some(string_list(value)),
                 (FRUS, "deeplink") => deeplink = string_value(value),
+                (crate::windows_package::SECTION, "push_app_id") => {
+                    windows_push_app = string_value(value);
+                }
                 _ => {}
             }
             if section == "features" {
@@ -285,6 +292,7 @@ impl Project {
             android_assets,
             license,
             windows_signing,
+            windows_push_app,
             variant: crate::variant::Resolved::default(),
             platforms,
             deeplink,

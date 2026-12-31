@@ -9,16 +9,19 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_core::{EventRevoker, GUID};
+use windows_core::{EventRevoker, Interface, GUID};
 use windows_future::AsyncStatus;
 
-use crate::wns_bindings::PushNotificationManager;
+use crate::wns_bindings::{
+    AppInstance, PushNotificationManager, PushNotificationReceivedEventArgs,
+};
 
 /// The Windows App Runtimes that will do, the newest first. Each is a package of its own.
 const RUNTIMES: [&str; 5] = ["2", "1.8", "1.7", "1.6", "1.5"];
 
-/// What a message is given to while the application runs.
-type Received = fn(&[u8]);
+/// What `frus::main!` gives [`listen`](crate::listen) in a process Windows started for a message it
+/// has yet to hand over: the argument itself.
+pub(crate) const SERVES: &str = "----WindowsAppRuntimePushServer:";
 
 /// The registration of this process, for as long as it lasts.
 static REGISTERED: Mutex<Option<Registration>> = Mutex::new(None);
@@ -132,7 +135,9 @@ fn runtime() -> Result<(), String> {
 }
 
 /// The manager, with this process registered to be given the messages.
-fn registered(received: Received) -> windows_core::Result<PushNotificationManager> {
+fn registered(
+    received: impl Fn(&[u8]) + Send + Sync + 'static,
+) -> windows_core::Result<PushNotificationManager> {
     let manager = PushNotificationManager::Default()?;
     let mut registered = REGISTERED.lock().unwrap_or_else(|lock| lock.into_inner());
     if registered.is_none() {
@@ -154,7 +159,7 @@ fn registered(received: Received) -> windows_core::Result<PushNotificationManage
 /// network is waited for.
 pub(crate) fn address(
     object: GUID,
-    received: Received,
+    received: impl Fn(&[u8]) + Send + Sync + 'static,
     patience: Duration,
 ) -> Result<String, String> {
     here()?;
@@ -176,6 +181,23 @@ pub(crate) fn address(
     }
     let uri = answer.Channel().and_then(|channel| channel.Uri());
     uri.and_then(|uri| uri.AbsoluteUri()).map_err(said)
+}
+
+/// The message Windows started this process for, when the application is in a package: it comes
+/// through COM and not in the arguments. Those that follow go to `received`.
+pub(crate) fn started_for(
+    received: impl Fn(&[u8]) + Send + Sync + 'static,
+) -> Result<Vec<u8>, String> {
+    here()?;
+    let first = || {
+        // Registering is what tells Windows this process is the one it started.
+        registered(received)?;
+        let event = AppInstance::GetCurrent()?.GetActivatedEventArgs()?.Data()?;
+        event.cast::<PushNotificationReceivedEventArgs>()?.Payload()
+    };
+    first()
+        .map(|payload| payload.to_vec())
+        .map_err(|why: windows_core::Error| why.to_string())
 }
 
 /// Gives the address up: Windows no longer starts the application for it.

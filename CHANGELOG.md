@@ -156,6 +156,13 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Push messages through WNS: encrypted, and in MSIX packages** (J1057). The token is now a Web
+  Push subscription, so a server encrypts a message for the device and Microsoft cannot read it; a
+  message in clear still arrives. `push_app_id` in `[package.metadata.frus.windows]` lets Windows
+  start an application of an MSIX package for a message.
+- **Fixed: notifications of an application in an MSIX package** (J1057). A click opened the
+  application a second time, beside the window that was there. They also come under the
+  package's own name and icon.
 - **Push messages through Windows' own service** (J1056). `frus_push::set_wns_app` names an
   application registered in Azure, and messages come through WNS on Windows 11: Windows starts
   the application for one that comes while it is closed. No package and no file of Microsoft's

@@ -573,6 +573,10 @@ pub fn __headless_from_args() -> Option<anyhow::Result<()>> {
 /// message, percent-encoded (milestone 1056).
 const PUSHED: &str = "----WindowsAppRuntimePushServer:-Payload:";
 
+/// The same for an application in a package (milestone 1057): Windows hands the message over once
+/// the process has asked for it, and nothing follows.
+const SERVES: &str = "----WindowsAppRuntimePushServer:";
+
 /// `text` with its `%XX` read. What is not one stays as it is.
 #[cfg_attr(not(any(desktop, ios)), allow(dead_code))]
 fn percent_decoded(text: &str) -> String {
@@ -605,6 +609,9 @@ fn job_in_args(args: impl Iterator<Item = String>) -> Option<(String, Option<Str
     while let Some(arg) = args.next() {
         if let Some(message) = arg.strip_prefix(PUSHED) {
             return Some(("push-listen".to_owned(), Some(percent_decoded(message))));
+        }
+        if arg == SERVES {
+            return Some(("push-listen".to_owned(), Some(arg)));
         }
         if let Some(value) = arg.strip_prefix("--frus-job=") {
             name = Some(value.to_owned());
@@ -1286,6 +1293,14 @@ mod tests {
         assert_eq!(
             args(&["----WindowsAppRuntimePushServer:-Payload:ferm%C3%A9e%3A%20%22x%22%20100%25"]),
             Some(("push-listen".into(), Some("fermée: \"x\" 100%".into())))
+        );
+        // As COM starts a packaged application for one.
+        assert_eq!(
+            args(&["----WindowsAppRuntimePushServer:", "-Embedding"]),
+            Some((
+                "push-listen".into(),
+                Some("----WindowsAppRuntimePushServer:".into())
+            ))
         );
         assert_eq!(percent_decoded("50% %zz %4"), "50% %zz %4");
     }

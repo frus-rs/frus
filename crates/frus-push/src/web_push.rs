@@ -16,6 +16,12 @@ const TAG: usize = 16;
 /// The salt, the size of a record, and how long the sender's key is.
 const HEAD: usize = 21;
 
+/// Whether `body` has the shape of an encrypted message.
+#[cfg(windows)]
+pub(crate) fn looks_sealed(body: &[u8]) -> bool {
+    body.len() > HEAD + POINT + TAG && usize::from(body[HEAD - 1]) == POINT
+}
+
 /// What the device keeps: its key, and the secret it shares with those who write to it.
 #[derive(Clone)]
 pub(crate) struct Keys {

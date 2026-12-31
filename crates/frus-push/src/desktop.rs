@@ -37,6 +37,10 @@ const WAITING: usize = 100;
 const PING: Duration = Duration::from_secs(120);
 /// How often the listener looks at what the window changed.
 const WATCH: Duration = Duration::from_secs(10);
+/// How long a process Windows started for a message stays for the next one, which Windows gives it
+/// rather than start another.
+#[cfg(windows)]
+const QUIET: Duration = Duration::from_secs(5);
 const CONNECT: Duration = Duration::from_secs(15);
 const LONGEST_WAIT: Duration = Duration::from_secs(300);
 
@@ -82,13 +86,9 @@ impl Address {
 
     /// What the server that sends is given: a Web Push subscription.
     fn token(&self) -> Option<String> {
-        let point = BASE64.encode(self.keys()?.point()?);
-        Some(
-            serde_json::json!({
-                "endpoint": format!("{}/{}?up=1", self.server, self.topic),
-                "keys": { "p256dh": point, "auth": self.auth },
-            })
-            .to_string(),
+        subscription(
+            &format!("{}/{}?up=1", self.server, self.topic),
+            &self.keys()?,
         )
     }
 
@@ -110,6 +110,15 @@ impl Address {
         self.seen.push(id.to_owned());
         true
     }
+}
+
+/// A Web Push subscription: where to send, and the keys to encrypt with.
+fn subscription(endpoint: &str, keys: &Keys) -> Option<String> {
+    let keys = serde_json::json!({
+        "p256dh": BASE64.encode(keys.point()?),
+        "auth": BASE64.encode(keys.auth),
+    });
+    Some(serde_json::json!({ "endpoint": endpoint, "keys": keys }).to_string())
 }
 
 fn now() -> i64 {
@@ -525,15 +534,16 @@ fn watch(place: &Place) {
 pub(crate) fn listen(message: Option<&str>) -> frus::anyhow::Result<()> {
     let place = Place::here()?;
     // WNS started this process for one message.
+    #[cfg(windows)]
     if let Some(message) = message {
-        let message = read(message.as_bytes(), "");
-        match way(&message, None) {
-            // Until the person has done with it: the click is this process's to hear.
-            Way::Shown => show(&place, Role::Closed, message),
-            _ => frus::run_headless(HEADLESS, Some(&serde_json::to_string(&message)?))?,
-        }
-        return Ok(());
+        return if message == wns::SERVES {
+            serve(&place)
+        } else {
+            while_closed(&place, message.as_bytes())
+        };
     }
+    #[cfg(not(windows))]
+    let _ = message;
     // One is enough.
     let Some(_alone) = place.lock(".listener")? else {
         return Ok(());
@@ -545,6 +555,50 @@ pub(crate) fn listen(message: Option<&str>) -> frus::anyhow::Result<()> {
     LISTENER.store(true, Ordering::Relaxed);
     keep_listening(&place, Role::Closed);
     Ok(())
+}
+
+/// What WNS brought to a process with no window. Returns once the person has done with the
+/// notification: the click is this process's to hear.
+#[cfg(windows)]
+fn while_closed(place: &Place, payload: &[u8]) -> frus::anyhow::Result<()> {
+    let Some(message) = Channel::open(place, payload) else {
+        return Ok(());
+    };
+    match way(&message, None) {
+        Way::Shown => show(place, Role::Closed, message),
+        _ => frus::run_headless(HEADLESS, Some(&serde_json::to_string(&message)?))?,
+    }
+    Ok(())
+}
+
+/// The process Windows started for an application in a package (milestone 1057): it is given the
+/// message, and those that come while it lives, which is as long as one of them is shown.
+#[cfg(windows)]
+fn serve(place: &Place) -> frus::anyhow::Result<()> {
+    let (sender, messages) = std::sync::mpsc::channel::<Vec<u8>>();
+    let next = sender.clone();
+    let first = wns::started_for(move |payload| drop(next.send(payload.to_vec())));
+    sender.send(first.map_err(frus::anyhow::Error::msg)?)?;
+    let mut running: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    loop {
+        match messages.recv_timeout(QUIET) {
+            Ok(payload) => {
+                let place = place.clone();
+                let thread = std::thread::Builder::new().name("frus-push-message".into());
+                running.push(thread.spawn(move || {
+                    if let Err(why) = while_closed(&place, &payload) {
+                        log::warn!("push: {why}");
+                    }
+                })?);
+            }
+            Err(_) => {
+                running.retain(|message| !message.is_finished());
+                if running.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
 /// This process is the listener.
@@ -822,6 +876,8 @@ fn changed(token: &String) {
 struct Channel {
     object: String,
     uri: String,
+    own: String,
+    auth: String,
 }
 
 #[cfg(windows)]
@@ -836,17 +892,51 @@ impl Channel {
     fn ask(place: &Place, object: &str, patience: Duration) -> Result<Self, String> {
         let id = wns::guid(object).ok_or("not an identifier of Azure's")?;
         let received = |payload: &[u8]| {
-            if let Ok(place) = Place::here() {
-                deliver(&place, Role::Window, read(payload, ""));
+            let Ok(place) = Place::here() else { return };
+            if let Some(message) = Self::open(&place, payload) {
+                deliver(&place, Role::Window, message);
             }
         };
+        let uri = wns::address(id, received, patience)?;
+        // The keys stay the same from one address to the next, as a server may be behind.
+        let known = Self::kept(place).filter(|known| known.object == object);
+        let keys = known.and_then(|known| known.keys()).or_else(Keys::new);
+        let keys = keys.ok_or("no random numbers")?;
         let channel = Self {
             object: object.to_owned(),
-            uri: wns::address(id, received, patience)?,
+            uri,
+            own: BASE64.encode(keys.own),
+            auth: BASE64.encode(keys.auth),
         };
         let text = serde_json::to_vec(&channel).map_err(|why| why.to_string())?;
         whole(&place.file("-wns.json"), &text).map_err(|why| why.to_string())?;
         Ok(channel)
+    }
+
+    fn keys(&self) -> Option<Keys> {
+        Some(Keys {
+            own: BASE64.decode(&self.own).ok()?.try_into().ok()?,
+            auth: BASE64.decode(&self.auth).ok()?.try_into().ok()?,
+        })
+    }
+
+    fn token(&self) -> Result<String, PluginError> {
+        self.keys()
+            .and_then(|keys| subscription(&self.uri, &keys))
+            .ok_or_else(|| failed("the address is damaged"))
+    }
+
+    /// The message in what WNS carried: as it is or, in base64, encrypted for this device.
+    fn open(place: &Place, payload: &[u8]) -> Option<Message> {
+        let Some(sealed) = sealed(payload) else {
+            return Some(read(payload, ""));
+        };
+        let keys = Self::kept(place).and_then(|channel| channel.keys());
+        let text = keys.and_then(|keys| keys.open(&sealed));
+        if text.is_none() {
+            log::warn!("push: a message was not encrypted for this device");
+        }
+        Some(read(&text?, ""))
     }
 }
 
@@ -874,7 +964,26 @@ fn windows_token(place: &Place) -> Result<String, PluginError> {
     let channel = asked.map_err(|why| PluginError::new("service_unavailable", why))?;
     forget_server(place)?;
     renew(place.clone(), object, DAY);
-    Ok(channel.uri)
+    channel.token()
+}
+
+/// The bytes of an encrypted message, which WNS carries in base64: a text is all it hands a
+/// closed application. `None` for a message in clear.
+#[cfg(windows)]
+fn sealed(payload: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let text: String = text
+        .trim()
+        .trim_end_matches('=')
+        .chars()
+        .map(|letter| match letter {
+            '+' => '-',
+            '/' => '_',
+            other => other,
+        })
+        .collect();
+    let bytes = BASE64.decode(text).ok()?;
+    crate::web_push::looks_sealed(&bytes).then_some(bytes)
 }
 
 /// Held while Windows is asked for the address or it is given up: one asked for meanwhile would
@@ -913,7 +1022,9 @@ fn renew(place: Place, object: String, first: Duration) {
                 wait = match Channel::ask(&place, &object, CONNECT) {
                     Ok(channel) => {
                         if channel.uri != known.uri {
-                            changed(&channel.uri);
+                            if let Ok(token) = channel.token() {
+                                changed(&token);
+                            }
                         }
                         DAY
                     }
@@ -1125,6 +1236,51 @@ mod tests {
         assert_eq!(read(b"plain", "m2").data["text"], "plain");
         assert_eq!(read(b"[1]", "m3").data["text"], "[1]");
         assert!(read(b"", "m4").data.is_empty());
+    }
+
+    /// A real message in the clear, and one encrypted for the device, as WNS carries them.
+    #[cfg(windows)]
+    #[test]
+    fn a_message_of_windows_is_read_in_clear_or_encrypted() {
+        let place = place("wns");
+        // The device and the message of RFC 8291, appendix A.
+        let channel = Channel {
+            object: String::new(),
+            uri: "https://wns2.notify.windows.com/?token=a".into(),
+            own: "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94".into(),
+            auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+        };
+        std::fs::write(
+            place.file("-wns.json"),
+            serde_json::to_vec(&channel).unwrap(),
+        )
+        .unwrap();
+        let token: Value = serde_json::from_str(&channel.token().unwrap()).unwrap();
+        assert_eq!(token["endpoint"], channel.uri);
+        assert_eq!(
+            token["keys"]["p256dh"],
+            "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+        );
+
+        let clear = Channel::open(&place, br#"{"data":{"a":"b"}}"#).unwrap();
+        assert_eq!((clear.id, clear.data["a"].as_str()), (None, "b"));
+        assert_eq!(
+            Channel::open(&place, b"hello").unwrap().data["text"],
+            "hello"
+        );
+
+        let sealed = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN";
+        // As a server's library writes base64, too.
+        let usual = sealed.replace('-', "+").replace('_', "/") + "==";
+        for sealed in [sealed, &usual] {
+            let message = Channel::open(&place, sealed.as_bytes()).unwrap();
+            assert_eq!(
+                message.data["text"],
+                "When I grow up, I want to be a watermelon"
+            );
+        }
+        let changed = sealed.replace("a-fN", "a-fM");
+        assert_eq!(Channel::open(&place, changed.as_bytes()), None);
     }
 
     #[test]
