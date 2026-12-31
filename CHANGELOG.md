@@ -156,6 +156,13 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Notifications that replace one another, and that go away** (J1061). `SystemNotification::key`
+  keeps only the last notification of a key, even across runs, and `SystemNotification::dismiss`
+  takes it away, on Windows, Linux, Android and the web. In a headless entry point,
+  `HeadlessContext::dismiss`, and `JobNotification::key` now counts on Windows and Linux too.
+- **Push notifications show their image, and can be taken away, on Windows and Linux** (J1061).
+  The image is also shown on Android with UnifiedPush, where a click on the heading several
+  notifications are gathered under gives each message to `opened()`.
 - **Late clicks and buttons of notifications on Android** (J1060). With the application closed, a
   click now says which notification it was, to `on_notification`. A button runs the headless entry
   point `notification` (`HeadlessContext::notification`), or waits for the next start; before, it

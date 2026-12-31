@@ -120,6 +120,33 @@ pub(crate) fn listen() {
     }
 }
 
+/// Takes away the notification with this key, a background job's too (milestone 1061).
+pub(crate) fn dismiss(key: &str) -> Result<(), NotificationError> {
+    let handle = HANDLE
+        .get()
+        .ok_or_else(|| failed("the notification bridge was not loaded"))?;
+    let mut env = handle
+        .vm
+        .attach_current_thread_permanently()
+        .map_err(|err| failed(&format!("no Java thread ({err})")))?;
+    let class: &JClass = handle.class.as_obj().into();
+    let gone = string(&mut env, key).and_then(|key| {
+        env.call_static_method(
+            class,
+            "dismiss",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[
+                JValue::Object(handle.activity.as_obj()),
+                JValue::Object(&key),
+            ],
+        )
+    });
+    gone.map(drop).map_err(|err| {
+        clear_exception(&mut env);
+        NotificationError(format!("the notification could not be taken away: {err}"))
+    })
+}
+
 /// Shows `notification` and waits for its answer.
 pub(crate) fn show(
     notification: &SystemNotification,
@@ -230,6 +257,10 @@ fn run(
     env.set_boolean_array_region(&flags, 0, &opens)
         .map_err(jni)?;
     let data = string(env, &notification.data).map_err(jni)?;
+    let key = match &notification.key {
+        Some(key) => string(env, key).map_err(jni)?,
+        None => JObject::null(),
+    };
     let image = match &notification.image {
         Some(path) => string(env, &path.to_string_lossy()).map_err(jni)?,
         None => JObject::null(),
@@ -239,7 +270,7 @@ fn run(
             class,
             "post",
             "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;\
-             [Ljava/lang/String;[ZLjava/lang/String;ZLjava/lang/String;)I",
+             [Ljava/lang/String;[ZLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;)I",
             &[
                 JValue::Object(activity),
                 JValue::Object(&title),
@@ -250,6 +281,7 @@ fn run(
                 JValue::Object(&image),
                 JValue::Bool(notification.silent.into()),
                 JValue::Object(&data),
+                JValue::Object(&key),
             ],
         )
         .and_then(|value| value.i())

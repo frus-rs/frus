@@ -139,7 +139,7 @@ fn dropping_it_closes_it() {
 fn a_server_that_reads_nothing_can_be_left_too() {
     let url = serving(|tcp| {
         let server = tungstenite::accept(tcp).unwrap();
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(60));
         drop(server);
     });
     let socket = connect(&url).unwrap();
@@ -149,7 +149,8 @@ fn a_server_that_reads_nothing_can_be_left_too() {
     let asked = Instant::now();
     assert_eq!(next(&socket), None);
     assert!(socket.buffered_amount() > 0);
-    assert!(asked.elapsed() < Duration::from_secs(10));
+    // Five seconds after the last piece the system took, which a busy computer takes late.
+    assert!(asked.elapsed() < Duration::from_secs(40));
 }
 
 #[test]

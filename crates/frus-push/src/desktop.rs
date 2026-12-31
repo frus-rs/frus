@@ -11,11 +11,12 @@
 //!
 //! Windows' own service is the other way there ([`wns`](crate::wns)): it needs no such process.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{prelude::BASE64_STANDARD, prelude::BASE64_URL_SAFE_NO_PAD as BASE64, Engine};
 use frus::plugin::{Answer, Emitter, Handler, PluginError};
@@ -463,9 +464,9 @@ fn deliver(place: &Place, role: Role, message: Message) {
 /// [`clicked`] is told (milestone 1058).
 #[cfg(windows)]
 fn show(place: &Place, _role: Role, message: Message) {
-    let shown = message.notification.clone().unwrap_or_default();
-    let notification = SystemNotification::new(shown.title.unwrap_or_default())
-        .body(shown.body.unwrap_or_default());
+    let Some(notification) = described(place, &message) else {
+        return;
+    };
     let done = keep_shown(place, &message)
         .map_err(|why| why.to_string())
         .and_then(|key| notification.__post(&key).map_err(|why| why.to_string()));
@@ -474,13 +475,111 @@ fn show(place: &Place, _role: Role, message: Message) {
     }
 }
 
+/// What the system is asked to show, its picture fetched. `None` when another message with this
+/// one's key came while it was.
+fn described(place: &Place, message: &Message) -> Option<SystemNotification> {
+    /// The last message of each key.
+    static LAST: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(|lock| lock.into_inner());
+
+    let shown = message.notification.clone().unwrap_or_default();
+    let mut notification = SystemNotification::new(shown.title.unwrap_or_default())
+        .body(shown.body.unwrap_or_default());
+    let turn = message.collapse_key.as_ref().map(|key| {
+        let mut last = last();
+        let turn = last.get_or_insert_default().entry(key.clone()).or_default();
+        *turn += 1;
+        *turn
+    });
+    if let Some(address) = &shown.image {
+        match picture(place, address) {
+            Ok(file) => notification = notification.image(file),
+            Err(why) => log::warn!("push: shown without its picture, {why}"),
+        }
+    }
+    let Some(key) = &message.collapse_key else {
+        return Some(notification);
+    };
+    let now = last().as_ref().and_then(|last| last.get(key).copied());
+    (now == turn).then(|| notification.key(notified(key)))
+}
+
+/// The key of the notification for the messages with this `collapse_key`: not one of the
+/// application's own.
+fn notified(collapse_key: &str) -> String {
+    format!("push:{collapse_key}")
+}
+
+/// Fetches a notification's picture into a file, which the system reads when it likes.
+fn picture(place: &Place, address: &str) -> Result<PathBuf, String> {
+    /// The person waits for the message, not for its picture.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    /// Windows shows none above 3 MB.
+    const LARGEST: usize = 3 << 20;
+
+    if !address.starts_with("https://") && !address.starts_with("http://") {
+        return Err("whose address is not one of the web".into());
+    }
+    let until = Instant::now() + PATIENCE;
+    let options = frus::dio::BaseOptions::new()
+        .connect_timeout(PATIENCE)
+        .receive_timeout(PATIENCE);
+    let bytes = pollster::block_on(async {
+        let failed = |why: frus::dio::DioException| why.to_string();
+        let mut stream = frus::dio::Dio::with_options(options)
+            .get(address)
+            .stream()
+            .await
+            .map_err(failed)?
+            .data
+            .ok_or("which is empty")?;
+        let mut bytes = Vec::new();
+        while let Some(part) = stream.next().await {
+            bytes.extend_from_slice(&part.map_err(failed)?);
+            if bytes.len() > LARGEST {
+                return Err("which is larger than 3 MB".to_owned());
+            }
+            if Instant::now() > until {
+                return Err("which takes too long to come".to_owned());
+            }
+        }
+        Ok(bytes)
+    })?;
+    let kind = kind(&bytes).ok_or("which is no PNG, JPEG, GIF or WebP")?;
+    let (folder, name) = fresh(place, "-pictures").map_err(|why| why.to_string())?;
+    let file = folder.join(format!("{name}.{kind}"));
+    std::fs::write(&file, bytes).map_err(|why| why.to_string())?;
+    Ok(file)
+}
+
+/// The extension of a picture, from what it holds.
+fn kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        _ => None,
+    }
+}
+
 /// The messages of the notifications that can still be clicked, one file each.
 #[cfg(windows)]
 fn keep_shown(place: &Place, message: &Message) -> std::io::Result<String> {
+    let (folder, key) = fresh(place, "-shown")?;
+    std::fs::write(
+        folder.join(&key),
+        serde_json::to_vec(message).map_err(std::io::Error::other)?,
+    )?;
+    Ok(key)
+}
+
+/// A folder with room for one more file, and a name for it. The oldest files make the room.
+fn fresh(place: &Place, folder: &str) -> std::io::Result<(PathBuf, String)> {
     /// As many as Windows keeps of one application.
     const MOST: usize = 20;
 
-    let folder = place.file("-shown");
+    let folder = place.file(folder);
     std::fs::create_dir_all(&folder)?;
     let mut names: Vec<_> = std::fs::read_dir(&folder)?
         .flatten()
@@ -496,16 +595,12 @@ fn keep_shown(place: &Place, message: &Message) -> std::io::Result<String> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let key = format!(
+    let name = format!(
         "{:016x}{:08x}",
         since.as_micros(),
         u32::from_ne_bytes(chance)
     );
-    std::fs::write(
-        folder.join(&key),
-        serde_json::to_vec(message).map_err(std::io::Error::other)?,
-    )?;
-    Ok(key)
+    Ok((folder, name))
 }
 
 /// The message kept as `key`, once.
@@ -540,9 +635,9 @@ fn opened(message: Message) {
 /// Shows the notification, and waits for what the person does with it.
 #[cfg(not(windows))]
 fn show(place: &Place, role: Role, message: Message) {
-    let shown = message.notification.clone().unwrap_or_default();
-    let notification = SystemNotification::new(shown.title.unwrap_or_default())
-        .body(shown.body.unwrap_or_default());
+    let Some(notification) = described(place, &message) else {
+        return;
+    };
     match notification.show() {
         Ok(frus::NotificationResponse::Clicked) if role == Role::Window => opened(message),
         Ok(frus::NotificationResponse::Clicked) => {
@@ -1162,11 +1257,10 @@ impl PushApi for Desktop {
         answer.error(no_topics());
     }
 
-    fn dismiss(&self, _collapse_key: String, answer: Answer<()>) {
-        answer.error(PluginError::new(
-            PluginError::UNSUPPORTED,
-            "a notification of the desktop's is taken away by the person",
-        ));
+    fn dismiss(&self, collapse_key: String, answer: Answer<()>) {
+        off(answer, move || {
+            SystemNotification::dismiss(&notified(&collapse_key)).map_err(failed)
+        });
     }
 
     fn listen_messages(&self, events: Emitter<Message>) {
@@ -1363,6 +1457,63 @@ mod tests {
         assert_eq!(take_shown(&place, &keys[3]), None);
         assert_eq!(take_shown(&place, &keys[22]), Some(message(22)));
         assert_eq!(take_shown(&place, "../window.json"), None);
+    }
+
+    /// Answers one request with `body`, and gives the address to ask.
+    fn served(body: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/picture", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            // The end is refused when the picture is too large.
+            let _ = client.write_all(head.as_bytes());
+            let _ = client.write_all(&body);
+        });
+        address
+    }
+
+    #[test]
+    fn a_picture_is_fetched_when_it_is_one() {
+        let place = place("picture");
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let file = picture(&place, &served(png.clone())).unwrap();
+        assert_eq!(file.extension().unwrap(), "png");
+        assert_eq!(std::fs::read(&file).unwrap(), png);
+
+        let refused = |body: Vec<u8>| picture(&place, &served(body)).unwrap_err();
+        assert!(refused(b"<html>".to_vec()).contains("no PNG"));
+        let mut large = png;
+        large.resize((3 << 20) + 1, 0);
+        assert!(refused(large).contains("larger"));
+        assert!(picture(&place, "file:///C:/secret.png").is_err());
+        assert_eq!(kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(kind(b""), None);
+    }
+
+    #[test]
+    fn the_last_message_of_a_key_is_the_one_shown() {
+        let place = place("last");
+        let first = br#"{"notification":{"title":"1","image":"ADDRESS"},"collapse_key":"last"}"#;
+        // Its picture comes only once the second message did.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        let first = String::from_utf8_lossy(first).replace("ADDRESS", &address);
+        let slow = {
+            let place = place.clone();
+            std::thread::spawn(move || described(&place, &read(first.as_bytes(), "")))
+        };
+        let asked = server.accept().unwrap();
+        let second = br#"{"notification":{"title":"2"},"collapse_key":"last"}"#;
+        let second = described(&place, &read(second, ""));
+        assert_eq!(second, Some(SystemNotification::new("2").key("push:last")));
+        drop(asked);
+        assert_eq!(slow.join().unwrap(), None);
     }
 
     #[test]

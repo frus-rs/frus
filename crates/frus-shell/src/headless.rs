@@ -260,17 +260,20 @@ impl HeadlessContext {
         }
         #[cfg(all(desktop, feature = "notifications"))]
         {
-            let _ = (key, link);
+            let _ = link;
             crate::SystemNotification::new(title)
                 .body(body)
+                .key(key.unwrap_or_else(|| self.name.clone()))
                 .post_desktop()
                 .map_err(|err| JobError::Platform(err.to_string()))
         }
         // The browser's, without waiting for the person's answer (milestone 948).
         #[cfg(all(web, feature = "notifications"))]
         {
-            let _ = (key, link);
-            let notification = crate::SystemNotification::new(title).body(body);
+            let _ = link;
+            let notification = crate::SystemNotification::new(title)
+                .body(body)
+                .key(key.unwrap_or_else(|| self.name.clone()));
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(err) = notification.show_async().await {
                     log::warn!("a background job's notification: {err}");
@@ -285,6 +288,33 @@ impl HeadlessContext {
         )))]
         {
             let _ = (title, body, key, link);
+            Err(JobError::Unsupported(
+                "notifications from a job need the `notifications` feature on the desktop and \
+                 the web, and Android",
+            ))
+        }
+    }
+
+    /// Takes away the notification with this key (milestone 1061), posted by a job or shown by the
+    /// window: the message was read on another device, say, and the server sent word of it. Nothing
+    /// happens when there is none. On macOS it is an error: only the person takes one away there.
+    pub fn dismiss(&self, key: &str) -> Result<(), JobError> {
+        #[cfg(android)]
+        {
+            let handle = self
+                .android
+                .as_ref()
+                .ok_or(JobError::Unsupported("not run by the job service"))?;
+            android::dismiss(handle, key)
+        }
+        #[cfg(all(any(desktop, web), feature = "notifications"))]
+        {
+            crate::SystemNotification::dismiss(key)
+                .map_err(|err| JobError::Platform(err.to_string()))
+        }
+        #[cfg(not(any(android, all(any(desktop, web), feature = "notifications"))))]
+        {
+            let _ = key;
             Err(JobError::Unsupported(
                 "notifications from a job need the `notifications` feature on the desktop and \
                  the web, and Android",
@@ -320,8 +350,9 @@ impl JobNotification {
     }
 
     /// Of the notifications with one key, only the last stays: one per conversation, say.
-    /// Without a key, the entry point's name is the key. Android only: elsewhere each
-    /// notification stays.
+    /// Without a key, the entry point's name is the key. As
+    /// [`SystemNotification::key`](crate::SystemNotification::key), which it replaces too: macOS
+    /// alone keeps them all.
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
@@ -1090,6 +1121,22 @@ mod android {
         .map_err(|err| cleared(&mut env, err))
     }
 
+    pub(super) fn dismiss(handle: &Handle, key: &str) -> Result<(), JobError> {
+        let mut env = handle.vm.attach_current_thread().map_err(platform)?;
+        let class: &JClass = handle.class.as_obj().into();
+        let key = env.new_string(key).map_err(platform)?;
+        let gone = env.call_static_method(
+            class,
+            "dismiss",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[
+                JValue::Object(handle.context.as_obj()),
+                JValue::Object(&key),
+            ],
+        );
+        gone.map(drop).map_err(|err| cleared(&mut env, err))
+    }
+
     pub(super) fn notify(
         handle: &Handle,
         key: &str,
@@ -1102,6 +1149,7 @@ mod android {
         let id = key.bytes().fold(17i32, |hash, byte| {
             hash.wrapping_mul(31).wrapping_add(byte as i32)
         });
+        let key = env.new_string(key).map_err(platform)?;
         let title = env.new_string(title).map_err(platform)?;
         let body = env.new_string(body).map_err(platform)?;
         let link = match link {
@@ -1112,13 +1160,14 @@ mod android {
             .call_static_method(
                 class,
                 "notify",
-                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
                 &[
                     JValue::Object(handle.context.as_obj()),
                     JValue::Int(id),
                     JValue::Object(&title),
                     JValue::Object(&body),
                     JValue::Object(&link),
+                    JValue::Object(&key),
                 ],
             )
             .and_then(|value| value.i());

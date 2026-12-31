@@ -90,6 +90,7 @@ pub struct SystemNotification {
     pub(crate) image: Option<PathBuf>,
     pub(crate) silent: bool,
     pub(crate) data: String,
+    pub(crate) key: Option<String>,
 }
 
 /// What the person did with a [`SystemNotification`].
@@ -185,6 +186,46 @@ impl SystemNotification {
         self
     }
 
+    /// Of the notifications with one key, **only the last stays** (milestone 1061): one for a
+    /// conversation, say. The one before goes away as if the person had dismissed it, even one an
+    /// earlier run of the application showed. [`dismiss`](Self::dismiss) takes it away by its key.
+    /// macOS keeps them all.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Takes away the notification shown with this [`key`](Self::key) (milestone 1061): the person
+    /// has read the message in the application, or on another device. Whoever waits for it is
+    /// answered [`Closed`](NotificationResponse::Closed). Nothing happens when there is none.
+    ///
+    /// Also takes away a [`JobNotification`](crate::JobNotification) of that key. On the Web, only
+    /// one this page showed.
+    ///
+    /// # Errors
+    ///
+    /// On macOS, always: there only the person takes a notification away.
+    pub fn dismiss(key: &str) -> Result<(), NotificationError> {
+        #[cfg(windows)]
+        return crate::notification_windows::dismiss(key);
+        #[cfg(all(desktop, not(windows), not(target_os = "macos")))]
+        return crate::notification_linux::dismiss(key);
+        #[cfg(android)]
+        return crate::android_notification::dismiss(key);
+        #[cfg(web)]
+        {
+            crate::notification_web::dismiss(key);
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = key;
+            Err(NotificationError(
+                "macOS leaves it to the person to take a notification away".into(),
+            ))
+        }
+    }
+
     /// Shows the notification and waits for its answer **without blocking**: the call for the
     /// Web, where nothing may block, and for `Command::perform_async` or a component's
     /// `spawn_async` on every platform. Natively it is [`show`](Self::show), moved to a thread
@@ -233,13 +274,18 @@ impl SystemNotification {
         let answer = {
             let error = |e: notify_rust::error::Error| NotificationError(e.to_string());
             let mut answer = NotificationResponse::Closed;
-            self.native()
-                .show()
-                .map_err(error)?
+            let shown = self.shown().map_err(error)?;
+            #[cfg(not(target_os = "macos"))]
+            let id = shown.id();
+            shown
                 .wait_for_response(|platform: &notify_rust::NotificationResponse| {
                     answer = response(platform);
                 })
                 .map_err(error)?;
+            #[cfg(not(target_os = "macos"))]
+            if let Some(key) = &self.key {
+                crate::notification_linux::forget(key, id);
+            }
             answer
         };
         let forward = match &answer {
@@ -260,10 +306,27 @@ impl SystemNotification {
         #[cfg(windows)]
         return crate::notification_windows::post(self, None);
         #[cfg(not(windows))]
-        self.native()
-            .show()
+        self.shown()
             .map(drop)
             .map_err(|e| NotificationError(e.to_string()))
+    }
+
+    /// Shows it through the desktop's library, in the place of the one with its key.
+    #[cfg(all(desktop, not(windows)))]
+    fn shown(&self) -> Result<notify_rust::NotificationHandle, notify_rust::error::Error> {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(key) = &self.key {
+            // Not `replaces_id`: a desktop then changes the one it has without a word.
+            if let Err(why) = Self::dismiss(key) {
+                log::debug!("notification {:?}: {why}", self.title);
+            }
+        }
+        let shown = self.native().show()?;
+        #[cfg(not(target_os = "macos"))]
+        if let Some(key) = &self.key {
+            crate::notification_linux::keep(key, shown.id());
+        }
+        Ok(shown)
     }
 
     /// Shows it without waiting (milestone 1058). A click, at once or later, brings the window or
@@ -418,9 +481,25 @@ const NAME: &str = "notification-name.txt";
 #[cfg(desktop)]
 const ICON: &str = "notification-icon.png";
 
+/// A name for `key`, always the same one, short and with no character a file or Windows refuses.
+#[cfg(desktop)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn mark(key: &str) -> String {
+    format!("{:032x}", fingerprint(key.bytes()))
+}
+
+/// FNV-1a on 128 bits.
+#[cfg(desktop)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn fingerprint(bytes: impl Iterator<Item = u8>) -> u128 {
+    bytes.fold(0x6c62272e07bb014262b821756295c58d_u128, |hash, byte| {
+        (hash ^ u128::from(byte)).wrapping_mul(0x0000000001000000000000000000013b)
+    })
+}
+
 /// The application's cache folder.
 #[cfg(desktop)]
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     crate::cache_dir::desktop(
         std::env::consts::OS,
         |name| std::env::var_os(name),
@@ -525,6 +604,16 @@ mod tests {
         assert_eq!(notification.title, "Water the plants");
         assert_eq!(notification.body, "Due today");
         assert_eq!(SystemNotification::new("Done").body, "");
+    }
+
+    /// **A key has one mark**, unlike another's.
+    #[test]
+    fn a_key_has_one_mark() {
+        assert_eq!(mark("conversation-42"), mark("conversation-42"));
+        assert_ne!(mark("conversation-42"), mark("Conversation-42"));
+        assert_eq!(mark("").len(), 32);
+        let keyed = SystemNotification::new("Ana").key("conversation-42");
+        assert_eq!(keyed.key.as_deref(), Some("conversation-42"));
     }
 
     /// **A run without a window sends under the name and icon the last window had.**

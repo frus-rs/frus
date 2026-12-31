@@ -14,12 +14,29 @@
 //!   and the notification is shown with its title and body. Its icon is the page's own — the
 //!   tab's icon, which is the application's unless the page names another.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Notification, NotificationOptions, NotificationPermission};
 
 use crate::notification::{NotificationError, NotificationResponse, SystemNotification};
+
+thread_local! {
+    /// Those this page shows, by their keys (milestone 1061).
+    static KEYED: RefCell<HashMap<String, Notification>> = RefCell::default();
+}
+
+/// Closes the one this page shows with this key. Whoever waits for it hears that it closed.
+#[inline(never)]
+pub(crate) fn dismiss(key: &str) {
+    let shown = KEYED.with_borrow_mut(|keyed| keyed.remove(key));
+    if let Some(shown) = shown {
+        shown.close();
+    }
+}
 
 /// Shows `notification` and waits for what the person does with it.
 pub(crate) async fn show(
@@ -46,8 +63,17 @@ pub(crate) async fn show(
     if let Some(icon) = page_icon() {
         options.set_icon(&icon);
     }
+    if let Some(key) = &notification.key {
+        dismiss(key);
+        // One another page of the site shows, too.
+        options.set_tag(key);
+    }
     let shown = Notification::new_with_options(&notification.title, &options)
         .map_err(|err| failed(&describe(&err)))?;
+
+    if let Some(key) = &notification.key {
+        KEYED.with_borrow_mut(|keyed| keyed.insert(key.clone(), shown.clone()));
+    }
 
     // One promise for the three ways it ends. Each handler is a closure the browser frees once
     // it has run; the ones that never run are a few bytes kept for the page's life.
@@ -78,6 +104,14 @@ pub(crate) async fn show(
         .await
         .ok()
         .and_then(|value| value.as_string());
+    if let Some(key) = &notification.key {
+        KEYED.with_borrow_mut(|keyed| {
+            // Another may have taken its place.
+            if keyed.get(key) == Some(&shown) {
+                keyed.remove(key);
+            }
+        });
+    }
     match what.as_deref() {
         Some("clicked") => Ok(NotificationResponse::Clicked),
         Some("closed") => Ok(NotificationResponse::Closed),
