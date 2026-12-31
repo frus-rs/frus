@@ -241,7 +241,8 @@ fn receive(env: &mut JNIEnv, activity: &JObject, intent: &JObject, launch: bool)
     }
 }
 
-/// `FrusIntents.nativeReceived`: `{"link", data}` or `{"share", text, subject, type, file…}`,
+/// `FrusIntents.nativeReceived`: `{"link", data}`, `{"share", text, subject, type, file…}` or
+/// `{"notification", data, button, gathered data…}` (milestone 1060),
 /// from the main thread or the thread that copied the files. Queued for the loop, which is
 /// asked for a frame.
 extern "system" fn native_received<'local>(
@@ -277,6 +278,11 @@ extern "system" fn native_received<'local>(
                 files: values.flatten().map(PathBuf::from).collect(),
             });
         }
+        Some("notification") => crate::notification_click::push(crate::NotificationClick {
+            data: values.next().flatten().unwrap_or_default(),
+            button: values.next().flatten(),
+            gathered: values.flatten().collect(),
+        }),
         _ => return,
     }
     crate::android_lifecycle::wake();

@@ -194,13 +194,17 @@ struct Click {
     plugin: bool,
     text: String,
     button: Option<String>,
+    /// The button brings the application forward.
+    opens: bool,
 }
 
 impl Click {
-    /// `id;<p or a><length of the text>;<text>`, and `b<button>` if it was one.
+    /// `id;<p or a><length of the text>;<text>`, and `b<button>` if it was one, or
+    /// `o<button>` if it is one that opens the application.
     fn write(&self) -> String {
         let whose = if self.plugin { 'p' } else { 'a' };
-        let button = self.button.as_ref().map(|button| format!("b{button}"));
+        let kind = if self.opens { 'o' } else { 'b' };
+        let button = self.button.as_ref().map(|button| format!("{kind}{button}"));
         format!(
             "{};{whose}{};{}{}",
             self.id,
@@ -220,7 +224,8 @@ impl Click {
             id: id.to_owned(),
             plugin,
             text: text.to_owned(),
-            button: button.strip_prefix('b').map(str::to_owned),
+            button: button.strip_prefix(['b', 'o']).map(str::to_owned),
+            opens: button.starts_with('o'),
         })
     }
 
@@ -240,6 +245,7 @@ fn xml(notification: &SystemNotification, id: &str, key: Option<&str>) -> String
             plugin: key.is_some(),
             text: key.unwrap_or(&notification.data).to_owned(),
             button: button.cloned(),
+            opens: button.is_some_and(|button| notification.opens(button)),
         };
         click.write()
     };
@@ -320,13 +326,14 @@ fn clicked(text: &str) {
     if answer(&click.id, click.response()) {
         return;
     }
-    if click.button.is_none() {
+    if click.button.is_none() || click.opens {
         raise();
     }
     if !click.plugin {
         crate::notification_click::push(crate::NotificationClick {
             data: click.text,
             button: click.button,
+            gathered: Vec::new(),
         });
         wake();
         return;
@@ -594,6 +601,7 @@ mod tests {
                 plugin: false,
                 text: "né;1b\"".into(),
                 button: button.map(str::to_owned),
+                opens: button == Some("reply"),
             })
         };
         assert_eq!(Click::read(&find("/toast/@launch")), click(None));
@@ -601,11 +609,22 @@ mod tests {
             Click::read(&find("//action/@arguments")),
             click(Some("yes;\""))
         );
+        let reply = SystemNotification::new("")
+            .data("né;1b\"")
+            .opening_button("reply", "Reply");
+        document
+            .LoadXml(&HSTRING::from(xml(&reply, "i1", None)))
+            .unwrap();
+        assert_eq!(
+            Click::read(&find("//action/@arguments")),
+            click(Some("reply"))
+        );
         let plugin = Click::read(&Click::write(&Click {
             id: "2".into(),
             plugin: true,
             text: "k".into(),
             button: None,
+            opens: false,
         }));
         assert!(plugin.is_some_and(|click| click.plugin && click.text == "k"));
         assert_eq!(Click::read("i;a9;short"), None);
@@ -627,6 +646,7 @@ mod tests {
         let click = |button: &str| crate::NotificationClick {
             data: "note".into(),
             button: Some(button.into()),
+            gathered: Vec::new(),
         };
         assert_eq!(
             crate::notification_click::take(),

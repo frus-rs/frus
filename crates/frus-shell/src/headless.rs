@@ -155,6 +155,34 @@ impl HeadlessContext {
         self.input.as_deref()
     }
 
+    /// The button of a notification the person pressed while the application was closed, for the
+    /// entry point named `notification` (milestone 1060). Android opens no window for a button, so
+    /// this is where *Done* or *Later* is acted on:
+    ///
+    /// ```no_run
+    /// # fn app() -> frus_shell::FrusApp { unimplemented!() }
+    /// fn on_button(cx: &frus_shell::HeadlessContext) -> anyhow::Result<()> {
+    ///     if let Some(click) = cx.notification() {
+    ///         if click.button.as_deref() == Some("done") {
+    ///             cx.write_file("done.txt", click.data.as_bytes())?;
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// # // frus::main!(app(), headless: { "notification" => on_button });
+    /// ```
+    ///
+    /// Android gives it some ten seconds; what takes longer is a [job](crate::schedule_job)'s.
+    /// Without that entry point, or when it answers an error, the press waits for the next start,
+    /// and goes to [`Application::on_notification`](crate::Application::on_notification). Windows
+    /// opens the application for a button, and gives it the press there.
+    pub fn notification(&self) -> Option<crate::NotificationClick> {
+        if self.name != "notification" {
+            return None;
+        }
+        crate::NotificationClick::read(self.input()?)
+    }
+
     /// Whether the system asked the job to stop — its constraints no longer hold, or it ran
     /// too long. An entry point that loops checks it and returns; the job is run again later.
     pub fn is_stopped(&self) -> bool {

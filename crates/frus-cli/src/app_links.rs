@@ -194,6 +194,11 @@ pub(crate) fn finish_package(
         patched =
             crate::android_pack::set_attribute(&patched, "<application", "android:hasCode", "true");
     }
+    // The buttons of its notifications, heard once it is closed (milestone 1060). The receiver's
+    // code is the activity's.
+    if with_activity && crate::android_activity::shows_notifications(dir, &libraries) {
+        patched = crate::android_activity::with_notification_receiver(&patched);
+    }
     if let Some(library) = &jobs {
         patched = crate::android_jobs::add_to_manifest(&patched, library);
     }

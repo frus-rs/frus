@@ -19,6 +19,10 @@
 //! (`[package.metadata.android.application.activity] name`) is left as it is; one built by hand
 //! with `cargo apk` runs in the native activity, as before.
 //!
+//! An application that shows notifications also gets their receiver (milestone 1060),
+//! `dev.frus.FrusNotificationReceiver`, compiled with the activity: it hears their buttons once
+//! the application is closed.
+//!
 //! The manifest also declares the window manager's extensions as an optional library
 //! (milestone 1020): the system library a foldable's hinge and fold are read from. A device
 //! without it runs the application all the same.
@@ -28,6 +32,10 @@ pub(crate) const ACTIVITY: &str = "dev.frus.FrusActivity";
 
 /// The activity, compiled (`scripts/build-activity-dex.sh`): the package's `classes.dex`.
 pub(crate) const DEX: &[u8] = include_bytes!("../assets/frus_activity.dex");
+
+/// The receiver of the notifications' buttons. An application's library holds this name when it
+/// was built with frus's `notifications` feature.
+const RECEIVER: &str = "dev.frus.FrusNotificationReceiver";
 
 /// The native activity's class, cargo-apk's default.
 const NATIVE: &str = "android.app.NativeActivity";
@@ -58,6 +66,31 @@ pub(crate) fn use_frus_activity(manifest: &str) -> Option<String> {
         "android:hasCode",
         "true",
     )))
+}
+
+/// Whether one of a package's libraries shows notifications.
+pub(crate) fn shows_notifications(dir: &std::path::Path, libraries: &[String]) -> bool {
+    libraries.iter().any(|library| {
+        std::fs::read(dir.join(library)).is_ok_and(|bytes| {
+            bytes
+                .windows(RECEIVER.len())
+                .any(|at| at == RECEIVER.as_bytes())
+        })
+    })
+}
+
+/// `manifest` declaring the receiver of the notifications' buttons, once. Not exported, and with
+/// no intent filter: only the notifications' own intents reach it.
+pub(crate) fn with_notification_receiver(manifest: &str) -> String {
+    let named = format!("android:name=\"{RECEIVER}\"");
+    match manifest.rfind("</application>") {
+        Some(end) if !manifest.contains(&named) => format!(
+            "{}<receiver {named} android:exported=\"false\"/>{}",
+            &manifest[..end],
+            &manifest[end..]
+        ),
+        _ => manifest.to_string(),
+    }
 }
 
 /// The optional system library a foldable's hinge and fold are read from (milestone 1020).
@@ -96,6 +129,30 @@ mod tests {
     use super::*;
 
     const WRITTEN: &str = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.app"><application android:debuggable="true" android:hasCode="false" android:label="app"><activity android:configChanges="orientation|keyboardHidden" android:label="app" android:name="android.app.NativeActivity" android:exported="true"><meta-data android:name="android.app.lib_name" android:value="app"/><intent-filter><action android:name="android.intent.action.MAIN"/></intent-filter></activity></application></manifest>"#;
+
+    #[test]
+    fn an_application_with_notifications_hears_their_buttons() {
+        let patched = with_notification_receiver(WRITTEN);
+        assert!(patched.contains(
+            "<receiver android:name=\"dev.frus.FrusNotificationReceiver\" android:exported=\"false\"/></application>"
+        ));
+        assert_eq!(with_notification_receiver(&patched), patched);
+        // The name in the code is the class the manifest names, compiled with the activity.
+        let class = format!("L{};", RECEIVER.replace('.', "/"));
+        assert!(DEX.windows(class.len()).any(|at| at == class.as_bytes()));
+
+        let dir = std::env::temp_dir().join(format!("frus-receiver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plain.so"), b"\x7fELF nothing here").unwrap();
+        std::fs::write(dir.join("notes.so"), format!("\x7fELF {RECEIVER}..")).unwrap();
+        let shows = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            shows_notifications(&dir, &names)
+        };
+        assert!(!shows(&["plain.so", "missing.so"]));
+        assert!(shows(&["plain.so", "notes.so"]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_native_activity_becomes_frus_s() {
