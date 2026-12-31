@@ -4147,7 +4147,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         }
         #[cfg(all(desktop, feature = "global-shortcuts"))]
         self.shortcut_presses();
-        #[cfg(windows)]
+        #[cfg(any(windows, android))]
         self.receive_notification_clicks();
         #[cfg(all(desktop, feature = "tray"))]
         self.tray_events(event_loop);
@@ -9251,6 +9251,9 @@ impl<A: Application> App<A> {
         // frame's.
         #[cfg(android)]
         if let Some(app) = self.android_app.as_ref() {
+            // The buttons pressed while it was closed first (milestone 1060).
+            #[cfg(feature = "notifications")]
+            crate::android_notification::listen();
             crate::android_link::receive_launch_share(app);
         }
         #[cfg(android)]
@@ -9372,7 +9375,7 @@ impl<A: Application> App<A> {
 
     /// The notifications of an earlier run clicked since the last turn (milestone 1059). Not at a
     /// frame's start: a button is pressed with the window minimised too, which draws none.
-    #[cfg(windows)]
+    #[cfg(any(windows, android))]
     fn receive_notification_clicks(&mut self) {
         for click in crate::notification_click::take() {
             let command = self.app.on_notification(click);

@@ -160,10 +160,15 @@ pub trait Application {
     }
 
     /// **The person clicked a notification an earlier run showed** (milestone 1059), or pressed one
-    /// of its buttons: the application had been closed, and Windows opened it again for that. Also
-    /// called for a notification whose answer nobody waits for any more. On Windows only: elsewhere
-    /// a click opens the application at most, and does not say which it was. The default ignores it.
-    /// See [`NotificationClick`](crate::NotificationClick).
+    /// of its buttons: the application had been closed since. On Windows and Android, which open it
+    /// again for a click, and Windows for a button too. Android opens it for a button only if it is
+    /// an [`opening_button`](crate::SystemNotification::opening_button); the others come at the
+    /// next start, unless a headless entry point took them
+    /// ([`HeadlessContext::notification`](crate::HeadlessContext::notification)). The default
+    /// ignores it. See [`NotificationClick`](crate::NotificationClick).
+    ///
+    /// On Android another application can open this one with a `data` of its choice, as it can with
+    /// a link: check it as you would check a link.
     fn on_notification(&mut self, click: crate::NotificationClick) -> Command<Self::Message> {
         let _ = click;
         Command::none()

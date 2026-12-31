@@ -156,6 +156,15 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Late clicks and buttons of notifications on Android** (J1060). With the application closed, a
+  click now says which notification it was, to `on_notification`. A button runs the headless entry
+  point `notification` (`HeadlessContext::notification`), or waits for the next start; before, it
+  did nothing. A click on the heading several notifications are gathered under says which they were
+  (`NotificationClick::gathered`). `SystemNotification::opening_button` adds a button that brings the application
+  forward, on every desktop too. Build the package again with `frus build` or `frus run`.
+- **Fixed: an Android application without an icon could show no notification** (J1060), and a
+  notification could replace one left by an earlier run, or answer `Clicked` as soon as it was
+  posted.
 - **A notification clicked after the application was closed says which it was** (J1059). On
   Windows, `FrusApp::on_notification` (or `Application::on_notification`) receives what
   `SystemNotification::data` had given it, and the button pressed, if any.

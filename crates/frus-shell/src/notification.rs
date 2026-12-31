@@ -50,7 +50,9 @@
 //! - **Linux**: the desktop's notification server, over D-Bus; with no server running,
 //!   [`show`](SystemNotification::show) returns the error.
 //! - **Android**: the system's notifications, under the application's own name and icon, in a
-//!   channel the person can tune in the settings (milestone 703). A click opens the application.
+//!   channel the person can tune in the settings (milestone 703). A click opens the application,
+//!   and says which notification it was when it had been closed since (milestone 1060). A button
+//!   then runs the headless entry point `notification`, or waits for the next start.
 //!   From Android 13 the person must allow notifications: the first one asks them, and the
 //!   application's manifest must ask for `android.permission.POST_NOTIFICATIONS` — for
 //!   cargo-apk, `[[package.metadata.android.uses_permission]]` with that name — or the system
@@ -83,6 +85,8 @@ pub struct SystemNotification {
     pub(crate) body: String,
     /// `(id, label)`, in order.
     pub(crate) buttons: Vec<(String, String)>,
+    /// The ids of those that open the application.
+    pub(crate) opening: Vec<String>,
     pub(crate) image: Option<PathBuf>,
     pub(crate) silent: bool,
     pub(crate) data: String,
@@ -95,8 +99,8 @@ pub enum NotificationResponse {
     /// forward.
     Clicked,
     /// They pressed one of its [buttons](SystemNotification::button): its id. The window is left
-    /// where it is — a button such as *Snooze* is answered without coming back — and the
-    /// application brings itself forward when the button says to.
+    /// where it is — a button such as *Snooze* is answered without coming back — unless it is an
+    /// [opening one](SystemNotification::opening_button).
     Button(String),
     /// It went away without a click: dismissed, or taken off the screen by the system.
     Closed,
@@ -141,6 +145,23 @@ impl SystemNotification {
         self
     }
 
+    /// Adds a button that also **brings the application forward**, or opens it when it was closed:
+    /// *Reply*, *Show* (milestone 1060). Otherwise as [`button`](Self::button), and in the same
+    /// row. On Android only such a button may show the application: the system refuses it to an
+    /// application that asks later, by itself.
+    pub fn opening_button(self, id: impl Into<String>, label: impl Into<String>) -> Self {
+        let id = id.into();
+        let mut with = self.button(id.clone(), label);
+        with.opening.push(id);
+        with
+    }
+
+    /// Whether `button` opens the application.
+    #[cfg_attr(web, allow(dead_code))]
+    pub(crate) fn opens(&self, button: &str) -> bool {
+        self.opening.iter().any(|id| id == button)
+    }
+
     /// A picture shown in the notification: the full path of a PNG or JPEG file. Windows shows
     /// it under the text, macOS beside it, and Linux where its notification server puts one.
     pub fn image(mut self, path: impl Into<PathBuf>) -> Self {
@@ -157,8 +178,8 @@ impl SystemNotification {
 
     /// What the application is told of a click that comes once it was closed: which conversation or
     /// which task it is about, in a few hundred characters at most (milestone 1059). It comes to
-    /// [`Application::on_notification`](crate::Application::on_notification), on Windows. The text
-    /// is kept by the system beside the notification: no secret belongs there.
+    /// [`Application::on_notification`](crate::Application::on_notification), on Windows and
+    /// Android. The text is kept by the system beside the notification: no secret belongs there.
     pub fn data(mut self, data: impl Into<String>) -> Self {
         self.data = data.into();
         self
@@ -221,7 +242,12 @@ impl SystemNotification {
                 .map_err(error)?;
             answer
         };
-        if answer == NotificationResponse::Clicked {
+        let forward = match &answer {
+            NotificationResponse::Clicked => true,
+            NotificationResponse::Button(id) => self.opens(id),
+            NotificationResponse::Closed => false,
+        };
+        if forward {
             raise();
         }
         Ok(answer)
@@ -544,6 +570,10 @@ mod tests {
             Some(PathBuf::from("/pictures/plant.png"))
         );
         assert!(notification.silent);
+        assert!(!notification.opens("done"));
+        let reply = notification.opening_button("reply", "Reply");
+        assert_eq!(reply.buttons[2], ("reply".to_owned(), "Reply".to_owned()));
+        assert!(reply.opens("reply") && !reply.opens("done"));
         let plain = SystemNotification::new("Done");
         assert!(plain.buttons.is_empty() && plain.image.is_none() && !plain.silent);
     }

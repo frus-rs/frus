@@ -20,6 +20,8 @@ import java.util.ArrayList;
  * <p>A link: {@code {"link", data}}. A share: {@code {"share", text, subject, type, file...}},
  * each file a {@code content://} stream copied first into the cache folder's {@code shared/},
  * on a thread of its own, as only the receiving activity may read it and a video takes a while.
+ * A notification of an earlier run (milestone 1060): {@code {"notification", data, button}},
+ * or for the heading of several {@code {"notification", "", null, data...}}.
  */
 public final class FrusIntents {
     private FrusIntents() {}
@@ -33,7 +35,7 @@ public final class FrusIntents {
      * itself.
      */
     public static void receive(final Activity activity, Intent intent, boolean launch) {
-        if (intent == null) {
+        if (intent == null || FrusNotifications.opened(activity, intent)) {
             return;
         }
         String action = intent.getAction();
@@ -76,6 +78,25 @@ public final class FrusIntents {
             fields.add(intent.getDataString());
             deliver(fields);
         }
+    }
+
+    /** The click on a notification nobody waits for the answer of, or on its {@code button}. */
+    static void notification(String data, String button) {
+        ArrayList<String> fields = new ArrayList<>();
+        fields.add("notification");
+        fields.add(data);
+        fields.add(button);
+        deliver(fields);
+    }
+
+    /** The click on the heading that held the notifications with these data. */
+    static void notifications(ArrayList<String> gathered) {
+        ArrayList<String> fields = new ArrayList<>();
+        fields.add("notification");
+        fields.add("");
+        fields.add(null);
+        fields.addAll(gathered);
+        deliver(fields);
     }
 
     private static void deliver(ArrayList<String> fields) {

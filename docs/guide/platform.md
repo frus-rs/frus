@@ -179,7 +179,7 @@ The answer may take a while. On Android and on Windows a notification that left 
 shade or the notification centre, and `show_async` waits with it, so do not put after it what must
 happen at once.
 
-If the application was closed meanwhile, nobody waits any more. On Windows a click, or a button, opens it
+If the application was closed meanwhile, nobody waits any more. On Windows and Android a click opens it
 again and says which notification it was, by the `data` you gave it:
 
 ```rust
@@ -198,7 +198,34 @@ fn app() -> FrusApp {
 }
 ```
 
-On Android a click opens it too, without saying which; a button does nothing then.
+Its buttons then differ. Windows opens the application for each of them. Android opens it only for an
+`opening_button("reply", "Reply")`, which brings the window forward everywhere. For the others it runs the
+entry point `notification`, with no window, for some ten seconds:
+
+```rust
+use frus::{text, FrusApp, HeadlessContext};
+
+fn on_button(cx: &HeadlessContext) -> frus::anyhow::Result<()> {
+    if let Some(click) = cx.notification() {
+        cx.prefs().set("last-done", click.data)?;
+    }
+    Ok(())
+}
+
+fn app() -> FrusApp {
+    FrusApp::from_fn(|_| Box::new(text("Tasks")))
+}
+
+frus::main!(app(), headless: { "notification" => on_button });
+```
+
+Without that entry point, or if it answers an error, the press waits for the next start, and goes to
+`on_notification`. This needs a package made by `frus build` or `frus run`.
+
+Android gathers several notifications under one heading. A tap on it takes them all away and opens the
+application, and `click.gathered` then lists the `data` of each, with `click.data` empty.
+
+Another Android application can open yours with a `data` of its choice: check it as you would check a link.
 
 On Android 13 and later the person must allow notifications, and the application's manifest
 must ask for `android.permission.POST_NOTIFICATIONS`. A browser asks for permission the first
