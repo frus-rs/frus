@@ -40,10 +40,13 @@ use image::ImageDecoder;
 
 #[cfg(avif)]
 mod avif;
+mod heic;
 mod heif;
+mod planes;
 mod reduce;
 mod system;
 
+pub use heic::{decode_heic, heic_dimensions, HeicPicture, HevcPicture};
 pub use reduce::{animation, reduce, reduce_pixels, turn, Reduced};
 pub use system::{set_system_decoder, SystemDecoder};
 
@@ -101,8 +104,8 @@ fn sniff(bytes: &[u8]) -> Sniffed {
 #[cfg(all(avif_platform, target_os = "linux"))]
 macro_rules! heic_on_linux {
     () => {
-        "install libheif with its HEVC decoder (on Debian and Ubuntu, `libheif1` and \
-         `libheif-plugin-libde265`), which a frus application then uses, or "
+        "install a decoder of it, which a frus application then uses (on Debian and Ubuntu, \
+         `libheif1` and `libheif-plugin-libde265`, or `gstreamer1.0-libav`), or "
     };
 }
 #[cfg(all(avif_platform, not(target_os = "linux")))]

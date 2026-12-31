@@ -24,7 +24,8 @@ use rav1d::src::lib::{
     dav1d_open, dav1d_picture_unref, dav1d_send_data,
 };
 
-use crate::heif::{Colour, File, Kind, Rgba, Transform};
+use crate::heif::{File, Kind, Rgba};
+use crate::planes::Planes;
 
 /// The largest picture decoded, in pixels: past it a file is refused rather than taking the
 /// memory (a grid can name any size).
@@ -34,8 +35,8 @@ const MAX_PIXELS: u64 = 1 << 28;
 fn read(bytes: &[u8]) -> Result<File<'_>, String> {
     let file = File::read(bytes)?;
     match file.items.get(&file.primary) {
-        Some(Some(_)) => {}
-        Some(None) => {
+        Some(Some(item)) if item.kind != Kind::Hevc => {}
+        Some(_) => {
             return Err(
                 "this is a HEIF picture that is not AV1 (a HEIC): frus decodes \
                 AVIF only; convert it to AVIF, WebP, JPEG or PNG"
@@ -65,6 +66,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Rgba, String> {
             let picture = decode_av1(&data, file.config(file.primary), threads)?;
             picture.to_rgba(colour)
         }
+        Kind::Hevc => return Err("this is a HEIC".into()),
         Kind::Grid => file.grid(file.primary, width, height, |data, config| {
             decode_av1(data, config, 1).map(|p| p.to_rgba(colour))
         })?,
@@ -82,42 +84,17 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Rgba, String> {
                     decode_av1(data, config, 1).map(|p| p.to_alpha(range))
                 })?
             }
+            Kind::Hevc => return Err("an AVIF whose alpha is HEVC".into()),
         };
-        if (plane.width, plane.height) == (out.width, out.height) {
-            let (pixels, _) = out.pixels.as_chunks_mut::<4>();
-            for (pixel, a) in pixels.iter_mut().zip(plane.pixels.as_chunks::<4>().0) {
-                let a = a[0];
-                pixel[3] = a;
-                if file.premultiplied && a > 0 && a < 255 {
-                    for c in &mut pixel[..3] {
-                        *c = (u32::from(*c) * 255 / u32::from(a)).min(255) as u8;
-                    }
-                }
-            }
-        }
+        out.set_alpha(&plane, file.premultiplied);
     }
-    for transform in &file.transforms(file.primary) {
-        out = match *transform {
-            Transform::Crop(x, y, w, h) => cropped(out, x, y, w, h),
-            Transform::Rotate(quarters) => rotated(out, quarters),
-            Transform::Mirror(axis) => mirrored(out, axis),
-        };
-    }
-    Ok(out)
+    Ok(out.transformed(&file.transforms(file.primary)))
 }
 
 /// The width and height an AVIF file is shown at, from its container.
 pub(crate) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let file = read(bytes).ok()?;
-    let mut size = file.size(file.primary).ok()?;
-    for transform in file.transforms(file.primary) {
-        match transform {
-            Transform::Crop(_, _, w, h) => size = (w, h),
-            Transform::Rotate(q) if q % 2 == 1 => size = (size.1, size.0),
-            _ => {}
-        }
-    }
-    Some(size)
+    file.upright_size().ok()
 }
 
 /// Whether an ISO media file says it holds AVIF, rather than another HEIF picture (HEIC):
@@ -139,21 +116,6 @@ pub(crate) fn is_avif(bytes: &[u8]) -> bool {
 }
 
 // --- AV1 ---
-
-/// One decoded AV1 picture's planes, each sample widened to 16 bits.
-struct Planes {
-    width: u32,
-    height: u32,
-    depth: u32,
-    /// Chroma subsampling, horizontal and vertical, as shifts; `None` for monochrome.
-    chroma: Option<(u32, u32)>,
-    y: Vec<u16>,
-    u: Vec<u16>,
-    v: Vec<u16>,
-    chroma_width: usize,
-    matrix: u16,
-    full_range: bool,
-}
 
 /// The threads one AV1 picture is decoded with: one below a megapixel, where more cost
 /// more than they save, else up to four (a 6-megapixel photo decodes in about two thirds
@@ -291,171 +253,4 @@ unsafe fn read_planes(picture: &Dav1dPicture) -> Planes {
         matrix,
         full_range,
     }
-}
-
-impl Planes {
-    /// The picture in RGBA8, opaque, with the matrix and range `colour` gives or, failing
-    /// that, the AV1 stream's own.
-    fn to_rgba(&self, colour: Colour) -> Rgba {
-        let matrix = colour.matrix.unwrap_or(self.matrix);
-        let full = colour.full_range.unwrap_or(self.full_range);
-        let max = ((1u32 << self.depth) - 1) as f32;
-        let scale = (1u32 << self.depth.saturating_sub(8)) as f32;
-        let luma = |y: u16| -> f32 {
-            if full {
-                f32::from(y) / max
-            } else {
-                (f32::from(y) - 16.0 * scale) / (219.0 * scale)
-            }
-        };
-        let chroma = |c: u16| -> f32 {
-            if full {
-                (f32::from(c) - (max + 1.0) / 2.0) / max
-            } else {
-                (f32::from(c) - 128.0 * scale) / (224.0 * scale)
-            }
-        };
-        // The luma weights of red and blue.
-        let (kr, kb) = match matrix {
-            1 => (0.2126, 0.0722),
-            4 => (0.30, 0.11),
-            7 => (0.212, 0.087),
-            9 | 10 => (0.2627, 0.0593),
-            _ => (0.299, 0.114),
-        };
-        let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let (w, h) = (self.width as usize, self.height as usize);
-        let mut pixels = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            for x in 0..w {
-                let ly = luma(self.y[y * w + x]);
-                let rgb = match self.chroma {
-                    None => [ly, ly, ly],
-                    Some((sx, sy)) => {
-                        let k = (y >> sy) * self.chroma_width + (x >> sx);
-                        let (u, v) = (self.u[k], self.v[k]);
-                        match matrix {
-                            // Identity: the planes are green, blue and red.
-                            0 => [luma(v), ly, luma(u)],
-                            // YCgCo.
-                            8 => {
-                                let (cg, co) = (chroma(u), chroma(v));
-                                let t = ly - cg;
-                                [t + co, ly + cg, t - co]
-                            }
-                            _ => {
-                                let (cb, cr) = (chroma(u), chroma(v));
-                                let r = ly + (2.0 - 2.0 * kr) * cr;
-                                let b = ly + (2.0 - 2.0 * kb) * cb;
-                                let g = (ly - kr * r - kb * b) / (1.0 - kr - kb);
-                                [r, g, b]
-                            }
-                        }
-                    }
-                };
-                pixels.extend_from_slice(&[to8(rgb[0]), to8(rgb[1]), to8(rgb[2]), 255]);
-            }
-        }
-        Rgba {
-            width: self.width,
-            height: self.height,
-            pixels,
-        }
-    }
-
-    /// The picture's luma as an alpha plane, in the red channel of an RGBA picture.
-    fn to_alpha(&self, colour: Colour) -> Rgba {
-        let full = colour.full_range.unwrap_or(self.full_range);
-        let max = ((1u32 << self.depth) - 1) as f32;
-        let scale = (1u32 << self.depth.saturating_sub(8)) as f32;
-        let pixels = self
-            .y
-            .iter()
-            .flat_map(|&a| {
-                let a = if full {
-                    f32::from(a) / max
-                } else {
-                    (f32::from(a) - 16.0 * scale) / (219.0 * scale)
-                };
-                let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
-                [a, a, a, 255]
-            })
-            .collect();
-        Rgba {
-            width: self.width,
-            height: self.height,
-            pixels,
-        }
-    }
-}
-
-// --- Crop, rotation and mirroring ---
-
-/// The `w` by `h` part of `image` whose top-left corner is at `(x, y)`.
-fn cropped(image: Rgba, x: u32, y: u32, w: u32, h: u32) -> Rgba {
-    let stride = image.width as usize * 4;
-    let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
-    for row in y as usize..(y + h) as usize {
-        let start = row * stride + x as usize * 4;
-        pixels.extend_from_slice(&image.pixels[start..start + w as usize * 4]);
-    }
-    Rgba {
-        width: w,
-        height: h,
-        pixels,
-    }
-}
-
-/// `image` turned anticlockwise by `quarters` quarter turns.
-fn rotated(image: Rgba, quarters: u8) -> Rgba {
-    let (w, h) = (image.width as usize, image.height as usize);
-    let at = |x: usize, y: usize| &image.pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
-    match quarters % 4 {
-        0 => image,
-        2 => {
-            let mut pixels = Vec::with_capacity(image.pixels.len());
-            for y in (0..h).rev() {
-                for x in (0..w).rev() {
-                    pixels.extend_from_slice(at(x, y));
-                }
-            }
-            Rgba { pixels, ..image }
-        }
-        q => {
-            // A quarter anticlockwise: the new picture's row `y` is the old column
-            // `w - 1 - y`, read down; three quarters: the old column `y`, read up.
-            let mut pixels = Vec::with_capacity(image.pixels.len());
-            for ny in 0..w {
-                for nx in 0..h {
-                    let (x, y) = if q == 1 {
-                        (w - 1 - ny, nx)
-                    } else {
-                        (ny, h - 1 - nx)
-                    };
-                    pixels.extend_from_slice(at(x, y));
-                }
-            }
-            Rgba {
-                width: image.height,
-                height: image.width,
-                pixels,
-            }
-        }
-    }
-}
-
-/// `image` mirrored: about its vertical axis (`0`, left and right swapped) or its
-/// horizontal one (`1`, top and bottom).
-fn mirrored(image: Rgba, axis: u8) -> Rgba {
-    let (w, h) = (image.width as usize, image.height as usize);
-    let mut pixels = Vec::with_capacity(image.pixels.len());
-    for y in 0..h {
-        let sy = if axis == 1 { h - 1 - y } else { y };
-        for x in 0..w {
-            let sx = if axis == 0 { w - 1 - x } else { x };
-            let k = (sy * w + sx) * 4;
-            pixels.extend_from_slice(&image.pixels[k..k + 4]);
-        }
-    }
-    Rgba { pixels, ..image }
 }

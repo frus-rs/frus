@@ -75,6 +75,8 @@ any release may break.
   system's own decoder and encoder, says how far it is, and leaves out the place it was filmed at.
   Android, Windows, Linux and the web, where it takes as long as the video lasts; the messenger's
   videos go through it.
+- **HEIC pictures on Linux by GStreamer** (J1052), where libheif is missing or has no HEVC decoder and
+  GStreamer has one (on Debian and Ubuntu, `gstreamer1.0-libav`, which the video player uses too).
 - **A video in a page that scrolls keeps its proportions** (J1051). A `VideoPlayer`, a `CameraPreview`
   or a `Texture` with no height of its own had none there and was not seen. It is now as high as its
   picture is wide: 16:9 until the first frame, then the frame's own.

@@ -280,7 +280,7 @@ mod tray;
 #[cfg(feature = "video")]
 mod video;
 // GStreamer, which plays and records on Linux (milestone 1025).
-#[cfg(all(target_os = "linux", feature = "video"))]
+#[cfg(all(target_os = "linux", any(feature = "video", feature = "images")))]
 mod gstreamer;
 #[cfg(all(
     target_os = "linux",
@@ -311,6 +311,8 @@ mod android_picker;
 #[cfg(feature = "file-picker")]
 mod file_picker;
 // Making a picture smaller (milestone 1043).
+#[cfg(all(feature = "images", target_os = "linux"))]
+mod heic_gstreamer;
 #[cfg(feature = "images")]
 mod image_reduction;
 #[cfg(all(feature = "images", target_os = "linux"))]

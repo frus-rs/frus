@@ -272,7 +272,7 @@ impl<'a> Picture<'a> {
 
 /// `pixels`, brought from the colours of `from` to sRGB: a phone's are often wider, and dull if
 /// taken as they are. As they were when the profile cannot be used.
-fn in_srgb(pixels: Vec<u8>, from: &ColorProfile) -> Vec<u8> {
+pub(crate) fn in_srgb(pixels: Vec<u8>, from: &ColorProfile) -> Vec<u8> {
     let turned = from
         .create_transform_8bit(
             Layout::Rgba,

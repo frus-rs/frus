@@ -2,7 +2,8 @@
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
 //! **GStreamer**, the Linux desktops' media framework, looked up at run time (milestone 1025):
-//! what plays a video or a sound on Linux, and records from the microphone.
+//! what plays a video or a sound on Linux, records from the microphone, and reads a HEIC where
+//! libheif does not (milestone 1052).
 //!
 //! GNOME and KDE install it, so most desktops have it; a machine without it must still start
 //! the application. So nothing is linked: the libraries are opened the first time a clip or a
@@ -13,7 +14,7 @@
 
 // The recorders' part.
 #![cfg_attr(
-    not(all(feature = "audio", feature = "video-recording")),
+    not(all(feature = "audio", feature = "video-recording", feature = "images")),
     allow(dead_code)
 )]
 
@@ -542,6 +543,17 @@ impl Object {
         }
     }
 
+    /// Hands `callbacks` the pictures that reach this `appsink`, as `caps` describes them.
+    ///
+    /// # Safety
+    /// `user` must stay valid until the pipeline's state is `STATE_NULL` again.
+    pub(crate) unsafe fn collect(&self, caps: &CStr, mut callbacks: AppSinkCallbacks, user: Ptr) {
+        let caps = (self.api.gst_caps_from_string)(caps.as_ptr());
+        (self.api.gst_app_sink_set_caps)(self.ptr, caps);
+        (self.api.gst_mini_object_unref)(caps);
+        (self.api.gst_app_sink_set_callbacks)(self.ptr, &mut callbacks, user, null_mut());
+    }
+
     /// Calls `probe` with every buffer that leaves the element called `name`.
     ///
     /// # Safety
@@ -703,11 +715,6 @@ pub(crate) unsafe fn probed(info: Ptr, read: impl FnOnce(&[u8])) -> c_int {
 }
 
 /// Whether some plugin has the element `factory`.
-#[cfg(any(
-    feature = "audio",
-    feature = "video-recording",
-    feature = "video-reduction"
-))]
 pub(crate) fn has(api: &'static Api, factory: &CStr) -> bool {
     match api.make(factory) {
         // Floating: this drops its only reference.
