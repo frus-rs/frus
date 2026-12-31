@@ -569,13 +569,43 @@ pub fn __headless_from_args() -> Option<anyhow::Result<()>> {
     Some(run_headless(&name, input.as_deref()).map_err(anyhow::Error::new))
 }
 
-/// `--frus-job <name>` and `--frus-job-input <text>` among the program's arguments.
+/// What Windows starts a closed application with when a push message comes for it, followed by the
+/// message, percent-encoded (milestone 1056).
+const PUSHED: &str = "----WindowsAppRuntimePushServer:-Payload:";
+
+/// `text` with its `%XX` read. What is not one stays as it is.
+#[cfg_attr(not(any(desktop, ios)), allow(dead_code))]
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |place: usize| char::from(*bytes.get(place)?).to_digit(16);
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `--frus-job <name>` and `--frus-job-input <text>` among the program's arguments. A push message
+/// of Windows' is the entry point `push-listen`'s, which `frus-push` gives.
 #[cfg_attr(not(any(desktop, ios)), allow(dead_code))]
 fn job_in_args(args: impl Iterator<Item = String>) -> Option<(String, Option<String>)> {
     let mut name = None;
     let mut input = None;
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
+        if let Some(message) = arg.strip_prefix(PUSHED) {
+            return Some(("push-listen".to_owned(), Some(percent_decoded(message))));
+        }
         if let Some(value) = arg.strip_prefix("--frus-job=") {
             name = Some(value.to_owned());
         } else if let Some(value) = arg.strip_prefix("--frus-job-input=") {
@@ -1252,6 +1282,12 @@ mod tests {
             args(&["--frus-job-input=x", "--frus-job", "up"]),
             Some(("up".into(), Some("x".into())))
         );
+        // As Windows wrote it for a real message.
+        assert_eq!(
+            args(&["----WindowsAppRuntimePushServer:-Payload:ferm%C3%A9e%3A%20%22x%22%20100%25"]),
+            Some(("push-listen".into(), Some("fermée: \"x\" 100%".into())))
+        );
+        assert_eq!(percent_decoded("50% %zz %4"), "50% %zz %4");
     }
 
     #[test]

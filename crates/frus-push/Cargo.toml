@@ -1,6 +1,6 @@
 [package]
 name = "frus-push"
-description = "frus — push messages: what a server sends to an application, open or closed (Firebase or UnifiedPush on Android, Web Push in browsers, a server of your own on Windows and Linux)"
+description = "frus — push messages: what a server sends to an application, open or closed (Firebase or UnifiedPush on Android, Web Push in browsers, WNS or a server of your own on Windows and Linux)"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -28,7 +28,14 @@ pollster.workspace = true
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-core = "0.101"
+windows-future = "0.101"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+] }
 
 [dev-dependencies]
 pollster.workspace = true

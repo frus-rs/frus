@@ -8,6 +8,8 @@
 //! Two processes may listen: the application, and one with no window that [`listen`] runs for the
 //! time it is closed. The window holds a lock while it lives, and the other then leaves it every
 //! message.
+//!
+//! Windows' own service is the other way there ([`wns`](crate::wns)): it needs no such process.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -22,9 +24,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::web_push::Keys;
+#[cfg(windows)]
+use crate::wns;
 use crate::{Message, Notification, PushApi, Service, HEADLESS, LISTEN};
 
 const SERVICE: &str = "server";
+#[cfg(windows)]
+const WNS: &str = "wns";
 /// What is kept for the application until it asks: messages that came before it did.
 const WAITING: usize = 100;
 /// A connection that says nothing is asked whether it is there: the computer may have slept.
@@ -185,13 +191,14 @@ impl Line {
 }
 
 /// The text a server sent. Anything but a JSON object is the data's `text`, as in a browser; `id`
-/// is the message's when it gives none.
+/// is the message's when it gives none; WNS has none to give.
 fn read(text: &[u8], id: &str) -> Message {
+    let named = |id: &str| (!id.is_empty()).then(|| id.to_owned());
     let all = String::from_utf8_lossy(text);
     let Ok(Value::Object(from)) = serde_json::from_str(&all) else {
         let text = (!all.is_empty()).then(|| ("text".to_owned(), all.into_owned()));
         return Message {
-            id: Some(id.to_owned()),
+            id: named(id),
             data: text.into_iter().collect(),
             ..Message::default()
         };
@@ -206,7 +213,7 @@ fn read(text: &[u8], id: &str) -> Message {
     let shown = from.get("notification").and_then(Value::as_object);
     let data = from.get("data").and_then(Value::as_object);
     Message {
-        id: text(&from, "id").or_else(|| Some(id.to_owned())),
+        id: text(&from, "id").or_else(|| named(id)),
         from: text(&from, "from"),
         sent_at: from.get("sent_at").and_then(Value::as_i64),
         collapse_key: text(&from, "collapse_key"),
@@ -235,6 +242,12 @@ enum Role {
 #[derive(Default)]
 struct Side {
     server: Option<String>,
+    /// The Azure application WNS sends for.
+    #[cfg(windows)]
+    wns: Option<String>,
+    /// Whether a thread keeps WNS' address fresh.
+    #[cfg(windows)]
+    renewing: bool,
     /// Counts the changes of address: a connection ends at the next.
     turn: u64,
     listening: bool,
@@ -509,8 +522,18 @@ fn watch(place: &Place) {
     }
 }
 
-pub(crate) fn listen() -> frus::anyhow::Result<()> {
+pub(crate) fn listen(message: Option<&str>) -> frus::anyhow::Result<()> {
     let place = Place::here()?;
+    // WNS started this process for one message.
+    if let Some(message) = message {
+        let message = read(message.as_bytes(), "");
+        match way(&message, None) {
+            // Until the person has done with it: the click is this process's to hear.
+            Way::Shown => show(&place, Role::Closed, message),
+            _ => frus::run_headless(HEADLESS, Some(&serde_json::to_string(&message)?))?,
+        }
+        return Ok(());
+    }
     // One is enough.
     let Some(_alone) = place.lock(".listener")? else {
         return Ok(());
@@ -679,8 +702,85 @@ pub(crate) fn set_server(url: &str) -> Result<(), PluginError> {
     Ok(())
 }
 
+/// The service that [`use_service`] chose, when there is one.
+#[cfg(windows)]
+fn chosen(place: &Place) -> Option<String> {
+    std::fs::read_to_string(place.file("-service.txt")).ok()
+}
+
+/// This device's services, by id and name, the first being the one taken when none is chosen.
+fn services() -> Vec<Service> {
+    let mut all = Vec::new();
+    #[cfg(windows)]
+    if side().wns.is_some() {
+        match wns::here() {
+            Ok(()) => all.push(Service {
+                id: WNS.into(),
+                name: "Windows".into(),
+            }),
+            Err(why) => log::info!("push: no WNS: {why}"),
+        }
+    }
+    all.extend(side().server.as_deref().map(|server| Service {
+        id: SERVICE.into(),
+        name: server.split_once("://").map_or("", |(_, host)| host).into(),
+    }));
+    all
+}
+
+fn use_service(id: Option<&str>) -> Result<(), PluginError> {
+    let kept = Place::here()?.file("-service.txt");
+    let Some(id) = id else {
+        return match std::fs::remove_file(kept) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(failed(why)),
+            _ => Ok(()),
+        };
+    };
+    if !services().iter().any(|service| service.id == id) {
+        return Err(PluginError::new(
+            PluginError::UNSUPPORTED,
+            format!("this device has no service {id:?}"),
+        ));
+    }
+    whole(&kept, id.as_bytes()).map_err(failed)
+}
+
 fn token() -> Result<String, PluginError> {
     let place = Place::here()?;
+    #[cfg(windows)]
+    {
+        let all = services();
+        let chosen = chosen(&place).filter(|id| all.iter().any(|service| service.id == *id));
+        if chosen
+            .or(all.first().map(|service| service.id.clone()))
+            .as_deref()
+            == Some(WNS)
+        {
+            return windows_token(&place);
+        }
+        // Named alone, and not to be had: say why.
+        if all.is_empty() && side().wns.is_some() {
+            let why = wns::here().err().unwrap_or_default();
+            return Err(PluginError::new("service_unavailable", why));
+        }
+    }
+    let token = server_token(&place)?;
+    #[cfg(windows)]
+    forget_wns(&place)?;
+    Ok(token)
+}
+
+/// Gives up the address of [`token`]'s other service: one device, one address.
+fn forget_server(place: &Place) -> Result<(), PluginError> {
+    let address = place.file(".json");
+    if address.exists() {
+        std::fs::remove_file(address).map_err(failed)?;
+        turn(&mut side());
+    }
+    Ok(())
+}
+
+fn server_token(place: &Place) -> Result<String, PluginError> {
     let server = side().server.clone().ok_or_else(|| {
         PluginError::new(
             "not_configured",
@@ -704,10 +804,141 @@ fn token() -> Result<String, PluginError> {
     turn(&mut side());
     start();
     let token = new.token().ok_or_else(|| failed("no key could be made"))?;
-    if let Some(changes) = TOKENS.lock().ok().and_then(|tokens| tokens.clone()) {
-        changes.emit(&token);
-    }
+    changed(&token);
     Ok(token)
+}
+
+fn changed(token: &String) {
+    if let Some(changes) = TOKENS.lock().ok().and_then(|tokens| tokens.clone()) {
+        changes.emit(token);
+    }
+}
+
+// --- Windows' own service ---
+
+/// The address Windows gave, and the Azure application it is for.
+#[cfg(windows)]
+#[derive(Serialize, Deserialize)]
+struct Channel {
+    object: String,
+    uri: String,
+}
+
+#[cfg(windows)]
+impl Channel {
+    fn kept(place: &Place) -> Option<Self> {
+        let text = std::fs::read(place.file("-wns.json")).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    /// Asks Windows for the address, which changes at times, and keeps it. Messages come to this
+    /// process from then on.
+    fn ask(place: &Place, object: &str, patience: Duration) -> Result<Self, String> {
+        let id = wns::guid(object).ok_or("not an identifier of Azure's")?;
+        let received = |payload: &[u8]| {
+            if let Ok(place) = Place::here() {
+                deliver(&place, Role::Window, read(payload, ""));
+            }
+        };
+        let channel = Self {
+            object: object.to_owned(),
+            uri: wns::address(id, received, patience)?,
+        };
+        let text = serde_json::to_vec(&channel).map_err(|why| why.to_string())?;
+        whole(&place.file("-wns.json"), &text).map_err(|why| why.to_string())?;
+        Ok(channel)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn set_wns_app(object: &str) -> Result<(), PluginError> {
+    let object = object.trim().to_ascii_lowercase();
+    if wns::guid(&object).is_none() {
+        return Err(failed(format!("not an object id of Azure's: {object}")));
+    }
+    side().wns = Some(object.clone());
+    let place = Place::here()?;
+    if Channel::kept(&place).is_some_and(|channel| channel.object == object) {
+        renew(place, object, Duration::ZERO);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_token(place: &Place) -> Result<String, PluginError> {
+    let object = side().wns.clone().unwrap_or_default();
+    let asked = {
+        let _alone = asking();
+        Channel::ask(place, &object, CONNECT)
+    };
+    let channel = asked.map_err(|why| PluginError::new("service_unavailable", why))?;
+    forget_server(place)?;
+    renew(place.clone(), object, DAY);
+    Ok(channel.uri)
+}
+
+/// Held while Windows is asked for the address or it is given up: one asked for meanwhile would
+/// bring back the one just given up.
+#[cfg(windows)]
+static ASKING: Mutex<()> = Mutex::new(());
+
+#[cfg(windows)]
+fn asking() -> MutexGuard<'static, ()> {
+    ASKING.lock().unwrap_or_else(|lock| lock.into_inner())
+}
+
+/// An address of WNS' lasts thirty days.
+#[cfg(windows)]
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Asks for the address again, `first` later and then each day, while there is one.
+#[cfg(windows)]
+fn renew(place: Place, object: String, first: Duration) {
+    let mut side = side();
+    if side.renewing {
+        return;
+    }
+    let thread = std::thread::Builder::new().name("frus-push-wns".into());
+    side.renewing = thread
+        .spawn(move || {
+            let mut wait = first;
+            loop {
+                std::thread::sleep(wait);
+                let _alone = asking();
+                let known = Channel::kept(&place).filter(|channel| channel.object == object);
+                let Some(known) = known else {
+                    self::side().renewing = false;
+                    return;
+                };
+                wait = match Channel::ask(&place, &object, CONNECT) {
+                    Ok(channel) => {
+                        if channel.uri != known.uri {
+                            changed(&channel.uri);
+                        }
+                        DAY
+                    }
+                    Err(why) => {
+                        log::info!("push: {why}; again in a minute");
+                        Duration::from_secs(60)
+                    }
+                };
+            }
+        })
+        .is_ok();
+}
+
+#[cfg(windows)]
+fn forget_wns(place: &Place) -> Result<(), PluginError> {
+    let _alone = asking();
+    let kept = place.file("-wns.json");
+    if kept.exists() {
+        // A computer that lost the runtime has nothing left to give up.
+        if wns::here().is_ok() {
+            wns::forget().map_err(failed)?;
+        }
+        std::fs::remove_file(kept).map_err(failed)?;
+    }
+    Ok(())
 }
 
 static TOKENS: Mutex<Option<Emitter<String>>> = Mutex::new(None);
@@ -733,25 +964,11 @@ impl PushApi for Desktop {
     }
 
     fn services(&self, answer: Answer<Vec<Service>>) {
-        let server = side().server.clone();
-        let all: Vec<Service> = server
-            .into_iter()
-            .map(|server| Service {
-                id: SERVICE.into(),
-                name: server.split_once("://").map_or("", |(_, host)| host).into(),
-            })
-            .collect();
-        answer.ok(&all);
+        off(answer, || Ok(services()));
     }
 
     fn use_service(&self, id: Option<String>, answer: Answer<()>) {
-        match id.as_deref() {
-            None | Some(SERVICE) => answer.ok(&()),
-            Some(id) => answer.error(PluginError::new(
-                PluginError::UNSUPPORTED,
-                format!("this device has no service {id:?}"),
-            )),
-        }
+        off(answer, move || use_service(id.as_deref()));
     }
 
     fn token(&self, answer: Answer<String>) {
@@ -760,12 +977,10 @@ impl PushApi for Desktop {
 
     fn delete_token(&self, answer: Answer<()>) {
         off(answer, || {
-            let address = Place::here()?.file(".json");
-            if address.exists() {
-                std::fs::remove_file(address).map_err(failed)?;
-            }
-            turn(&mut side());
-            Ok(())
+            let place = Place::here()?;
+            #[cfg(windows)]
+            forget_wns(&place)?;
+            forget_server(&place)
         });
     }
 
