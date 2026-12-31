@@ -35,6 +35,8 @@ public abstract class PushApi extends dev.frus.plugin.FrusPlugin {
      * or a UnifiedPush application, in a browser [`set_web_key`].
      * In a browser and with UnifiedPush the token is the subscription as JSON. `choose_service`
      * says that several UnifiedPush applications are there and none is the default one.
+     * `access_refused` says that the server named with [`set_server`] wants an access, or no
+     * longer takes the one it has: see [`set_server_access`].
      * A browser asks the person for permission here, some only after a click.
      */
     public abstract void token(dev.frus.plugin.Answer<String> answer);

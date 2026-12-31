@@ -156,6 +156,10 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **A push server of your own can be closed to strangers** (J1062). On Windows and Linux,
+  `frus_push::set_server_access` gives it an access token, a name and a password, or headers. The
+  system's secure store keeps it, also for the time the application is closed. A server that refuses
+  makes `token()` answer `access_refused`.
 - **Notifications that replace one another, and that go away** (J1061). `SystemNotification::key`
   keeps only the last notification of a key, even across runs, and `SystemNotification::dismiss`
   takes it away, on Windows, Linux, Android and the web. In a headless entry point,

@@ -125,6 +125,35 @@ let token = frus_push::token().await?;
 
 Messages are encrypted for the device: the server in between cannot read them.
 
+A server that only lets known people read asks for an access. Give it once the person has signed in:
+
+```rust,ignore
+use frus_push::ServerAccess;
+
+frus_push::set_server_access(Some(ServerAccess::Token(from_my_server))).await?;
+let token = frus_push::token().await?;
+```
+
+- `ServerAccess::Password { user, password }` is for a name and a password, and `ServerAccess::Headers` for a proxy
+  in front of the server that asks for headers of its own.
+- The Credential Manager of Windows or the keyring of the Linux desktop keeps it, for the next starts and while the
+  application is closed. On a Linux without a keyring, give it at each start: nothing is received while the
+  application is closed.
+- Give each person an access of their own, made by your server. One written in the application can be read by
+  anyone who has the application.
+- Use an `https://` address: over `http://`, the network can read the access.
+- `set_server_access(None)` forgets it, at sign-out.
+
+On ntfy, with `auth-default-access: deny-all`, let everyone write to the devices' addresses, which nobody can
+guess, and only the people you know read them:
+
+```sh
+ntfy access everyone 'up*' write-only
+ntfy user add ana
+ntfy access ana 'up*' read-only
+ntfy token add ana
+```
+
 With such a server, an application that is closed receives nothing; what was sent meanwhile arrives at its next start.
 To receive while it is closed, a process of it with no window has to run. Add its entry point, and
 turn it on when the person agrees, in the settings for example:
@@ -170,6 +199,7 @@ Firebase has topics: elsewhere `subscribe` answers `unsupported`, and the server
 | `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called. Windows and Linux: neither `set_server` nor `set_wns_app` was called |
 | `choose_service` | Android: several distributors, and none is the default one |
 | `action_required` | the distributor waits for the person: ask them to open it |
+| `access_refused` | Windows and Linux: the server asks for an access, or no longer takes the one it was given (`set_server_access`) |
 | `denied` | the web: the person refused the notifications |
 | `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Windows and Linux: the server or WNS did not answer, or this computer does not have WNS. Any: no network |
 | `unsupported` | a topic without Firebase, a service the device does not have, or a browser or an address without Web Push |

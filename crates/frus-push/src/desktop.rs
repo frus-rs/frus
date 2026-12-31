@@ -20,14 +20,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{prelude::BASE64_STANDARD, prelude::BASE64_URL_SAFE_NO_PAD as BASE64, Engine};
 use frus::plugin::{Answer, Emitter, Handler, PluginError};
-use frus::{log, Lifecycle, SystemNotification, WebSocket, WebSocketMessage, WebSocketOptions};
+use frus::{
+    log, Lifecycle, SystemNotification, WebSocket, WebSocketError, WebSocketMessage,
+    WebSocketOptions,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::access::Access;
 use crate::web_push::Keys;
 #[cfg(windows)]
 use crate::wns;
-use crate::{Message, Notification, PushApi, Service, HEADLESS, LISTEN};
+use crate::{Message, Notification, PushApi, ServerAccess, Service, HEADLESS, LISTEN};
 
 const SERVICE: &str = "server";
 #[cfg(windows)]
@@ -151,6 +155,12 @@ impl Place {
         whole(&self.file(".json"), &serde_json::to_vec(address)?)
     }
 
+    fn access(&self) -> Access {
+        Access {
+            mark: self.file(".access"),
+        }
+    }
+
     /// Holds the lock `name`; `None` when another process does.
     fn lock(&self, name: &str) -> std::io::Result<Option<File>> {
         let mut options = OpenOptions::new();
@@ -165,7 +175,7 @@ impl Place {
 }
 
 /// Writes a file at once: the other process reads the old one or the new one.
-fn whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let beside = path.with_extension(format!("{}.new", std::process::id()));
     std::fs::write(&beside, bytes)?;
     std::fs::rename(&beside, path)
@@ -261,6 +271,8 @@ struct Side {
     /// Counts the changes of address: a connection ends at the next.
     turn: u64,
     listening: bool,
+    /// The server did not let this device read its messages.
+    refused: bool,
     socket: Option<Arc<WebSocket>>,
     messages: Option<Emitter<Message>>,
     opened: Option<Emitter<Message>>,
@@ -350,19 +362,40 @@ fn keep_listening(place: &Place, role: Role) {
     }
 }
 
+/// How `address` is listened at.
+fn opening(place: &Place, address: &Address) -> Result<WebSocketOptions, String> {
+    let mut options = WebSocketOptions::new(address.stream()).connect_timeout(CONNECT);
+    for (name, value) in place.access().headers(&address.server)? {
+        options = options.header(name, value);
+    }
+    Ok(options)
+}
+
+/// Whether the server wants to know who asks, or does not want them.
+fn refused(why: &WebSocketError) -> bool {
+    matches!(why, WebSocketError::Refused(401 | 403))
+}
+
 /// One connection, until it ends: whether the server answered.
 fn connection(place: &Place, role: Role, turn: u64) -> Result<bool, String> {
     let address = place.address().ok_or("no address")?;
-    let options = WebSocketOptions::new(address.stream())
-        .connect_timeout(CONNECT)
-        .ping_interval(PING);
-    let socket = pollster::block_on(options.connect()).map_err(|why| why.to_string())?;
-    let socket = Arc::new(socket);
+    let options = opening(place, &address)?.ping_interval(PING);
+    let socket = match pollster::block_on(options.connect()) {
+        Err(why) if refused(&why) => {
+            let mut side = side();
+            if side.turn == turn && !std::mem::replace(&mut side.refused, true) {
+                log::warn!("push: {} refuses this device its messages", address.server);
+            }
+            return Err(why.to_string());
+        }
+        socket => Arc::new(socket.map_err(|why| why.to_string())?),
+    };
     {
         let mut side = side();
         if side.turn != turn {
             return Ok(false);
         }
+        side.refused = false;
         side.socket = Some(socket.clone());
     }
     let mut answered = false;
@@ -679,7 +712,7 @@ fn wanted(place: &Place) -> bool {
 }
 
 /// The window is another process, and a quiet server wakes nobody: what the window changed — the
-/// address, or that nothing is wanted any more — is looked at now and then.
+/// address, what the server asks for, or that nothing is wanted any more — is looked at now and then.
 fn watch(place: &Place) {
     let now = || {
         (
@@ -687,6 +720,7 @@ fn watch(place: &Place) {
             place
                 .address()
                 .map(|address| (address.server, address.topic)),
+            place.access().number(),
         )
     };
     let mut before = now();
@@ -898,7 +932,9 @@ pub(crate) fn set_server(url: &str) -> Result<(), PluginError> {
     let host = server
         .strip_prefix("https://")
         .or_else(|| server.strip_prefix("http://"));
-    if host.is_none_or(|host| host.is_empty() || host.contains(['?', '#', ' '])) {
+    if host.is_none_or(|host| host.is_empty() || host.contains(['?', '#', ' ', '@'])) {
+        // A name and a password would be told with it.
+        let url = url.rsplit_once('@').map_or(url, |(_, host)| host);
         return Err(failed(format!("not the address of a server: {url}")));
     }
     side().server = Some(server.to_owned());
@@ -908,6 +944,34 @@ pub(crate) fn set_server(url: &str) -> Result<(), PluginError> {
         start();
     }
     Ok(())
+}
+
+/// Asked from a thread: the secure store may wait for the person.
+pub(crate) async fn set_server_access(access: Option<ServerAccess>) -> Result<(), PluginError> {
+    let (sender, done) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("frus-push-access".into())
+        .spawn(move || sender.send_blocking(give_access(access.as_ref())))
+        .map_err(failed)?;
+    done.recv().await.map_err(failed)?
+}
+
+fn give_access(access: Option<&ServerAccess>) -> Result<(), PluginError> {
+    let server = side().server.clone().ok_or_else(no_server)?;
+    let new = Place::here()?.access().set(&server, access);
+    if new.map_err(failed)? {
+        let mut side = side();
+        side.refused = false;
+        turn(&mut side);
+    }
+    Ok(())
+}
+
+fn no_server() -> PluginError {
+    PluginError::new(
+        "not_configured",
+        "no server to receive from: call frus_push::set_server first",
+    )
 }
 
 /// The service that [`use_service`] chose, when there is one.
@@ -989,24 +1053,30 @@ fn forget_server(place: &Place) -> Result<(), PluginError> {
 }
 
 fn server_token(place: &Place) -> Result<String, PluginError> {
-    let server = side().server.clone().ok_or_else(|| {
+    let server = side().server.clone().ok_or_else(no_server)?;
+    let not_let_in = || {
         PluginError::new(
-            "not_configured",
-            "no server to receive from: call frus_push::set_server first",
+            "access_refused",
+            format!("{server} refuses this device its messages: see frus_push::set_server_access"),
         )
-    })?;
+    };
     if let Some(known) = place.address().filter(|known| known.server == server) {
         start();
+        if side().refused {
+            return Err(not_let_in());
+        }
         return known
             .token()
             .ok_or_else(|| failed("the address is damaged"));
     }
     let new = Address::new(&server).ok_or_else(|| failed("no random numbers"))?;
     // Tried before it is given: an address that leads nowhere would be sent to for nothing.
-    let options = WebSocketOptions::new(new.stream()).connect_timeout(CONNECT);
+    let options = opening(place, &new).map_err(failed)?;
     let unreachable = |why: String| PluginError::new("service_unavailable", why);
-    let socket = pollster::block_on(options.connect())
-        .map_err(|why| unreachable(format!("{server} does not answer: {why}")))?;
+    let socket = pollster::block_on(options.connect()).map_err(|why| match refused(&why) {
+        true => not_let_in(),
+        false => unreachable(format!("{server} does not answer: {why}")),
+    })?;
     socket.close();
     place.keep(&new).map_err(failed)?;
     turn(&mut side());
@@ -1324,6 +1394,13 @@ mod tests {
     }
 
     #[test]
+    fn an_access_is_for_a_server() {
+        let access = Some(ServerAccess::Token("tk_a".into()));
+        let why = pollster::block_on(set_server_access(access)).unwrap_err();
+        assert_eq!(why.code, "not_configured");
+    }
+
+    #[test]
     fn an_address_is_a_subscription_kept_from_one_start_to_the_next() {
         let place = place("address");
         assert!(place.address().is_none());
@@ -1538,8 +1615,11 @@ mod tests {
             "https://",
             "https://a b",
             "https://a?b",
+            "https://ana:secret@a",
         ] {
-            assert_eq!(set_server(wrong).unwrap_err().code, "failed", "{wrong}");
+            let why = set_server(wrong).unwrap_err();
+            assert_eq!(why.code, "failed", "{wrong}");
+            assert!(!why.to_string().contains("secret"), "{why}");
         }
     }
 

@@ -18,8 +18,9 @@ serde_json = "1"
 
 # The desktops receive from a UnifiedPush server of your own, and decrypt Web Push here.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-frus = { path = "../frus", version = "0.9", features = ["net", "notifications"] }
+frus = { path = "../frus", version = "0.9", features = ["net", "notifications", "secure-store"] }
 aes-gcm = "0.11"
+async-channel = "2"
 base64 = "0.23"
 getrandom = "0.4"
 hkdf = "0.13"
