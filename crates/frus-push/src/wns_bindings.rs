@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! What is called of `Microsoft.Windows.PushNotifications`, written by `windows-bindgen` 0.104 from
+//! What is called of `Microsoft.Windows.PushNotifications` and `AppLifecycle`, written by `windows-bindgen` 0.104 from
 //! the metadata of the package `Microsoft.WindowsAppSDK.Foundation` 2.7.2, with the filter
 //!
 //! ```text
@@ -9,9 +9,152 @@
 //! PushNotificationCreateChannelResult::{Channel,ExtendedError,Status}
 //! PushNotificationChannel::{Uri}
 //! PushNotificationReceivedEventArgs::{Payload}
+//! AppInstance::{GetCurrent,GetActivatedEventArgs}
+//! AppActivationArguments::{Data}
 //! Windows.Foundation.Uri::{AbsoluteUri}
 //! ```
 
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppActivationArguments(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    AppActivationArguments,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for AppActivationArguments {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IAppActivationArguments>();
+}
+unsafe impl windows_core::Interface for AppActivationArguments {
+    type Vtable = <IAppActivationArguments as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IAppActivationArguments as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for AppActivationArguments {
+    type Target = IAppActivationArguments;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for AppActivationArguments {
+    const NAME: &'static str = "Microsoft.Windows.AppLifecycle.AppActivationArguments";
+}
+unsafe impl Send for AppActivationArguments {}
+unsafe impl Sync for AppActivationArguments {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppInstance(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    AppInstance,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl AppInstance {
+    pub fn GetCurrent() -> windows_core::Result<Self> {
+        Self::IAppInstanceStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetCurrent)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn IAppInstanceStatics<R, F: FnOnce(&IAppInstanceStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<AppInstance, IAppInstanceStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for AppInstance {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IAppInstance>();
+}
+unsafe impl windows_core::Interface for AppInstance {
+    type Vtable = <IAppInstance as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IAppInstance as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for AppInstance {
+    type Target = IAppInstance;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for AppInstance {
+    const NAME: &'static str = "Microsoft.Windows.AppLifecycle.AppInstance";
+}
+unsafe impl Send for AppInstance {}
+unsafe impl Sync for AppInstance {}
+windows_core::imp::define_winrt_interface!(
+    IAppActivationArguments,
+    IAppActivationArguments_Vtbl,
+    0x14f99eaf_1580_5062_bdc8_d5d1c31138fb
+);
+impl IAppActivationArguments {
+    pub fn Data(&self) -> windows_core::Result<windows_core::IInspectable> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Data)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IAppActivationArguments_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    Kind: usize,
+    pub Data: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IAppInstance,
+    IAppInstance_Vtbl,
+    0x75766ae4_0239_5a26_b9da_d5bfc75a4866
+);
+impl IAppInstance {
+    pub fn GetActivatedEventArgs(&self) -> windows_core::Result<AppActivationArguments> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetActivatedEventArgs)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IAppInstance_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    UnregisterKey: usize,
+    RedirectActivationToAsync: usize,
+    pub GetActivatedEventArgs: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IAppInstanceStatics,
+    IAppInstanceStatics_Vtbl,
+    0x4f414b25_8330_5a9b_bbc1_8229d479649d
+);
+#[repr(C)]
+pub struct IAppInstanceStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub GetCurrent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
 windows_core::imp::define_winrt_interface!(
     IPushNotificationChannel,
     IPushNotificationChannel_Vtbl,

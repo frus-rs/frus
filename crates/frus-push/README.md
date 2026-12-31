@@ -23,7 +23,7 @@ before anything else: `frus_push::set_web_key(key).await?`.
 
 **Windows, with its own service (WNS):** register an application in Azure and name it:
 `frus_push::set_wns_app("<object id>")?`. Windows 11 starts the application for a message that comes
-while it is closed.
+while it is closed, in an MSIX package too. Messages are encrypted for the device, as with Web Push.
 
 **Windows and Linux, with no account:** run a server such as [ntfy](https://ntfy.sh), and name it before anything
 else: `frus_push::set_server("https://push.example.com")?`. `receive_when_closed(true)` receives

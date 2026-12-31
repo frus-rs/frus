@@ -84,19 +84,30 @@ closed: nothing of yours stays running.
 frus::main!(app(), headless: { "push" => on_push, "push-listen" => frus_push::listen });
 
 frus_push::set_wns_app("0f8fad5b-d9cb-469f-a165-70867728950e")?;
-let token = frus_push::token().await?; // https://…notify.windows.com/?token=…
+let token = frus_push::token().await?;
 ```
 
 - It takes Windows 11 and the Windows App Runtime, which many computers have already. An installer
   adds it with `winget install Microsoft.WindowsAppRuntime.1.8`. Without them `token()` answers
-  `service_unavailable`.
-- With `set_server` called too (below), a computer without WNS receives through your server.
+  `service_unavailable`, and says which is missing.
+- With `set_server` called too (below), a computer without WNS, on Windows 10 for example, receives
+  through your server.
   `services()` and `use_service` choose, as on Android.
 - WNS does not keep the messages of a computer that is off, unless the server asks
-  (`X-WNS-Cache-Policy: cache`), and it sees what they say: they are not encrypted for the device.
-- An application in an MSIX package needs one more step at Microsoft's, by mail
-  ([its guide](https://learn.microsoft.com/windows/apps/develop/notifications/push-notifications/push-quickstart)),
-  and has not been tried.
+  (`X-WNS-Cache-Policy: cache`).
+- Microsoft reads a message sent in clear. Encrypt it for the device, as [below](#sending-one), and
+  it cannot.
+- An application in an MSIX package names the registration in its `Cargo.toml` too, this time by its
+  *application (client) id*, for Windows to start it when it is closed:
+
+  ```toml
+  [package.metadata.frus.windows]
+  push_app_id = "1c3f7a52-…"
+  ```
+
+  Microsoft also [asks for a mail](https://learn.microsoft.com/windows/apps/develop/notifications/push-notifications/push-quickstart)
+  that ties the package to the registration. Messages came without it when this was tried, on a
+  computer in developer mode; send it before you publish.
 
 ## Setting it up on Windows and Linux with a server of your own
 
@@ -124,7 +135,8 @@ frus::main!(app(), headless: { "push" => on_push, "push-listen" => frus_push::li
 frus_push::receive_when_closed(true)?;
 ```
 
-It starts at once, and each time the person signs in. `receive_when_closed(false)` ends it within a
+It starts at once, and each time the person signs in (in an MSIX package on Windows, once the person
+has opened the application). `receive_when_closed(false)` ends it within a
 few seconds. While it runs on Windows, the program's file cannot be replaced: turn it off before an
 update.
 
@@ -148,10 +160,10 @@ async fn register() -> Result<(), frus_push::PluginError> {
 sends to a topic, without the server keeping a list of tokens.
 
 On the web, on Windows and Linux, and with UnifiedPush the token is a subscription as JSON (`endpoint` and `keys`), which
-the Web Push libraries of every server language take as it is. WNS' is an address
-(`https://…notify.windows.com/…`), and Firebase's a plain text. A server tells them apart by how they
-start: `{`, `https://`, or anything else. Only Firebase has topics: elsewhere `subscribe`
-answers `unsupported`, and the server keeps its list of tokens.
+the Web Push libraries of every server language take as it is. Firebase's is a plain text, which does not
+start with `{`. A subscription whose `endpoint` is on a host that ends in `.notify.windows.com` is
+WNS': the message is encrypted the same way, and posted differently ([below](#sending-one)). Only
+Firebase has topics: elsewhere `subscribe` answers `unsupported`, and the server keeps its list of tokens.
 
 | Error | When |
 | --- | --- |
@@ -268,20 +280,35 @@ but a JSON object arrives as the data's `text`. The service answers 404 or 410 o
 longer good: forget it.
 
 **With WNS**, your server asks Microsoft for an access token, good for a day, then posts the same JSON
-to the device's address, as a *raw* message of 5,000 bytes at most:
+to the `endpoint`, encrypted by the same library and written in base64:
 
-```sh
-curl https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token \
-  -d grant_type=client_credentials -d client_id=$APPLICATION_ID \
-  --data-urlencode client_secret=$CLIENT_SECRET -d scope=https://wns.windows.com/.default
+```js
+const { access_token } = await (await fetch(
+  `https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token`,
+  { method: "POST", body: new URLSearchParams({
+    grant_type: "client_credentials", client_id: APPLICATION_ID,
+    client_secret: CLIENT_SECRET, scope: "https://wns.windows.com/.default",
+  }) },
+)).json();
 
-curl "$TOKEN" -H "Authorization: Bearer $ACCESS_TOKEN" -H "X-WNS-Type: wns/raw" \
-  -H "Content-Type: application/octet-stream" \
-  -d '{"notification": {"title": "Ana", "body": "See you at eight"}, "data": {"conversation": "42"}}'
+const subscription = JSON.parse(token);
+const { body } = webpush.generateRequestDetails(subscription, JSON.stringify(message));
+await fetch(subscription.endpoint, {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${access_token}`,
+    "X-WNS-Type": "wns/raw",
+    "Content-Type": "application/octet-stream",
+  },
+  body: body.toString("base64"),
+});
 ```
 
-Send it raw with a notification too: frus shows it. Post to `notify.windows.com` addresses only,
-since a token comes from a device and the request carries your access token.
+- Send it raw with a notification too: frus shows it.
+- Check the host of `endpoint` before you post: a token comes from a device, and the request carries
+  your access token.
+- WNS takes 5,000 bytes, which is about 3,600 bytes of JSON once encrypted.
+- The JSON in clear, as the body, arrives too. Microsoft can then read it.
 
 The `messenger` example does the Web Push part without a library: `server/src/push.rs` is the encryption
 and the signature in Rust, and `src/services/alerts.rs` the application's side.

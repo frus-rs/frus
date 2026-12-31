@@ -23,6 +23,8 @@ const BUILD_TOOLS_VERSION: &str = "10.0.26100.6584";
 /// The SDK version its `bin/` directory is named after.
 const BUILD_TOOLS_BIN: &str = "10.0.26100.0";
 
+/// The table of `Cargo.toml` about Windows.
+pub(crate) const SECTION: &str = "package.metadata.frus.windows";
 /// The table of `Cargo.toml` that configures signing.
 pub(crate) const SIGNING_SECTION: &str = "package.metadata.frus.windows.signing";
 
@@ -295,6 +297,47 @@ fn xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// What lets Windows start the packaged program for a push message (milestone 1057): a COM server
+/// under the identifier of the Azure application, as the Windows App SDK asks.
+fn push_server(project: &Project, exe_name: &str) -> String {
+    let Some(id) = &project.windows_push_app else {
+        return String::new();
+    };
+    format!(
+        r#"
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="{exe}" DisplayName="{name}" Arguments="----WindowsAppRuntimePushServer:">
+              <com:Class Id="{id}" DisplayName="{name}" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>"#,
+        exe = xml(exe_name),
+        name = xml(&project.display_name()),
+    )
+}
+
+/// `push_app_id`, checked: `makeappx` would say less.
+fn check_push_app(project: &Project) -> Result<(), String> {
+    let Some(id) = &project.windows_push_app else {
+        return Ok(());
+    };
+    let parts: Vec<&str> = id.split('-').collect();
+    let right = parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(part, length)| {
+            part.len() == length && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+    if right {
+        return Ok(());
+    }
+    Err(format!(
+        "`push_app_id` of [{SECTION}] is not an identifier: \"{id}\". It is the \"Application \
+         (client) ID\" of the application in Azure, like 0f8fad5b-d9cb-469f-a165-70867728950e"
+    ))
+}
+
 /// The package's `AppxManifest.xml`: a desktop program that runs with the user's full rights,
 /// as any program a setup program installs.
 pub(crate) fn appx_manifest(
@@ -314,8 +357,9 @@ pub(crate) fn appx_manifest(
 <!-- Written by frus build installer, as an MSIX package. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap rescap">
+         IgnorableNamespaces="uap com rescap">
   <Identity Name="{identity}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="{arch}" />
   <Properties>
     <DisplayName>{name}</DisplayName>
@@ -331,7 +375,7 @@ pub(crate) fn appx_manifest(
   <Applications>
     <Application Id="App" Executable="{exe}" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements DisplayName="{name}" Description="{name}" BackgroundColor="transparent"
-                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />{push}
     </Application>
   </Applications>
   <Capabilities>
@@ -343,6 +387,7 @@ pub(crate) fn appx_manifest(
         publisher = xml(publisher),
         publisher_name = xml(&publisher_display_name(publisher)),
         exe = xml(exe_name),
+        push = push_server(project, exe_name),
     )
 }
 
@@ -377,6 +422,7 @@ pub(crate) fn msix(
              needs none"
         ));
     };
+    check_push_app(project)?;
     let publisher = certificate_subject(&signing)?;
     let layout = dir.join("msix");
     let _ = std::fs::remove_dir_all(&layout);
@@ -587,6 +633,34 @@ mod tests {
             publisher_display_name("CN=\"Acme, Inc\", O=Acme"),
             "Acme, Inc"
         );
+    }
+
+    #[test]
+    fn a_packaged_program_is_started_for_push_messages() {
+        let manifest = |extra: &str| {
+            let project = project(extra);
+            (
+                check_push_app(&project),
+                appx_manifest(&project, "CN=Acme", "1.2.0.0", "my_app.exe"),
+            )
+        };
+        let (right, without) = manifest("");
+        assert!(right.is_ok() && !without.contains("Extension"), "{without}");
+
+        let (right, with) = manifest(
+            "[package.metadata.frus.windows]\n\
+             push_app_id = \"0f8fad5b-d9cb-469f-a165-70867728950e\" # Azure\n",
+        );
+        assert!(right.is_ok());
+        for part in [
+            r#"<com:ExeServer Executable="my_app.exe" DisplayName="My &lt;App&gt; &amp; Co" Arguments="----WindowsAppRuntimePushServer:">"#,
+            r#"<com:Class Id="0f8fad5b-d9cb-469f-a165-70867728950e""#,
+        ] {
+            assert!(with.contains(part), "{with}");
+        }
+
+        let (wrong, _) = manifest("[package.metadata.frus.windows]\npush_app_id = \"my app\"\n");
+        assert!(wrong.unwrap_err().contains("push_app_id"));
     }
 
     #[test]

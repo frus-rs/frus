@@ -41,7 +41,8 @@
 //!   records the application under the current user (`HKCU\Software\Classes\AppUserModelId`,
 //!   one key named after the program, with its name and an icon kept in its cache folder). A
 //!   click on the toast while it is on the screen comes back; one in the notification centre
-//!   later does not, as nothing is registered to start the program again.
+//!   later does not, as nothing is registered to start the program again. In an MSIX package
+//!   the system has the name and the icon already, and nothing is recorded.
 //! - **macOS**: the system's notifications, as the application's bundle. A program run
 //!   outside a bundle is shown as the Finder, which is how macOS attributes it.
 //! - **Linux**: the desktop's notification server, over D-Bus; with no server running,
@@ -195,6 +196,14 @@ impl SystemNotification {
     fn show_desktop(&self) -> Result<NotificationResponse, NotificationError> {
         let error = |e: notify_rust::error::Error| NotificationError(e.to_string());
         let mut answer = NotificationResponse::Closed;
+        #[cfg(windows)]
+        if windows::packaged().is_some() {
+            answer = windows::toast(self, true)?;
+            if answer == NotificationResponse::Clicked {
+                raise();
+            }
+            return Ok(answer);
+        }
         self.native()
             .show()
             .map_err(error)?
@@ -212,6 +221,10 @@ impl SystemNotification {
     /// background job does, with no window to bring forward (milestone 828).
     #[cfg(desktop)]
     pub(crate) fn post_desktop(&self) -> Result<(), NotificationError> {
+        #[cfg(windows)]
+        if windows::packaged().is_some() {
+            return windows::toast(self, false).map(drop);
+        }
         self.native()
             .show()
             .map(drop)
@@ -455,7 +468,110 @@ mod windows {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
-    use super::Sender;
+    use super::{NotificationError, NotificationResponse, Sender, SystemNotification};
+
+    /// Shows a notification of a program in a package (milestone 1057), under the name and icon
+    /// Windows has of it; `wait` is until the person clicks it or it goes away.
+    ///
+    /// The library the others go through has no `activationType`, and without it Windows starts
+    /// the program once more for a click, beside the process that waits for it.
+    pub(super) fn toast(
+        notification: &SystemNotification,
+        wait: bool,
+    ) -> Result<NotificationResponse, NotificationError> {
+        let failed = |why: ::windows::core::Error| NotificationError(why.to_string());
+        let (sender, answers) = std::sync::mpsc::channel();
+        let shown = show(&toast_xml(notification), sender).map_err(failed)?;
+        let answer = if wait {
+            answers.recv().ok()
+        } else {
+            // Windows takes it on a thread of its own, and the process may be about to end.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            None
+        };
+        drop(shown);
+        Ok(answer.unwrap_or(NotificationResponse::Closed))
+    }
+
+    /// The toast: dropped, it is no longer listened to.
+    fn show(
+        xml: &str,
+        answers: std::sync::mpsc::Sender<NotificationResponse>,
+    ) -> ::windows::core::Result<::windows::UI::Notifications::ToastNotification> {
+        use ::windows::core::{IInspectable, Interface, Ref, HSTRING};
+        use ::windows::Data::Xml::Dom::XmlDocument;
+        use ::windows::Foundation::TypedEventHandler;
+        use ::windows::UI::Notifications::{
+            ToastActivatedEventArgs, ToastDismissedEventArgs, ToastNotification,
+            ToastNotificationManager,
+        };
+
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        let gone = answers.clone();
+        toast.Activated(&TypedEventHandler::new(
+            move |_, event: Ref<IInspectable>| {
+                let button = event
+                    .as_ref()
+                    .and_then(|event| event.cast::<ToastActivatedEventArgs>().ok())
+                    .and_then(|event| event.Arguments().ok())
+                    .and_then(|argument| super::button(&argument.to_string_lossy()));
+                let _ = answers.send(button.unwrap_or(NotificationResponse::Clicked));
+                Ok(())
+            },
+        ))?;
+        toast.Dismissed(&TypedEventHandler::new(
+            move |_, _: Ref<ToastDismissedEventArgs>| {
+                let _ = gone.send(NotificationResponse::Closed);
+                Ok(())
+            },
+        ))?;
+        ToastNotificationManager::CreateToastNotifier()?.Show(&toast)?;
+        Ok(toast)
+    }
+
+    /// What Windows is told to show.
+    pub(super) fn toast_xml(notification: &SystemNotification) -> String {
+        let text = |text: &str| {
+            // XML has no way to write the other control characters.
+            text.replace(|c: char| c.is_control() && !"\t\n\r".contains(c), "")
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+        };
+        let image = notification.image.as_ref().map_or(String::new(), |image| {
+            format!(
+                r#"<image src="file:///{}"/>"#,
+                text(&image.to_string_lossy())
+            )
+        });
+        let buttons: String = notification
+            .buttons
+            .iter()
+            .map(|(id, label)| {
+                format!(
+                    r#"<action content="{}" arguments="{}{}" activationType="background"/>"#,
+                    text(label),
+                    super::BUTTON,
+                    text(id)
+                )
+            })
+            .collect();
+        let silent = if notification.silent {
+            r#"<audio silent="true"/>"#
+        } else {
+            ""
+        };
+        format!(
+            "<toast activationType=\"background\"><visual><binding template=\"ToastGeneric\">\
+             {image}<text>{}</text><text>{}</text></binding></visual>\
+             <actions>{buttons}</actions>{silent}</toast>",
+            text(&notification.title),
+            text(&notification.body)
+        )
+    }
 
     /// The application's identity, recorded under the current user the first time it is
     /// needed in this run; `None` when it could not be.
@@ -478,6 +594,19 @@ mod windows {
             }
         })
         .clone()
+    }
+
+    /// The identity the package of this process gives it; `None` outside of a package.
+    pub(super) fn packaged() -> Option<String> {
+        use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentApplicationUserModelId;
+
+        // `APPLICATION_USER_MODEL_ID_MAX_LENGTH`, its NUL included.
+        let mut id = [0_u16; 130];
+        let mut length = id.len() as u32;
+        // SAFETY: a live buffer of the length given, which the call sets to what it wrote.
+        let status = unsafe { GetCurrentApplicationUserModelId(&mut length, id.as_mut_ptr()) };
+        (status == ERROR_SUCCESS)
+            .then(|| String::from_utf16_lossy(&id[..(length as usize).saturating_sub(1)]))
     }
 
     /// The identity a program is recorded under: `frus.app.` and its name, kept to the
@@ -667,11 +796,43 @@ mod tests {
         assert_eq!(sound(false), expected);
     }
 
+    /// **A packaged program's toast is Windows' own XML**: whatever the text holds, and with the
+    /// clicks left to the process that waits for them.
+    #[cfg(windows)]
+    #[test]
+    fn a_toast_is_xml_whatever_it_says() {
+        use ::windows::core::HSTRING;
+        use ::windows::Data::Xml::Dom::XmlDocument;
+
+        let notification = SystemNotification::new("a < b & \"c\"\u{1}")
+            .body("été\n]]>")
+            .button("yes\"", "Yes & no")
+            .image("C:/a & b.png")
+            .silent();
+        let document = XmlDocument::new().unwrap();
+        document
+            .LoadXml(&HSTRING::from(windows::toast_xml(&notification)))
+            .unwrap();
+        let find = |path: &str| {
+            let node = document.SelectSingleNode(&HSTRING::from(path)).unwrap();
+            node.InnerText().unwrap().to_string_lossy()
+        };
+        assert_eq!(find("/toast/@activationType"), "background");
+        assert_eq!(find("//text[1]"), "a < b & \"c\"");
+        assert_eq!(find("//text[2]"), "été\n]]>");
+        assert_eq!(find("//image/@src"), "file:///C:/a & b.png");
+        assert_eq!(find("//action/@content"), "Yes & no");
+        assert_eq!(find("//action/@arguments"), "button:yes\"");
+        assert_eq!(find("//action/@activationType"), "background");
+        assert_eq!(find("//audio/@silent"), "true");
+    }
+
     /// **The Windows identity holds only what one may**: the program's name, with anything
     /// else made a dash, under the framework's prefix.
     #[cfg(windows)]
     #[test]
     fn the_identity_is_the_programs_name() {
+        assert_eq!(windows::packaged(), None, "tests are not in a package");
         assert_eq!(windows::app_id("frus-demo"), "frus.app.frus-demo");
         assert_eq!(windows::app_id("my app.v2"), "frus.app.my-app-v2");
         assert_eq!(windows::app_id(&"x".repeat(300)).len(), 109);

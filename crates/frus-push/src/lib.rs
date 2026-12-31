@@ -115,6 +115,9 @@ pub fn set_server(url: &str) -> Result<(), PluginError> {
 /// each start, before [`token`]. Messages then also reach the application while it is closed: Windows
 /// starts it for each, which needs the entry point [`LISTEN`]. The other platforms take no notice.
 ///
+/// In an MSIX package, Windows also needs `push_app_id` in `[package.metadata.frus.windows]` of the
+/// application's `Cargo.toml`: the *application (client) id* of the same registration.
+///
 /// With a server named too ([`set_server`]), WNS is taken where the computer has it, unless
 /// [`use_service`] says otherwise.
 ///

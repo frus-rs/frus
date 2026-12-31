@@ -404,7 +404,9 @@ system's default:
   build tools are fetched the first time, about 22 MB, when no SDK is installed). A package
   must be signed (see below), and Windows installs it only once its certificate is trusted: a
   certificate bought from a certificate authority, or, for a test certificate, one placed in the
-  machine's Trusted People by an administrator.
+  machine's Trusted People by an administrator. An application that receives push messages through
+  WNS adds `push_app_id` to `[package.metadata.frus.windows]`
+  (see [Push messages](push.md#setting-it-up-on-windows-with-wns)).
 - *Linux*: a `.deb` (the default) holding the program in `/usr/bin`, a desktop entry and the
   launcher icon. `sudo apt install ./<name>_<version>_amd64.deb`.
 - *Linux, `--format rpm`*: the same files in an `.rpm`, made with `rpmbuild` (`sudo dnf install
