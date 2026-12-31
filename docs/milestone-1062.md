@@ -28,6 +28,10 @@ everyone: a server closed to strangers, as ntfy is with `auth-default-access: de
   in. Giving the same one again changes nothing and does not cut the connection.
 - **The secret is in no log**: `Debug` leaves it out, and so do the errors.
 
+- **A new access counts at once.** The old connection says goodbye on its own while the new one opens. It used to be
+  waited for, up to five seconds with a server that does not answer. With one that never does, the new connection now
+  opens 3 to 4 ms after the change. A connection still being made is left at once too.
+
 ## How it was checked
 
 With ntfy 2.41 closed to everyone but one user, and messages sent without any access, as a Web Push library does:
@@ -41,6 +45,7 @@ With ntfy 2.41 closed to everyone but one user, and messages sent without any ac
 
 ## Not done
 
-- A new access takes up to five seconds to count when the server does not answer the goodbye of the old connection.
+- The process that listens while the application is closed sees a new access within ten seconds. The window receives
+  meanwhile, and what comes in between is read afterwards: no message is lost.
 - The image of a message is fetched without the access: it may be on any server.
 - On Android the distributor has the account, not the application: there is nothing to give.
