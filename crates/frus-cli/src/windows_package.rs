@@ -297,25 +297,70 @@ fn xml(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// What lets Windows start the packaged program for a push message (milestone 1057): a COM server
-/// under the identifier of the Azure application, as the Windows App SDK asks.
-fn push_server(project: &Project, exe_name: &str) -> String {
-    let Some(id) = &project.windows_push_app else {
-        return String::new();
+/// The COM class that is told of the clicks on the notifications of a package (milestone 1058), from
+/// its identity name. The application answers for the same one: `class_of`, in `frus-shell`'s
+/// `notification_windows`.
+pub(crate) fn toast_class(name: &str) -> String {
+    // FNV-1a on 128 bits, marked as a version 8 UUID: one of the maker's own.
+    let mut hash = 0x6c62272e07bb014262b821756295c58d_u128;
+    for byte in name.to_ascii_lowercase().bytes() {
+        hash = (hash ^ u128::from(byte)).wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    let class = hash & !(0xf << 76) & !(0x3 << 62) | (0x8 << 76) | (0x2 << 62);
+    let hex = format!("{class:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
+}
+
+/// The name a program with no package shows its notifications under: `app_id`, in `frus-shell`'s
+/// `notification_windows`.
+pub(crate) fn notifier(exe_name: &str) -> String {
+    let program = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+    let kept = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let name: String = program
+        .chars()
+        .map(|c| if kept(c) { c } else { '-' })
+        .take(100)
+        .collect();
+    format!("frus.app.{name}")
+}
+
+/// What lets Windows start the packaged program, each a COM server: for a click on one of its
+/// notifications, and for a push message (milestone 1057), this one under the identifier of the
+/// Azure application, as the Windows App SDK asks.
+fn extensions(project: &Project, exe_name: &str) -> String {
+    let (exe, name) = (xml(exe_name), xml(&project.display_name()));
+    let toast = toast_class(&identity_name(&project.android_package));
+    let server = |argument: &str, class: &str| {
+        format!(
+            r#"
+            <com:ExeServer Executable="{exe}" DisplayName="{name}" Arguments="{argument}">
+              <com:Class Id="{class}" DisplayName="{name}" />
+            </com:ExeServer>"#
+        )
     };
+    let push = project.windows_push_app.as_ref();
+    let push = push.map_or(String::new(), |id| {
+        server("----WindowsAppRuntimePushServer:", id)
+    });
     format!(
         r#"
       <Extensions>
+        <desktop:Extension Category="windows.toastNotificationActivation">
+          <desktop:ToastNotificationActivation ToastActivatorCLSID="{toast}" />
+        </desktop:Extension>
         <com:Extension Category="windows.comServer">
-          <com:ComServer>
-            <com:ExeServer Executable="{exe}" DisplayName="{name}" Arguments="----WindowsAppRuntimePushServer:">
-              <com:Class Id="{id}" DisplayName="{name}" />
-            </com:ExeServer>
+          <com:ComServer>{click}{push}
           </com:ComServer>
         </com:Extension>
       </Extensions>"#,
-        exe = xml(exe_name),
-        name = xml(&project.display_name()),
+        click = server("--frus-notification", &toast),
     )
 }
 
@@ -357,9 +402,10 @@ pub(crate) fn appx_manifest(
 <!-- Written by frus build installer, as an MSIX package. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
          xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap com rescap">
+         IgnorableNamespaces="uap desktop com rescap">
   <Identity Name="{identity}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="{arch}" />
   <Properties>
     <DisplayName>{name}</DisplayName>
@@ -375,7 +421,7 @@ pub(crate) fn appx_manifest(
   <Applications>
     <Application Id="App" Executable="{exe}" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements DisplayName="{name}" Description="{name}" BackgroundColor="transparent"
-                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />{push}
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />{extensions}
     </Application>
   </Applications>
   <Capabilities>
@@ -387,7 +433,7 @@ pub(crate) fn appx_manifest(
         publisher = xml(publisher),
         publisher_name = xml(&publisher_display_name(publisher)),
         exe = xml(exe_name),
-        push = push_server(project, exe_name),
+        extensions = extensions(project, exe_name),
     )
 }
 
@@ -645,7 +691,10 @@ mod tests {
             )
         };
         let (right, without) = manifest("");
-        assert!(right.is_ok() && !without.contains("Extension"), "{without}");
+        assert!(
+            right.is_ok() && !without.contains("PushServer"),
+            "{without}"
+        );
 
         let (right, with) = manifest(
             "[package.metadata.frus.windows]\n\
@@ -657,6 +706,23 @@ mod tests {
             r#"<com:Class Id="0f8fad5b-d9cb-469f-a165-70867728950e""#,
         ] {
             assert!(with.contains(part), "{with}");
+        }
+
+        // With or without, the clicks on its notifications have the class the application
+        // answers for: the same value is in the tests of `frus-shell`.
+        assert_eq!(
+            toast_class("com.acme.app"),
+            "a114d401-5773-8541-89c1-37cf2dbf2e2b"
+        );
+        assert_eq!(notifier("my app.v2.exe"), "frus.app.my-app-v2");
+        let class = toast_class("com.acme.my-app.dev");
+        for manifest in [&with, &without] {
+            for part in [
+                format!(r#"ToastActivatorCLSID="{class}""#),
+                format!(r#"<com:Class Id="{class}""#),
+            ] {
+                assert!(manifest.contains(&part), "{manifest}");
+            }
         }
 
         let (wrong, _) = manifest("[package.metadata.frus.windows]\npush_app_id = \"my app\"\n");

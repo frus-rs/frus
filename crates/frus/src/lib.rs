@@ -256,6 +256,9 @@ pub use frus_shell::Tester;
 
 // The system's notifications (feature `notifications`, desktop, Android and the Web):
 // `SystemNotification`.
+#[cfg(all(windows, feature = "notifications"))]
+#[doc(hidden)]
+pub use frus_shell::__notification_clicks;
 #[cfg(all(feature = "notifications", not(target_os = "ios")))]
 pub use frus_shell::{NotificationError, NotificationResponse, SystemNotification};
 

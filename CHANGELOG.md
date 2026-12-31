@@ -156,6 +156,12 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Notifications can be clicked in Windows' notification centre** (J1058). A click counts after
+  the notification left the screen, and opens the application again when it was closed; for
+  `frus-push`, `opened()` then gives the message. `SystemNotification::show` and `show_async`
+  now wait on Windows until the person clicks the notification or takes it away, as on Android:
+  they answered `Closed` once it left the screen. An MSIX package made by an earlier `frus` must
+  be built again for this.
 - **Push messages through WNS: encrypted, and in MSIX packages** (J1057). The token is now a Web
   Push subscription, so a server encrypts a message for the device and Microsoft cannot read it; a
   message in clear still arrives. `push_app_id` in `[package.metadata.frus.windows]` lets Windows

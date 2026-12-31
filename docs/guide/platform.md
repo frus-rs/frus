@@ -175,6 +175,10 @@ fn reminder() -> Box<dyn Widget> {
 }
 ```
 
+The answer may take a while. On Android and on Windows a notification that left the screen waits in the
+shade or the notification centre, and `show_async` waits with it, so do not put after it what must
+happen at once. If the application was closed meanwhile, a click opens it again.
+
 On Android 13 and later the person must allow notifications, and the application's manifest
 must ask for `android.permission.POST_NOTIFICATIONS`. A browser asks for permission the first
 time, and some only after a click — show the first notification from a press.

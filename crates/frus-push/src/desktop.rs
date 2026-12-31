@@ -458,19 +458,93 @@ fn deliver(place: &Place, role: Role, message: Message) {
     }
 }
 
+/// Shows the notification. Its message is kept in a file until the person clicks it, which may be
+/// in another run of the application: Windows brings the window, or starts one, and
+/// [`clicked`] is told (milestone 1058).
+#[cfg(windows)]
+fn show(place: &Place, _role: Role, message: Message) {
+    let shown = message.notification.clone().unwrap_or_default();
+    let notification = SystemNotification::new(shown.title.unwrap_or_default())
+        .body(shown.body.unwrap_or_default());
+    let done = keep_shown(place, &message)
+        .map_err(|why| why.to_string())
+        .and_then(|key| notification.__post(&key).map_err(|why| why.to_string()));
+    if let Err(why) = done {
+        log::warn!("push: {why}");
+    }
+}
+
+/// The messages of the notifications that can still be clicked, one file each.
+#[cfg(windows)]
+fn keep_shown(place: &Place, message: &Message) -> std::io::Result<String> {
+    /// As many as Windows keeps of one application.
+    const MOST: usize = 20;
+
+    let folder = place.file("-shown");
+    std::fs::create_dir_all(&folder)?;
+    let mut names: Vec<_> = std::fs::read_dir(&folder)?
+        .flatten()
+        .map(|file| file.file_name())
+        .collect();
+    names.sort();
+    for name in names.iter().rev().skip(MOST - 1) {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
+    // The time first, and as long each time: the names sort from the oldest.
+    let mut chance = [0_u8; 4];
+    getrandom::fill(&mut chance).map_err(std::io::Error::other)?;
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let key = format!(
+        "{:016x}{:08x}",
+        since.as_micros(),
+        u32::from_ne_bytes(chance)
+    );
+    std::fs::write(
+        folder.join(&key),
+        serde_json::to_vec(message).map_err(std::io::Error::other)?,
+    )?;
+    Ok(key)
+}
+
+/// The message kept as `key`, once.
+#[cfg(windows)]
+fn take_shown(place: &Place, key: &str) -> Option<Message> {
+    // It comes from Windows, but names a file.
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let file = place.file("-shown").join(key);
+    let text = std::fs::read(&file).ok()?;
+    let _ = std::fs::remove_file(file);
+    serde_json::from_slice(&text).ok()
+}
+
+/// The person clicked the notification of the message kept as `key`.
+#[cfg(windows)]
+fn clicked(key: &str) {
+    if let Some(message) = Place::here().ok().and_then(|place| take_shown(&place, key)) {
+        opened(message);
+    }
+}
+
+fn opened(message: Message) {
+    let mut side = side();
+    match &side.opened {
+        Some(opened) if opened.is_open() => opened.emit(&message),
+        _ => later(&mut side.waiting_opened, message),
+    }
+}
+
 /// Shows the notification, and waits for what the person does with it.
+#[cfg(not(windows))]
 fn show(place: &Place, role: Role, message: Message) {
     let shown = message.notification.clone().unwrap_or_default();
     let notification = SystemNotification::new(shown.title.unwrap_or_default())
         .body(shown.body.unwrap_or_default());
     match notification.show() {
-        Ok(frus::NotificationResponse::Clicked) if role == Role::Window => {
-            let mut side = side();
-            match &side.opened {
-                Some(opened) if opened.is_open() => opened.emit(&message),
-                _ => later(&mut side.waiting_opened, message),
-            }
-        }
+        Ok(frus::NotificationResponse::Clicked) if role == Role::Window => opened(message),
         Ok(frus::NotificationResponse::Clicked) => {
             let kept = serde_json::to_vec(&message)
                 .map_err(std::io::Error::other)
@@ -557,8 +631,7 @@ pub(crate) fn listen(message: Option<&str>) -> frus::anyhow::Result<()> {
     Ok(())
 }
 
-/// What WNS brought to a process with no window. Returns once the person has done with the
-/// notification: the click is this process's to hear.
+/// What WNS brought to a process with no window.
 #[cfg(windows)]
 fn while_closed(place: &Place, payload: &[u8]) -> frus::anyhow::Result<()> {
     let Some(message) = Channel::open(place, payload) else {
@@ -572,33 +645,19 @@ fn while_closed(place: &Place, payload: &[u8]) -> frus::anyhow::Result<()> {
 }
 
 /// The process Windows started for an application in a package (milestone 1057): it is given the
-/// message, and those that come while it lives, which is as long as one of them is shown.
+/// message, and those that come before it ends.
 #[cfg(windows)]
 fn serve(place: &Place) -> frus::anyhow::Result<()> {
     let (sender, messages) = std::sync::mpsc::channel::<Vec<u8>>();
     let next = sender.clone();
     let first = wns::started_for(move |payload| drop(next.send(payload.to_vec())));
     sender.send(first.map_err(frus::anyhow::Error::msg)?)?;
-    let mut running: Vec<std::thread::JoinHandle<()>> = Vec::new();
-    loop {
-        match messages.recv_timeout(QUIET) {
-            Ok(payload) => {
-                let place = place.clone();
-                let thread = std::thread::Builder::new().name("frus-push-message".into());
-                running.push(thread.spawn(move || {
-                    if let Err(why) = while_closed(&place, &payload) {
-                        log::warn!("push: {why}");
-                    }
-                })?);
-            }
-            Err(_) => {
-                running.retain(|message| !message.is_finished());
-                if running.is_empty() {
-                    return Ok(());
-                }
-            }
+    while let Ok(payload) = messages.recv_timeout(QUIET) {
+        if let Err(why) = while_closed(place, &payload) {
+            log::warn!("push: {why}");
         }
     }
+    Ok(())
 }
 
 /// This process is the listener.
@@ -1122,7 +1181,11 @@ impl PushApi for Desktop {
     }
 
     fn listen_opened(&self, events: Emitter<Message>) {
-        // The one whose notification was clicked with the application closed.
+        // The one whose notification was clicked with the application closed. Windows says it
+        // itself, below.
+        #[cfg(windows)]
+        let kept: Option<Message> = None;
+        #[cfg(not(windows))]
         let kept = Place::here().ok().and_then(|place| {
             let file = place.file("-opened.json");
             let text = std::fs::read(&file).ok()?;
@@ -1134,6 +1197,9 @@ impl PushApi for Desktop {
             events.emit(&message);
         }
         side.opened = Some(events);
+        drop(side);
+        #[cfg(windows)]
+        frus::__notification_clicks(clicked);
     }
 
     fn listen_token_changes(&self, events: Emitter<String>) {
@@ -1281,6 +1347,22 @@ mod tests {
         }
         let changed = sealed.replace("a-fN", "a-fM");
         assert_eq!(Channel::open(&place, changed.as_bytes()), None);
+    }
+
+    /// What a click finds is the message, once, and the oldest are dropped.
+    #[cfg(windows)]
+    #[test]
+    fn a_shown_message_is_kept_until_its_click() {
+        let place = place("shown");
+        let message = |n: usize| read(format!("m{n}").as_bytes(), "");
+        let keys: Vec<String> = (0..23)
+            .map(|n| keep_shown(&place, &message(n)).unwrap())
+            .collect();
+        assert_eq!(take_shown(&place, &keys[2]), None);
+        assert_eq!(take_shown(&place, &keys[3]), Some(message(3)));
+        assert_eq!(take_shown(&place, &keys[3]), None);
+        assert_eq!(take_shown(&place, &keys[22]), Some(message(22)));
+        assert_eq!(take_shown(&place, "../window.json"), None);
     }
 
     #[test]

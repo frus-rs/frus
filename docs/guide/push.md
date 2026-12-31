@@ -192,8 +192,9 @@ while let Some(Ok(message)) = messages.next().await {
 }
 ```
 
-**On Windows** a click counts while the notification is on the screen, not later from the
-notification centre. The notification's image is not shown on Windows or Linux.
+**On Windows** a click counts while the notification is on the screen and later, from the
+notification centre, with the application open or closed. Windows keeps the last twenty. On Linux, a
+click counts while the desktop shows it. The notification's image is not shown on either.
 
 **On the web** a browser wants something shown for each message that arrives while no page of yours
 is visible. So one with data only is shown too, with the site's name as its title and the data's
