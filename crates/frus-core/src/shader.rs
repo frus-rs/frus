@@ -1106,6 +1106,7 @@ pub struct ExternalPass {
     rect: Rect,
     logical: (f32, f32),
     time: f32,
+    steady: bool,
     payload: Arc<dyn Any + Send + Sync>,
 }
 
@@ -1124,11 +1125,13 @@ impl PartialEq for ExternalPass {
         self.key == other.key
             && self.rect == other.rect
             && self.logical == other.logical
-            && self.time == other.time
-            && std::ptr::eq(
-                Arc::as_ptr(&self.payload) as *const (),
-                Arc::as_ptr(&other.payload) as *const (),
-            )
+            && self.steady == other.steady
+            && (self.steady
+                || self.time == other.time
+                    && std::ptr::eq(
+                        Arc::as_ptr(&self.payload) as *const (),
+                        Arc::as_ptr(&other.payload) as *const (),
+                    ))
     }
 }
 
@@ -1149,8 +1152,17 @@ impl ExternalPass {
             rect,
             logical: (rect.width, rect.height),
             time: 0.0,
+            steady: false,
             payload,
         }
+    }
+
+    /// Whether its payload says by itself when the picture changes (milestone 1065), as a pass
+    /// with a version does. Two of them in the same place are then equal whatever the time and
+    /// the payload, and the renderer asks the payload.
+    pub fn steady(mut self, steady: bool) -> ExternalPass {
+        self.steady = steady;
+        self
     }
 
     /// The time it is drawn at, in seconds.

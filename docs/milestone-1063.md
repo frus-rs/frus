@@ -42,5 +42,5 @@ to keep the pass `playing`, so to draw sixty times a second for nothing.
 
 ## Not done
 
-- A request draws every window, also one that shows nothing new.
-- On Android, the web and Linux only the build was checked: the wake there is the one a new frame of a `Texture` uses.
+- A request drew every window, also one that shows nothing new: done in J1065, which also tried this on Android, the
+  web and Linux.

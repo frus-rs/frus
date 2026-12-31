@@ -1329,6 +1329,11 @@ impl Painters {
         self.composite.custom.swap_passes(&mut other.passes);
     }
 
+    /// Whether each GPU pass in `primitives` would draw what it drew last.
+    pub(crate) fn passes_unchanged(&mut self, primitives: &[Primitive]) -> bool {
+        self.composite.custom.passes_unchanged(primitives)
+    }
+
     /// **Gives back GPU memory** the painters can rebuild, as much as `level` says
     /// (milestone 840). Called between frames.
     ///

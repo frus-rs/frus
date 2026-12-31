@@ -28,6 +28,7 @@ A map or a scene zooms with the mouse wheel. No widget of an application could h
 - `listener::tests`: who is asked, and in which order, at one place; a list inside; a pinned header over its section.
 - `listener_tests` of the shell: a page that scrolls around a listener that keeps the wheel with Control held, with a
   list that scrolls, one that has nothing to scroll and a viewport that zooms inside it. With and without the paint cache.
+- In a browser (Edge, headless): a turn of the wheel over the canvas reaches the listener with its place and distance.
 
 ## Not done
 

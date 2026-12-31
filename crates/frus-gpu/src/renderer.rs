@@ -45,6 +45,9 @@ pub struct Renderer {
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Where the last frame's rendering spent its time.
     timings: RenderTimings,
+    /// The frame on the screen, once one was drawn that may be asked for again: see
+    /// [`Renderer::render_if_changed`].
+    shown: Option<Scene>,
     /// The GPU's own timing of each frame, where the device has a clock (milestone 612).
     gpu_timer: Option<crate::gpu_timer::GpuTimer>,
     /// Whether the frames are composed with what is behind the window (milestone 643).
@@ -70,6 +73,8 @@ pub struct WindowSurface {
     config: wgpu::SurfaceConfiguration,
     /// What the painters keep for this surface between its frames.
     targets: crate::compositor::SurfaceTargets,
+    /// The frame on the screen, as the renderer keeps its own.
+    shown: Option<Scene>,
 }
 
 impl WindowSurface {
@@ -414,6 +419,7 @@ impl Renderer {
             startup,
             lost,
             timings: RenderTimings::default(),
+            shown: None,
             see_through,
             pipeline_cache,
             instance,
@@ -473,12 +479,14 @@ impl Renderer {
             surface,
             config,
             targets: Default::default(),
+            shown: None,
         })
     }
 
     /// Reconfigures another window's surface after that window is resized.
     pub fn resize_surface(&self, surface: &mut WindowSurface, width: u32, height: u32) {
         if width > 0 && height > 0 {
+            surface.shown = None;
             surface.config.width = width;
             surface.config.height = height;
             surface.surface.configure(&self.device, &surface.config);
@@ -487,15 +495,37 @@ impl Renderer {
 
     /// Reapplies another window's surface configuration, after it was lost or outdated.
     pub fn reconfigure_surface(&self, surface: &mut WindowSurface) {
+        surface.shown = None;
         surface.surface.configure(&self.device, &surface.config);
     }
 
     /// Draws `scene` into another window's surface and presents it: as
     /// [`render`](Self::render) does for this renderer's own (milestone 827).
     pub fn render_to(&mut self, surface: &mut WindowSurface, scene: &Scene) -> RenderOutcome {
+        surface.shown = None;
         self.painters.swap_targets(&mut surface.targets);
         let outcome = self.draw(Some(surface), scene);
         self.painters.swap_targets(&mut surface.targets);
+        outcome
+    }
+
+    /// [`render_to`](Self::render_to), as [`render_if_changed`](Self::render_if_changed) does for
+    /// this renderer's own surface.
+    pub fn render_to_if_changed(
+        &mut self,
+        surface: &mut WindowSurface,
+        scene: Scene,
+    ) -> RenderOutcome {
+        self.painters.swap_targets(&mut surface.targets);
+        let same = self.shows(surface.shown.as_ref(), &scene);
+        let outcome = match same {
+            true => RenderOutcome::Skipped,
+            false => self.draw(Some(surface), &scene),
+        };
+        self.painters.swap_targets(&mut surface.targets);
+        if !same {
+            surface.shown = matches!(outcome, RenderOutcome::Presented).then_some(scene);
+        }
         outcome
     }
 
@@ -520,6 +550,7 @@ impl Renderer {
     /// are set every frame by `Painters::render`.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
+            self.shown = None;
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
@@ -528,6 +559,7 @@ impl Renderer {
 
     /// Reapplies the current configuration, after a lost or outdated surface.
     pub fn reconfigure(&mut self) {
+        self.shown = None;
         self.surface.configure(&self.device, &self.config);
     }
 
@@ -575,7 +607,32 @@ impl Renderer {
 
     /// Draws the scene — rectangles, images, paths, text, layers — and presents it.
     pub fn render(&mut self, scene: &Scene) -> RenderOutcome {
+        self.shown = None;
         self.draw(None, scene)
+    }
+
+    /// [`render`](Self::render), for a frame asked for in case something changed (milestone
+    /// 1065): when `scene` is the one on the screen, and each GPU pass in it would draw what it
+    /// drew last, nothing is drawn and the frame is [`Skipped`](RenderOutcome::Skipped).
+    ///
+    /// The first such frame is drawn: only then is a frame kept to compare with, so that
+    /// ordinary frames keep nothing.
+    pub fn render_if_changed(&mut self, scene: Scene) -> RenderOutcome {
+        let shown = self.shown.take();
+        if self.shows(shown.as_ref(), &scene) {
+            self.shown = shown;
+            return RenderOutcome::Skipped;
+        }
+        let outcome = self.draw(None, &scene);
+        self.shown = matches!(outcome, RenderOutcome::Presented).then_some(scene);
+        outcome
+    }
+
+    /// Whether `shown`, on the screen, is what `scene` would draw.
+    fn shows(&mut self, shown: Option<&Scene>, scene: &Scene) -> bool {
+        !self.is_lost()
+            && shown.is_some_and(|shown| shown.primitives() == scene.primitives())
+            && self.painters.passes_unchanged(scene.primitives())
     }
 
     /// Draws a frame into `other`'s surface, or this renderer's own.

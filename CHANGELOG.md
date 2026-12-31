@@ -160,6 +160,10 @@ any release may break.
   touchpad's scroll, with the distance, the place and the keys held, and answers whether the page
   around it still scrolls. A list inside it that can scroll comes first. On a Mac, Shift and the
   wheel scroll sideways again: the system already turns the wheel, and it was turned twice.
+- **A window with nothing new is not drawn for another's sake** (J1065). `frus::request_frame()` and a
+  new frame of a `Texture` ask every window; one whose content is the same as on the screen now
+  leaves the GPU alone. Under X11 it is still drawn. A faded or transformed `GpuPass` that says its
+  version is no longer composited again in its layer while nothing changes.
 - **A frame from any thread** (J1063). `frus::request_frame()` asks every window for a frame and
   builds no widget. `GpuPass::version_from` reads the version of a view at each frame, from a number
   a worker thread changes. A `GpuPass` that keeps its version no longer has the faded or

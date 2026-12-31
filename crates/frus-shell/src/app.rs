@@ -4496,6 +4496,11 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 frus_widgets::textures().begin_frame();
                 // And so does a `request_frame`: this one may already have read what changed.
                 frus_widgets::__begin_frame();
+                let in_case = self
+                    .win
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| crate::frame_wake::take(window));
                 // A WebGL context the browser took away and has given back holds nothing of
                 // the old renderer's: as for a lost device.
                 #[cfg(web)]
@@ -5394,9 +5399,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 if let Some(renderer) = self.renderer.as_mut() {
                     let render_start = timed.then(Instant::now);
                     // Another window's surface, drawn by the same device (milestone 827).
-                    let outcome = match self.win.surface.as_mut() {
-                        Some(surface) => renderer.render_to(surface, &scene),
-                        None => renderer.render(&scene),
+                    let outcome = match (self.win.surface.as_mut(), in_case) {
+                        (Some(surface), false) => renderer.render_to(surface, &scene),
+                        (None, false) => renderer.render(&scene),
+                        // Asked of every window, in case it has something new to show.
+                        (Some(surface), true) => renderer.render_to_if_changed(surface, scene),
+                        (None, true) => renderer.render_if_changed(scene),
                     };
                     match outcome {
                         frus_gpu::RenderOutcome::Presented => {
