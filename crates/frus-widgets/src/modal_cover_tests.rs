@@ -135,6 +135,10 @@ fn answers(ui: &Ui<u8>, at: Point) -> Vec<(&'static str, bool)> {
             "pointer_listeners_at",
             !ui.pointer_listeners_at(at).is_empty(),
         ),
+        (
+            "wheel_listeners_at",
+            !ui.wheel_listeners_at(at, |_| false).is_empty(),
+        ),
         ("hover_regions_at", !ui.hover_regions_at(at).is_empty()),
         ("pan_at", ui.pan_at(at).is_some()),
     ]

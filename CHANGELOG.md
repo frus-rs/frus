@@ -156,6 +156,10 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **A widget can keep the mouse wheel** (J1064). `Listener::on_wheel` hears the wheel and a
+  touchpad's scroll, with the distance, the place and the keys held, and answers whether the page
+  around it still scrolls. A list inside it that can scroll comes first. On a Mac, Shift and the
+  wheel scroll sideways again: the system already turns the wheel, and it was turned twice.
 - **A frame from any thread** (J1063). `frus::request_frame()` asks every window for a frame and
   builds no widget. `GpuPass::version_from` reads the version of a view at each frame, from a number
   a worker thread changes. A `GpuPass` that keeps its version no longer has the faded or

@@ -639,7 +639,10 @@ pub use kpicard::{KpiCard, KpiCardTheme, KpiTrend};
 pub use layoutbuilder::LayoutBuilder;
 pub use licenses::{AboutDialog, AboutListTile, LicenseNotice, LicensePage, Package};
 pub use list::{ListView, VirtualList};
-pub use listener::{Listener, ListenerEvent, ListenerEventKind, OrientationBuilder};
+pub use listener::{
+    KeyModifiers, Listener, ListenerEvent, ListenerEventKind, OrientationBuilder, WheelAnswer,
+    WheelEvent,
+};
 pub use listtile::{
     ListTile, LIST_TILE_DENSE_HEIGHTS, LIST_TILE_HEIGHTS, LIST_TILE_MIN_LEADING_WIDTH,
     LIST_TILE_MIN_VERTICAL_PADDING, LIST_TILE_PADDING_END, LIST_TILE_PADDING_START,

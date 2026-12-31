@@ -4477,20 +4477,17 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
 
             WindowEvent::MouseWheel { delta, .. } => {
                 self.win.runtime.forget_restored_scroll();
-                let (mut dx, mut dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * SCROLL_SPEED, y * SCROLL_SPEED),
+                let (dx, dy, precise) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        (x * SCROLL_SPEED, y * SCROLL_SPEED, false)
+                    }
                     // Physical delta → logical.
                     MouseScrollDelta::PixelDelta(pos) => {
                         let scale = self.total_scale();
-                        (pos.x as f32 / scale, pos.y as f32 / scale)
+                        (pos.x as f32 / scale, pos.y as f32 / scale, true)
                     }
                 };
-                // With Shift, the wheel scrolls horizontally.
-                if self.shift {
-                    dx = dy;
-                    dy = 0.0;
-                }
-                self.wheel_scroll(dx, dy);
+                self.wheel(dx, dy, precise);
             }
 
             WindowEvent::RedrawRequested => {
@@ -6952,6 +6949,53 @@ impl<A: Application> App<A> {
             None,
         );
         (self.ctrl, self.shift, self.alt, self.meta) = held;
+    }
+
+    /// The wheel turned over the window, or a touchpad scrolled: by `dx` and `dy` logical
+    /// pixels, as winit counts them, positive up the page. Offered to the listeners under the
+    /// pointer first (milestone 1064).
+    fn wheel(&mut self, mut dx: f32, mut dy: f32, precise: bool) {
+        if self.wheel_kept(dx, dy, precise) {
+            return;
+        }
+        // With Shift, the wheel scrolls horizontally; where the system has not already said so.
+        if self.shift && dx == 0.0 {
+            (dx, dy) = (dy, 0.0);
+        }
+        self.wheel_scroll(dx, dy);
+    }
+
+    /// Whether a listener under the pointer keeps the wheel.
+    fn wheel_kept(&mut self, dx: f32, dy: f32, precise: bool) -> bool {
+        let at = self.win.cursor;
+        let scroll = &self.win.runtime.scroll;
+        let asked = self.win.ui.as_ref().map_or_else(Vec::new, |ui| {
+            ui.wheel_listeners_at(at, |area| {
+                area.accepts_user_offset(scroll.get(&area.id).copied().unwrap_or((0.0, 0.0)))
+            })
+        });
+        let mut messages = Vec::new();
+        let kept = asked.into_iter().any(|(id, rect)| {
+            let event = frus_widgets::WheelEvent {
+                local: Point::new(at.x - rect.x, at.y - rect.y),
+                // The other way round: positive towards what is further.
+                delta: Point::new(0.0 - dx, 0.0 - dy),
+                precise,
+                modifiers: frus_widgets::KeyModifiers {
+                    ctrl: self.ctrl,
+                    shift: self.shift,
+                    alt: self.alt,
+                    meta: self.meta,
+                },
+            };
+            frame_widget(&self.win.tree, &self.win.ui, id)
+                .is_some_and(|widget| widget.on_pointer_wheel(event, &mut messages))
+        });
+        for message in messages {
+            self.dispatch(message);
+            self.request_redraw();
+        }
+        kept
     }
 
     /// A scroll of `dx`, `dy` logical pixels at the pointer, as a wheel notch asks it: a zoom
@@ -16598,7 +16642,7 @@ pub mod testing {
         /// wheel notch scrolls (milestone 858).
         pub fn wheel(&mut self, at: Point, dy: f32) {
             self.shell.win.cursor = at;
-            self.shell.wheel_scroll(0.0, dy);
+            self.shell.wheel(0.0, dy, false);
         }
 
         /// The two handles of a selection area's touch selection, on the surface, if it has them.
@@ -19223,8 +19267,8 @@ mod listener_tests {
     use super::testing::Driver;
     use crate::{Application, Command};
     use frus_widgets::{
-        Button, Container, Flex, Listener, ListenerEvent, ListenerEventKind as Raw, Point,
-        SingleChildScrollView, Theme, Widget,
+        Button, Container, Flex, InteractiveViewer, Listener, ListenerEvent,
+        ListenerEventKind as Raw, Point, SingleChildScrollView, Theme, WheelEvent, Widget,
     };
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -19309,6 +19353,110 @@ mod listener_tests {
 
     fn scroll_y(d: &Driver<Page>) -> f32 {
         d.offsets().first().map_or(0.0, |(_, offset)| offset.1)
+    }
+
+    /// A page that scrolls, holding a listener that keeps the wheel with Control held, or always
+    /// when `keeps`; in it, a list of its own at the left, and a viewport that zooms at the
+    /// right.
+    struct Wheels {
+        heard: Rc<RefCell<Vec<WheelEvent>>>,
+        keeps: bool,
+        boundary: bool,
+    }
+
+    impl Application for Wheels {
+        type Message = WheelEvent;
+
+        fn update(&mut self, message: WheelEvent) -> Command<WheelEvent> {
+            self.heard.borrow_mut().push(message);
+            Command::none()
+        }
+
+        fn view(&self, _theme: &Theme) -> Box<dyn Widget<WheelEvent>> {
+            let list = |rows: f32| {
+                SingleChildScrollView::new()
+                    .width(80.0)
+                    .height(100.0)
+                    .child(Container::new().width(80.0).height(rows))
+            };
+            let inside = Flex::row().child(list(500.0)).child(list(50.0)).child(
+                InteractiveViewer::new()
+                    .width(80.0)
+                    .height(100.0)
+                    .child(Container::new().width(80.0).height(100.0)),
+            );
+            let keeps = self.keeps;
+            let view = Listener::new(
+                Container::new().width(300.0).height(300.0).child(inside),
+                |_| None,
+            )
+            .on_wheel(move |wheel| (keeps || wheel.modifiers.ctrl).then_some(wheel));
+            let page = Flex::column()
+                .child(Container::new().width(300.0).height(40.0))
+                .child(view)
+                .child(Container::new().width(300.0).height(1000.0));
+            let page = Container::new().child(page);
+            let page = match self.boundary {
+                true => page.repaint_boundary(),
+                false => page,
+            };
+            Box::new(SingleChildScrollView::new().width(W).height(H).child(page))
+        }
+    }
+
+    /// **The wheel goes to the innermost that wants it**: a listener that keeps it holds the
+    /// page still, one that passes lets it scroll, and what scrolls or zooms inside the listener
+    /// comes before it. Also from the paint cache.
+    #[test]
+    fn a_listener_may_keep_the_wheel() {
+        for boundary in [false, true] {
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let page = Wheels {
+                heard: heard.clone(),
+                keeps: false,
+                boundary,
+            };
+            let mut d = Driver::new(page, W, H);
+            d.run(0.2);
+            let take = || std::mem::take(&mut *heard.borrow_mut());
+            // The page's offset, then the inner list's.
+            let offsets = |d: &Driver<Wheels>| {
+                let mut all: Vec<f32> = d.offsets().iter().map(|(_, at)| at.1).collect();
+                all.retain(|y| *y != 0.0);
+                all
+            };
+            let empty = Point::new(200.0, 250.0);
+            d.hold_modifiers(true, false, false, false);
+            d.wheel(empty, -40.0);
+            d.run(0.5);
+            let kept = take();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(kept[0].local, Point::new(200.0, 210.0));
+            assert_eq!(kept[0].delta, Point::new(0.0, 40.0), "down is positive");
+            assert!(kept[0].modifiers.ctrl && !kept[0].precise);
+            assert!(offsets(&d).is_empty(), "the page did not move");
+
+            // A list with nothing to scroll leaves it to the listener.
+            d.wheel(Point::new(120.0, 80.0), -40.0);
+            d.run(0.5);
+            assert_eq!(take().len(), 1);
+            // One that scrolls takes it, and so does the viewport that zooms.
+            d.wheel(Point::new(40.0, 80.0), -40.0);
+            d.run(0.5);
+            assert!(take().is_empty());
+            assert_eq!(offsets(&d).len(), 1, "only the inner list");
+            d.wheel(Point::new(200.0, 80.0), -40.0);
+            d.run(0.5);
+            assert!(take().is_empty());
+            assert_eq!(offsets(&d).len(), 1);
+
+            // Passed on: the page scrolls.
+            d.hold_modifiers(false, false, false, false);
+            d.wheel(empty, -40.0);
+            d.run(0.5);
+            assert!(take().is_empty());
+            assert_eq!(offsets(&d).len(), 2, "the page moved");
+        }
     }
 
     /// **A press is heard by every listener under it, the innermost first**, each in its own

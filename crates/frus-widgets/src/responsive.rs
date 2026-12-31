@@ -872,6 +872,12 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
             .unwrap_or_default()
     }
 
+    fn on_pointer_wheel(&self, event: crate::WheelEvent, messages: &mut Vec<Msg>) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|w| w.on_pointer_wheel(event, messages))
+    }
+
     fn on_hover_event(&self, event: crate::HoverEvent) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_hover_event(event))
     }
