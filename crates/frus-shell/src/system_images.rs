@@ -3,7 +3,7 @@
 
 //! HEIC pictures, read by the system (feature `images`, milestone 1044): by Android 9 and later,
 //! by a Windows that has Microsoft's HEIF and HEVC extensions, as most have, and by a Linux that
-//! has libheif with its HEVC decoder (milestone 1049). Elsewhere, and in a file the system refuses,
+//! has libheif with its HEVC decoder (milestone 1049), or one in GStreamer (milestone 1052). Elsewhere, and in a file the system refuses,
 //! a HEIC stays an error that names it.
 
 /// Tells the image decoder how, once.
@@ -136,7 +136,36 @@ mod system {
 }
 
 #[cfg(target_os = "linux")]
-use crate::libheif as system;
+mod system {
+    //! libheif, and GStreamer for what it does not read (milestone 1052).
+
+    use frus_widgets::{DecodeSize, ImageData};
+    use moxcms::ColorProfile;
+
+    use crate::{heic_gstreamer, libheif};
+
+    const DISPLAY_P3: u16 = 12;
+
+    pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+        libheif::dimensions(bytes).or_else(|| heic_gstreamer::dimensions(bytes))
+    }
+
+    pub fn decode(bytes: &[u8], size: DecodeSize) -> Option<ImageData> {
+        libheif::decode(bytes, size).or_else(|| {
+            let read = heic_gstreamer::decode(bytes)?;
+            let own = match &read.profile {
+                Some(profile) => ColorProfile::new_from_slice(profile).ok(),
+                None => (read.primaries == Some(DISPLAY_P3)).then(ColorProfile::new_display_p3),
+            };
+            let Some(own) = own else {
+                return Some(read.image);
+            };
+            let (width, height) = (read.image.width(), read.image.height());
+            let pixels = libheif::in_srgb(read.image.rgba().to_vec(), &own);
+            Some(ImageData::from_rgba(width, height, pixels))
+        })
+    }
+}
 
 #[cfg(android)]
 use android as system;
@@ -370,12 +399,13 @@ mod tests {
         assert!(near, "{found:?}");
     }
 
-    /// Where Linux has the library, run by CI: what the two above check is then not skipped.
+    /// Where Linux has the library, run by CI: what the two above check is then libheif's.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs libheif and its HEVC decoder"]
-    fn libheif_is_found() {
-        assert!(turned().is_some());
+    fn libheif_reads() {
+        let photo = include_bytes!("../testdata/turned.heic");
+        assert_eq!(crate::libheif::dimensions(photo), Some((96, 128)));
     }
 
     /// Without it, the error says what to install.

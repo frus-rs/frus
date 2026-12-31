@@ -155,7 +155,7 @@ async fn shrink(photo: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 - An animated picture is given back as it is.
 - **A HEIC**, as an iPhone and some Android phones write, is read where the system reads it:
   Android 9 and later, a Windows with Microsoft's HEIF and HEVC extensions, a Linux with libheif and
-  its HEVC decoder, and Safari. Elsewhere it is an error. On Android, Windows and Linux, `Image`
+  its HEVC decoder or with one in GStreamer, and Safari. Elsewhere it is an error. On Android, Windows and Linux, `Image`
   shows it too.
 - It belongs to the `images` feature, on by default.
 

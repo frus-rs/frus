@@ -4,7 +4,7 @@
 //! The HEIF container, which an AVIF and a HEIC share: the items, where their bytes are, and how
 //! the picture is cropped, turned and mirrored. What an item is compressed with is not read here.
 
-// Without the AVIF decoder, only the turns are asked for.
+// Without the AVIF decoder, its tiles are not asked for.
 #![cfg_attr(not(avif), allow(dead_code))]
 
 use std::collections::HashMap;
@@ -100,6 +100,7 @@ impl<'a> Fields<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
     Av01,
+    Hevc,
     Grid,
 }
 
@@ -127,6 +128,8 @@ pub(crate) enum Transform {
 /// The matrix and range a picture's YUV values are read with, when the file says.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Colour {
+    /// The number of its primaries; 2 says nothing, and is `None`.
+    pub primaries: Option<u16>,
     pub matrix: Option<u16>,
     pub full_range: Option<bool>,
 }
@@ -204,6 +207,7 @@ impl<'a> File<'a> {
                         let _protection = g.u16()?;
                         let item = match g.bytes(4)? {
                             b"av01" => Some(Item { kind: Kind::Av01 }),
+                            b"hvc1" => Some(Item { kind: Kind::Hevc }),
                             b"grid" => Some(Item { kind: Kind::Grid }),
                             _ => None,
                         };
@@ -283,11 +287,11 @@ impl<'a> File<'a> {
         self.items
             .get(&id)
             .and_then(Option::as_ref)
-            .ok_or_else(|| format!("item {id} is not an AV1 picture"))
+            .ok_or_else(|| format!("item {id} is not a picture"))
     }
 
     /// The first property of `kind` associated with `id`.
-    fn property(&self, id: u32, kind: &[u8; 4]) -> Option<&'a [u8]> {
+    pub fn property(&self, id: u32, kind: &[u8; 4]) -> Option<&'a [u8]> {
         self.associations
             .get(&id)?
             .iter()
@@ -297,9 +301,7 @@ impl<'a> File<'a> {
     }
 
     pub fn size(&self, id: u32) -> Result<(u32, u32), String> {
-        let ispe = self
-            .property(id, b"ispe")
-            .ok_or("an AVIF picture with no size")?;
+        let ispe = self.property(id, b"ispe").ok_or("a picture with no size")?;
         let mut f = Fields::new(ispe);
         f.full()?;
         Ok((f.u32()?, f.u32()?))
@@ -312,24 +314,47 @@ impl<'a> File<'a> {
             .unwrap_or_default()
     }
 
+    /// The `colr` properties of `id`, by their kind: a picture may have its numbers and an ICC
+    /// profile.
+    fn colours(&self, id: u32) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + '_ {
+        let list = self.associations.get(&id).into_iter().flatten();
+        list.filter_map(|&i| self.properties.get(i))
+            .filter(|(kind, _)| kind == b"colr")
+            .filter_map(|(_, body)| body.split_at_checked(4))
+    }
+
     pub fn colour(&self, id: u32) -> Colour {
-        let Some(colr) = self.property(id, b"colr") else {
+        let Some((_, said)) = self.colours(id).find(|(kind, _)| kind == b"nclx") else {
             return Colour::default();
         };
-        let mut f = Fields::new(colr);
-        match f.bytes(4) {
-            Ok(b"nclx") => {
-                let _primaries = f.u16();
-                let _transfer = f.u16();
-                let matrix = f.u16().ok();
-                let full = f.u8().ok().map(|b| b & 0x80 != 0);
-                Colour {
-                    matrix,
-                    full_range: full,
-                }
-            }
-            _ => Colour::default(),
+        let mut f = Fields::new(said);
+        let mut number = || f.u16().ok().filter(|n| *n != 2);
+        let (primaries, _transfer, matrix) = (number(), number(), number());
+        Colour {
+            primaries,
+            matrix,
+            full_range: f.u8().ok().map(|b| b & 0x80 != 0),
         }
+    }
+
+    /// The ICC profile of `id`'s colours.
+    pub fn profile(&self, id: u32) -> Option<&'a [u8]> {
+        self.colours(id)
+            .find(|(kind, _)| matches!(*kind, b"prof" | b"rICC"))
+            .map(|(_, profile)| profile)
+    }
+
+    /// The size of the picture as it is shown: cropped and turned.
+    pub fn upright_size(&self) -> Result<(u32, u32), String> {
+        let mut size = self.size(self.primary)?;
+        for transform in self.transforms(self.primary) {
+            match transform {
+                Transform::Crop(_, _, w, h) => size = (w, h),
+                Transform::Rotate(q) if q % 2 == 1 => size = (size.1, size.0),
+                _ => {}
+            }
+        }
+        Ok(size)
     }
 
     /// The crop, rotation and mirroring of `id`, in the order its properties give them (the
@@ -417,6 +442,24 @@ impl<'a> File<'a> {
         Ok(out)
     }
 
+    /// A grid's tiles, row by row, and how many there are in a row.
+    pub fn tiles(&self, id: u32) -> Result<(usize, &[u32]), String> {
+        let descriptor = self.data(id)?;
+        let mut f = Fields::new(&descriptor);
+        let (_version, _flags) = (f.u8()?, f.u8()?);
+        let rows = usize::from(f.u8()?) + 1;
+        let columns = usize::from(f.u8()?) + 1;
+        let (_, _, tiles) = self
+            .references
+            .iter()
+            .find(|(kind, from, _)| kind == b"dimg" && *from == id)
+            .ok_or("a grid with no tiles")?;
+        if tiles.len() != rows * columns {
+            return Err("a grid whose tiles do not fill it".into());
+        }
+        Ok((columns, tiles))
+    }
+
     /// A grid: its tiles, each decoded by `tile`, laid row by row and cut to the grid's size.
     pub fn grid(
         &self,
@@ -425,48 +468,12 @@ impl<'a> File<'a> {
         height: u32,
         tile: impl Fn(&[u8], &[u8]) -> Result<Rgba, String>,
     ) -> Result<Rgba, String> {
-        let descriptor = self.data(id)?;
-        let mut f = Fields::new(&descriptor);
-        let _version = f.u8()?;
-        let flags = f.u8()?;
-        let rows = usize::from(f.u8()?) + 1;
-        let columns = usize::from(f.u8()?) + 1;
-        let tiles = self
-            .references
+        let (columns, tiles) = self.tiles(id)?;
+        let pieces = tiles
             .iter()
-            .find(|(kind, from, _)| kind == b"dimg" && *from == id)
-            .map(|(_, _, to)| to.clone())
-            .ok_or("an AVIF grid with no tiles")?;
-        if tiles.len() != rows * columns {
-            return Err("an AVIF grid whose tiles do not fill it".into());
-        }
-        let _ = flags;
-        let mut out = Rgba {
-            width,
-            height,
-            pixels: vec![0; width as usize * height as usize * 4],
-        };
-        for (k, tile_id) in tiles.iter().enumerate() {
-            let piece = tile(&self.data(*tile_id)?, self.config(*tile_id))?;
-            let (x0, y0) = (
-                (k % columns) as u32 * piece.width,
-                (k / columns) as u32 * piece.height,
-            );
-            for y in 0..piece.height {
-                let oy = y0 + y;
-                if oy >= height {
-                    break;
-                }
-                let w = piece.width.min(width.saturating_sub(x0)) as usize;
-                if w == 0 {
-                    continue;
-                }
-                let src = (y * piece.width) as usize * 4;
-                let dst = (oy * width + x0) as usize * 4;
-                out.pixels[dst..dst + w * 4].copy_from_slice(&piece.pixels[src..src + w * 4]);
-            }
-        }
-        Ok(out)
+            .map(|id| tile(&self.data(*id)?, self.config(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Rgba::assembled(width, height, columns, &pieces))
     }
 }
 

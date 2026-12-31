@@ -191,12 +191,13 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
           cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib -- --ignored gstreamer
 
-      # HEIC on Linux (milestone 1049): libheif is opened at run time. The first run is without its
-      # HEVC decoder, or without it at all; the second must read.
+      # HEIC on Linux (milestones 1049 and 1052): libheif is opened at run time. The first run is
+      # without its HEVC decoder, or without it at all, and GStreamer must read; the second is
+      # libheif's.
       - name: HEIC pictures on Linux
         if: runner.os == 'Linux'
         run: |
-          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib system_images
+          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib heic -- --include-ignored
           sudo apt-get install -y --no-install-recommends libheif1 libheif-plugin-libde265
           cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib system_images -- --include-ignored
 
