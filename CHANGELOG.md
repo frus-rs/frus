@@ -156,6 +156,10 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **Push messages through Windows' own service** (J1056). `frus_push::set_wns_app` names an
+  application registered in Azure, and messages come through WNS on Windows 11: Windows starts
+  the application for one that comes while it is closed. No package and no file of Microsoft's
+  to ship. `services()` and `use_service` choose between it and a server of your own.
 - **Push messages on Windows and Linux** (J1055). `frus-push` receives them from a UnifiedPush
   server of your own, such as ntfy, named with `set_server`: no account to open, and the token is
   the one Web Push libraries take. `receive_when_closed` also receives with the application

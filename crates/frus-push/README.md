@@ -3,7 +3,7 @@
 Push messages for [frus](https://github.com/frus-rs/frus) applications: what a server sends to an
 application, open or closed. On Android they come through Firebase Cloud Messaging or
 UnifiedPush, in a browser through its own Web Push, on Windows and Linux through a UnifiedPush
-server of your own; Apple's systems answer an error for now.
+server of your own or, on Windows, its own service; Apple's systems answer an error for now.
 
 ```sh
 cargo add frus-push
@@ -21,7 +21,11 @@ goes into the package.
 **The web, and UnifiedPush:** make a pair of VAPID keys for your server, and give the application the public one
 before anything else: `frus_push::set_web_key(key).await?`.
 
-**Windows and Linux:** run a server such as [ntfy](https://ntfy.sh), and name it before anything
+**Windows, with its own service (WNS):** register an application in Azure and name it:
+`frus_push::set_wns_app("<object id>")?`. Windows 11 starts the application for a message that comes
+while it is closed.
+
+**Windows and Linux, with no account:** run a server such as [ntfy](https://ntfy.sh), and name it before anything
 else: `frus_push::set_server("https://push.example.com")?`. `receive_when_closed(true)` receives
 while the application is closed too.
 

@@ -11,7 +11,8 @@
 //! [`use_service`]); without the default feature `firebase`, nothing of Google's goes into the
 //! package. In a browser they come through its own Web Push: give your
 //! server's public key with [`set_web_key`] first. On Windows and Linux they come from a UnifiedPush
-//! server of your own, such as ntfy: name it with [`set_server`] first. On Apple's systems every
+//! server of your own, such as ntfy: name it with [`set_server`] first. Windows also has its own
+//! service, WNS, for an application of Azure: name it with [`set_wns_app`]. On Apple's systems every
 //! call answers an error for now.
 //!
 //! # The device's address
@@ -69,6 +70,12 @@
 mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 mod web_push;
+#[cfg(windows)]
+mod wns;
+#[cfg(windows)]
+#[allow(warnings, clippy::all)]
+#[rustfmt::skip]
+mod wns_bindings;
 
 use std::collections::BTreeMap;
 
@@ -103,10 +110,31 @@ pub fn set_server(url: &str) -> Result<(), PluginError> {
     }
 }
 
+/// The Azure application that Windows' own push service, WNS, sends for: its *object id*, the one
+/// of the page "Managed application in local directory" and not of the registration. Call it at
+/// each start, before [`token`]. Messages then also reach the application while it is closed: Windows
+/// starts it for each, which needs the entry point [`LISTEN`]. The other platforms take no notice.
+///
+/// With a server named too ([`set_server`]), WNS is taken where the computer has it, unless
+/// [`use_service`] says otherwise.
+///
+/// # Errors
+///
+/// When `object_id` is not such an identifier (`0f8fad5b-d9cb-469f-a165-70867728950e`).
+pub fn set_wns_app(object_id: &str) -> Result<(), PluginError> {
+    #[cfg(windows)]
+    return desktop::set_wns_app(object_id);
+    #[cfg(not(windows))]
+    {
+        let _ = object_id;
+        Ok(())
+    }
+}
+
 /// Whether messages are received while the application is closed, on Windows and Linux: a process of
 /// the application with no window is started now and each time the person signs in. It needs the
 /// entry point [`LISTEN`]. Off until it is asked for; ask the person, and say so in the settings.
-/// The other platforms receive by themselves, and take no notice.
+/// The other platforms, and Windows through WNS, receive by themselves, and take no notice.
 ///
 /// # Errors
 ///
@@ -121,17 +149,21 @@ pub fn receive_when_closed(on: bool) -> Result<(), PluginError> {
     }
 }
 
-/// The entry point named [`LISTEN`]: it receives until [`receive_when_closed`] is turned off or the
+/// The entry point named [`LISTEN`]. Windows starts it with each message of WNS that comes while the
+/// application is closed. With a server of your own, it receives until [`receive_when_closed`] is turned off or the
 /// address is given up, and leaves the messages to the application while that is open.
 ///
 /// # Errors
 ///
 /// When the application's folder cannot be written.
-pub fn listen(_: &frus::HeadlessContext) -> frus::anyhow::Result<()> {
+pub fn listen(cx: &frus::HeadlessContext) -> frus::anyhow::Result<()> {
     #[cfg(any(windows, target_os = "linux"))]
-    return desktop::listen();
+    return desktop::listen(cx.input());
     #[cfg(not(any(windows, target_os = "linux")))]
-    Ok(())
+    {
+        let _ = cx;
+        Ok(())
+    }
 }
 
 /// A message from the server.

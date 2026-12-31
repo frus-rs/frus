@@ -764,13 +764,12 @@ macro_rules! __main {
             $crate::__register_build($crate::__build_info!());
             $crate::__install_storage();
             $crate::__init_logging();
-            $(
-                $headless;
-                // `--frus-job <name>`: one headless entry point, no window.
-                if let ::core::option::Option::Some(ran) = $crate::__headless_from_args() {
-                    return ran;
-                }
-            )?
+            $( $headless; )?
+            // `--frus-job <name>`, or a push message: one headless entry point, no window. An
+            // application that has none ends there, rather than open for each message.
+            if let ::core::option::Option::Some(ran) = $crate::__headless_from_args() {
+                return ran;
+            }
             $crate::run($app)
         }
 

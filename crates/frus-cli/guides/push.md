@@ -7,7 +7,8 @@ message, a parcel on its way. The `frus-push` crate is a plugin for it.
 | --- | --- |
 | Android | Firebase Cloud Messaging (devices with Google Play services), or UnifiedPush (any device, nothing of Google's) |
 | The web | the browser's own Web Push, with no account to open |
-| Windows, Linux | a UnifiedPush server of your own, such as ntfy: no account to open |
+| Windows | Windows' own service, WNS (Windows 11, with an application registered in Azure), or a UnifiedPush server of your own |
+| Linux | a UnifiedPush server of your own, such as ntfy: no account to open |
 | iOS, macOS | not yet: every call answers an error |
 
 ## Setting it up on Android with Firebase
@@ -65,7 +66,39 @@ let token = frus_push::token().await?;
 - The page needs an `https://` address; `localhost` works too.
 - On an iPhone or an iPad, only a site the person added to the home screen has Web Push.
 
-## Setting it up on Windows and Linux
+## Setting it up on Windows with WNS
+
+Windows keeps the connection, and starts your application for a message that comes while it is
+closed: nothing of yours stays running.
+
+1. Add the crate: `cargo add frus-push`.
+2. In [Azure's portal](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade),
+   register an application for *accounts in any organizational directory* (multitenant). Note its
+   application (client) id and its directory (tenant) id, and make a client secret: these three are
+   for your server, never for the application.
+3. On the registration's page, follow the link under *Managed application in local directory*, and
+   take the **object id** of that page. The registration has another, which does not work.
+4. Give the application that object id at each start, and the entry point Windows starts it with:
+
+```rust,ignore
+frus::main!(app(), headless: { "push" => on_push, "push-listen" => frus_push::listen });
+
+frus_push::set_wns_app("0f8fad5b-d9cb-469f-a165-70867728950e")?;
+let token = frus_push::token().await?; // https://…notify.windows.com/?token=…
+```
+
+- It takes Windows 11 and the Windows App Runtime, which many computers have already. An installer
+  adds it with `winget install Microsoft.WindowsAppRuntime.1.8`. Without them `token()` answers
+  `service_unavailable`.
+- With `set_server` called too (below), a computer without WNS receives through your server.
+  `services()` and `use_service` choose, as on Android.
+- WNS does not keep the messages of a computer that is off, unless the server asks
+  (`X-WNS-Cache-Policy: cache`), and it sees what they say: they are not encrypted for the device.
+- An application in an MSIX package needs one more step at Microsoft's, by mail
+  ([its guide](https://learn.microsoft.com/windows/apps/develop/notifications/push-notifications/push-quickstart)),
+  and has not been tried.
+
+## Setting it up on Windows and Linux with a server of your own
 
 Messages come from a server you run, or a public one: any that speaks as [ntfy](https://ntfy.sh)
 does. ntfy is one free program; run it with a `base-url` people's computers can reach, and with a
@@ -81,7 +114,7 @@ let token = frus_push::token().await?;
 
 Messages are encrypted for the device: the server in between cannot read them.
 
-An application that is closed receives nothing; what was sent meanwhile arrives at its next start.
+With such a server, an application that is closed receives nothing; what was sent meanwhile arrives at its next start.
 To receive while it is closed, a process of it with no window has to run. Add its entry point, and
 turn it on when the person agrees, in the settings for example:
 
@@ -115,17 +148,18 @@ async fn register() -> Result<(), frus_push::PluginError> {
 sends to a topic, without the server keeping a list of tokens.
 
 On the web, on Windows and Linux, and with UnifiedPush the token is a subscription as JSON (`endpoint` and `keys`), which
-the Web Push libraries of every server language take as it is; Firebase's is a plain text. A server
-tells them apart by the first character, `{`. Only Firebase has topics: elsewhere `subscribe`
+the Web Push libraries of every server language take as it is. WNS' is an address
+(`https://…notify.windows.com/…`), and Firebase's a plain text. A server tells them apart by how they
+start: `{`, `https://`, or anything else. Only Firebase has topics: elsewhere `subscribe`
 answers `unsupported`, and the server keeps its list of tokens.
 
 | Error | When |
 | --- | --- |
-| `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called. Windows and Linux: `set_server` was not called |
+| `not_configured` | Android: no `google-services.json` in the package and no distributor installed. The web, and some distributors: `set_web_key` was not called. Windows and Linux: neither `set_server` nor `set_wns_app` was called |
 | `choose_service` | Android: several distributors, and none is the default one |
 | `action_required` | the distributor waits for the person: ask them to open it |
 | `denied` | the web: the person refused the notifications |
-| `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Windows and Linux: the server did not answer. Any: no network |
+| `service_unavailable` | Android: no Google Play services, or the distributor did not answer. Windows and Linux: the server or WNS did not answer, or this computer does not have WNS. Any: no network |
 | `unsupported` | a topic without Firebase, a service the device does not have, or a browser or an address without Web Push |
 | `failed` | anything else the service answers; the message says what |
 
@@ -187,7 +221,7 @@ frus::main!(app(), headless: { "push" => on_push });
 ```
 
 - On Windows and Linux it runs with the application behind another one, and with the application
-  closed when `receive_when_closed` is on.
+  closed through WNS, or when `receive_when_closed` is on.
 - On Android it has about twenty seconds. For longer work, schedule a job from it (`frus::schedule_job`).
 - What it leaves for the window goes through storage: the preferences, a file, a database.
 - Without that entry point, a message that arrives behind another application goes to `messages()`
@@ -233,5 +267,21 @@ The text sent is JSON with any of `id`, `from`, `sent_at`, `collapse_key`, `noti
 but a JSON object arrives as the data's `text`. The service answers 404 or 410 once a token is no
 longer good: forget it.
 
-The `messenger` example does all of this without a library: `server/src/push.rs` is the encryption
+**With WNS**, your server asks Microsoft for an access token, good for a day, then posts the same JSON
+to the device's address, as a *raw* message of 5,000 bytes at most:
+
+```sh
+curl https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token \
+  -d grant_type=client_credentials -d client_id=$APPLICATION_ID \
+  --data-urlencode client_secret=$CLIENT_SECRET -d scope=https://wns.windows.com/.default
+
+curl "$TOKEN" -H "Authorization: Bearer $ACCESS_TOKEN" -H "X-WNS-Type: wns/raw" \
+  -H "Content-Type: application/octet-stream" \
+  -d '{"notification": {"title": "Ana", "body": "See you at eight"}, "data": {"conversation": "42"}}'
+```
+
+Send it raw with a notification too: frus shows it. Post to `notify.windows.com` addresses only,
+since a token comes from a device and the request carries your access token.
+
+The `messenger` example does the Web Push part without a library: `server/src/push.rs` is the encryption
 and the signature in Rust, and `src/services/alerts.rs` the application's side.
