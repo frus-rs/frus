@@ -183,6 +183,8 @@ mod nfc_web;
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 mod notification;
 mod notification_click;
+#[cfg(all(unix, desktop, not(target_os = "macos"), feature = "notifications"))]
+mod notification_linux;
 #[cfg(all(web, feature = "notifications"))]
 mod notification_web;
 #[cfg(all(windows, feature = "notifications"))]

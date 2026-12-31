@@ -71,6 +71,10 @@ public final class FrusNotifications extends BroadcastReceiver {
     private static final int MOST = 50;
     /** The group of the notifications, and the tag of its heading. Also in the package's receiver. */
     private static final String GROUP = "dev.frus.notifications";
+    /** The extra that holds a notification's key, a background job's too. */
+    private static final String KEY = "dev.frus.notification.key";
+    /** The last notification of this run with each key: it may not be in the shade yet. */
+    private static final ConcurrentHashMap<String, Integer> KEYED = new ConcurrentHashMap<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Runnable gathering;
     private static FrusNotifications receiver;
@@ -164,6 +168,26 @@ public final class FrusNotifications extends BroadcastReceiver {
             }
         };
         MAIN.postDelayed(gathering, 400);
+    }
+
+    /** Takes away the notification with this key, whoever showed it (milestone 1061). */
+    public static void dismiss(Context context, String key) {
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) {
+            return;
+        }
+        Integer last = KEYED.remove(key);
+        if (last != null) {
+            ANSWERS.put(last, "closed");
+            manager.cancel(last);
+        }
+        for (StatusBarNotification one : manager.getActiveNotifications()) {
+            if (key.equals(one.getNotification().extras.getString(KEY))) {
+                manager.cancel(one.getTag(), one.getId());
+            }
+        }
+        gather(context.getApplicationContext());
     }
 
     @SuppressWarnings("deprecation")
@@ -379,16 +403,21 @@ public final class FrusNotifications extends BroadcastReceiver {
 
     /**
      * Posts a notification; its number, which {@link #active} and {@link #answer} take, or 0
-     * when it could not be. {@code opens} says which buttons open the application.
+     * when it could not be. {@code opens} says which buttons open the application. It takes the
+     * place of the one with its {@code key}, unless that is null.
      */
     @SuppressWarnings("deprecation")
     public static int post(Activity activity, String title, String body, String[] buttonIds,
-            String[] buttonLabels, boolean[] opens, String image, boolean silent, String data) {
+            String[] buttonLabels, boolean[] opens, String image, boolean silent, String data,
+            String key) {
         Context app = activity.getApplicationContext();
         NotificationManager manager =
                 (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) {
             return 0;
+        }
+        if (key != null) {
+            dismiss(app, key);
         }
         int id = NEXT.getAndIncrement();
         Notification.Builder builder;
@@ -404,6 +433,7 @@ public final class FrusNotifications extends BroadcastReceiver {
         Bundle own = new Bundle();
         own.putString("dev.frus.notification.run", RUN);
         own.putString("dev.frus.notification.data", data);
+        own.putString(KEY, key);
         builder.setSmallIcon(icon(app))
                 .setGroup(GROUP)
                 .addExtras(own)
@@ -432,6 +462,9 @@ public final class FrusNotifications extends BroadcastReceiver {
                 builder.setLargeIcon(picture)
                         .setStyle(new Notification.BigPictureStyle().bigPicture(picture));
             }
+        }
+        if (key != null) {
+            KEYED.put(key, id);
         }
         manager.notify(id, builder.build());
         gather(app);

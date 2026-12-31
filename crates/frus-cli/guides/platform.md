@@ -225,6 +225,28 @@ Without that entry point, or if it answers an error, the press waits for the nex
 Android gathers several notifications under one heading. A tap on it takes them all away and opens the
 application, and `click.gathered` then lists the `data` of each, with `click.data` empty.
 
+Give a key to notifications of which only the last matters, such as those of one conversation. It replaces the
+one before, even one shown before the application was closed, and `dismiss` takes it away once the person has
+read the message in the application:
+
+```rust
+use frus::SystemNotification;
+
+async fn message(text: &str) {
+    let _ = SystemNotification::new("Ana").body(text).key("chat/42").show_async().await;
+}
+
+fn conversation_read() {
+    if let Err(error) = SystemNotification::dismiss("chat/42") {
+        frus::log::warn!("still shown: {error}");
+    }
+}
+```
+
+A headless entry point does the same with `JobNotification::key` and `cx.dismiss("chat/42")`. macOS keeps every
+notification until the person takes it away, and `dismiss` answers an error there. A browser takes away only
+those the open page showed.
+
 Another Android application can open yours with a `data` of its choice: check it as you would check a link.
 
 On Android 13 and later the person must allow notifications, and the application's manifest

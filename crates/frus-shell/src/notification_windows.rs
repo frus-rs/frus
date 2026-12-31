@@ -35,12 +35,16 @@ use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
 use crate::notification::{
-    raise, sender, wake, NotificationError, NotificationResponse, Sender, SystemNotification,
+    fingerprint, mark, raise, sender, wake, NotificationError, NotificationResponse, Sender,
+    SystemNotification,
 };
 
 /// Windows keeps this many notifications of one application in its centre, and drops the oldest
 /// without a word: no more are waited for.
 const MOST: usize = 20;
+
+/// The group of the notifications with a key, in Windows' centre.
+const KEYED: &str = "frus";
 
 /// The argument Windows starts the program with, for a click. Also in the manifest
 /// `frus build installer --format msix` writes.
@@ -58,6 +62,8 @@ struct Identity {
 /// A notification someone waits for the answer of.
 struct Waited {
     id: String,
+    /// What Windows has its key as.
+    tag: Option<String>,
     answer: Answers<NotificationResponse>,
     /// Listened to for as long as it is kept.
     _toast: ToastNotification,
@@ -76,6 +82,41 @@ fn answer(id: &str, response: NotificationResponse) -> bool {
     };
     let _ = waited.remove(at).answer.send(response);
     true
+}
+
+/// Nobody waits any more for the one with this tag, which is gone.
+fn gone(tag: &str) {
+    waited().retain(|waited| {
+        let stays = waited.tag.as_deref() != Some(tag);
+        if !stays {
+            let _ = waited.answer.send(NotificationResponse::Closed);
+        }
+        stays
+    });
+}
+
+/// Takes away the notification with this key, from the screen or the notification centre, whatever
+/// run of the application showed it (milestone 1061).
+pub(crate) fn dismiss(key: &str) -> Result<(), NotificationError> {
+    /// `ERROR_NOT_FOUND`: there is none.
+    const NONE: windows::core::HRESULT = windows::core::HRESULT(0x80070490_u32 as i32);
+
+    let identity =
+        identity().ok_or_else(|| NotificationError("Windows does not know the program".into()))?;
+    let tag = mark(key);
+    let removed = ToastNotificationManager::History().and_then(|history| {
+        let (tag, group) = (HSTRING::from(&tag), HSTRING::from(KEYED));
+        if identity.packaged {
+            history.RemoveGroupedTag(&tag, &group)
+        } else {
+            history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(&identity.id))
+        }
+    });
+    gone(&tag);
+    match removed {
+        Err(why) if why.code() != NONE => Err(NotificationError(why.to_string())),
+        _ => Ok(()),
+    }
 }
 
 /// Shows it and waits for the person: a banner that went to the notification centre can still be
@@ -108,12 +149,18 @@ fn put(
     let identity =
         identity().ok_or_else(|| NotificationError("Windows does not know the program".into()))?;
     let id = new_id();
+    let tag = notification.key.as_deref().map(mark);
     // Without a window, a click is for the window it opens.
     let served = crate::notification::has_window() && serve();
     let toast = || -> windows::core::Result<ToastNotification> {
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(xml(notification, &id, key)))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
+        if let Some(tag) = &tag {
+            // Windows puts it in the place of the one with this tag.
+            toast.SetTag(&HSTRING::from(tag))?;
+            toast.SetGroup(&HSTRING::from(KEYED))?;
+        }
         let gone = id.clone();
         toast.Dismissed(&TypedEventHandler::new(
             move |_, event: Ref<ToastDismissedEventArgs>| {
@@ -145,6 +192,9 @@ fn put(
     };
     let failed = |why: windows::core::Error| NotificationError(why.to_string());
     let toast = toast().map_err(failed)?;
+    if let Some(tag) = &tag {
+        gone(tag);
+    }
     // Before it is shown: an answer may come at once.
     if let Some(answers) = answers {
         let mut waited = waited();
@@ -153,6 +203,7 @@ fn put(
         }
         waited.push(Waited {
             id: id.clone(),
+            tag,
             answer: answers,
             _toast: toast.clone(),
         });
@@ -475,11 +526,8 @@ fn class() -> Option<u128> {
 /// A class for `name`, always the same one. `frus build installer` writes it in the manifest of
 /// a package (`toast_class`, in `frus-cli`), so the two go together.
 fn class_of(name: &str) -> u128 {
-    // FNV-1a on 128 bits, marked as a version 8 UUID: one of the maker's own.
-    let mut hash = 0x6c62272e07bb014262b821756295c58d_u128;
-    for byte in name.to_ascii_lowercase().bytes() {
-        hash = (hash ^ u128::from(byte)).wrapping_mul(0x0000000001000000000000000000013b);
-    }
+    // Marked as a version 8 UUID: one of the maker's own.
+    let hash = fingerprint(name.to_ascii_lowercase().bytes());
     hash & !(0xf << 76) & !(0x3 << 62) | (0x8 << 76) | (0x2 << 62)
 }
 

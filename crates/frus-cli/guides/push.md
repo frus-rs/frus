@@ -194,7 +194,15 @@ while let Some(Ok(message)) = messages.next().await {
 
 **On Windows** a click counts while the notification is on the screen and later, from the
 notification centre, with the application open or closed. Windows keeps the last twenty. On Linux, a
-click counts while the desktop shows it. The notification's image is not shown on either.
+click counts while the desktop shows it.
+
+**The image** is an `https://` address (`http://` works on Windows and Linux). The device fetches it before it
+shows the notification: 3 MB at most, in PNG, JPEG, GIF or WebP. A picture that is missing, too heavy or too slow
+is left out, and the notification is shown without it.
+
+**On Android**, several notifications are gathered under one heading. A tap on it opens the application, and
+`opened()` gives each of their messages, oldest first. This is for UnifiedPush; those Firebase shows by itself are
+gathered by Android, and a tap on that heading opens the application without a message.
 
 **On the web** a browser wants something shown for each message that arrives while no page of yours
 is visible. So one with data only is shown too, with the site's name as its title and the data's
@@ -206,7 +214,7 @@ does not hand the title and the text back: put what you need, such as the conver
 data.
 
 `dismiss(key)` takes away the notification of the messages with this `collapse_key`: call it when
-the person has read them in the application. Windows and Linux answer `unsupported`.
+the person has read them in the application.
 
 ## While the application is closed
 

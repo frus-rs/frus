@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -201,6 +202,52 @@ public class FrusJobService extends JobService {
 
     /** The same, a tap opening the application with {@code link} unless it is null. */
     public static int notify(Context context, int id, String title, String body, String link) {
+        return notify(context, id, title, body, link, null);
+    }
+
+    /** What the window's notifications are gathered as, and the tag of their heading. */
+    private static final String GROUP = "dev.frus.notifications";
+    /** The extra that holds a notification's key, the window's too. */
+    private static final String KEY = "dev.frus.notification.key";
+
+    /** Takes away the notification with this key, whoever showed it (milestone 1061). */
+    public static void dismiss(Context context, String key) {
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            dismiss(manager, key, false);
+        }
+    }
+
+    private static void dismiss(NotificationManager manager, String key, boolean onlyWindow) {
+        boolean gathered = false;
+        boolean left = false;
+        for (StatusBarNotification one : manager.getActiveNotifications()) {
+            Notification shown = one.getNotification();
+            boolean window = GROUP.equals(shown.getGroup()) && !GROUP.equals(one.getTag());
+            if (!key.equals(shown.extras.getString(KEY)) || (onlyWindow && !window)) {
+                left |= window;
+                continue;
+            }
+            if (shown.deleteIntent != null) {
+                try {
+                    // Whoever waits for its answer hears that it was closed, and not clicked.
+                    shown.deleteIntent.send();
+                } catch (PendingIntent.CanceledException nobody) {
+                    // The process that showed it is gone.
+                }
+            }
+            gathered |= window;
+            manager.cancel(one.getTag(), one.getId());
+        }
+        if (gathered && !left) {
+            manager.cancel(GROUP, 0);
+        }
+    }
+
+    /** The same, in the place of the one with this {@code key} unless it is null. */
+    public static int notify(Context context, int id, String title, String body, String link,
+            String key) {
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) {
@@ -224,6 +271,13 @@ public class FrusJobService extends JobService {
                 .setContentTitle(title)
                 .setContentText(body)
                 .setAutoCancel(true);
+        if (key != null) {
+            // Another job's has the same number, and is replaced as it is.
+            dismiss(manager, key, true);
+            Bundle extras = new Bundle();
+            extras.putString(KEY, key);
+            builder.addExtras(extras);
+        }
         Intent launch =
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch != null) {

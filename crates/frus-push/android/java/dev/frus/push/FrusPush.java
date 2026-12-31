@@ -268,10 +268,23 @@ public final class FrusPush extends PushApi implements Application.ActivityLifec
     /** The message in the intent that opened {@code activity}, given once. */
     private void look(Activity activity) {
         if (opened == null || activity == null) return;
-        PushApi.Message message = tapped(activity.getIntent());
+        Intent intent = activity.getIntent();
+        long heading = intent == null ? 0 : intent.getLongExtra(Incoming.GROUP, 0);
+        if (heading != 0) {
+            // The intent stays the activity's, even one the system makes again: the messages that
+            // came since are not under the heading the person tapped.
+            SharedPreferences kept = kept(activity);
+            if (heading <= kept.getLong("heading", 0)) return;
+            kept.edit().putLong("heading", heading).apply();
+            for (PushApi.Message one : Incoming.takeAll(activity)) opened.success(one);
+            return;
+        }
+        PushApi.Message message = tapped(intent);
         if (message == null || message.id.equals(lastOpened)) return;
         lastOpened = message.id;
         opened.success(message);
+        // Its own notification may still be leaving the shade.
+        Incoming.tidy(activity, Incoming.tag(message));
     }
 
     /** The message whose notification {@code intent} comes from: Firebase puts it in extras, and so do we. */
