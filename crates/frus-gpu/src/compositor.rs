@@ -700,13 +700,18 @@ pub(crate) struct SurfaceTargets {
     msaa: Vec<MsaaScratch>,
     stage: Option<MsaaScratch>,
     layers: Vec<CachedLayer>,
+    passes: std::collections::HashMap<u64, crate::custom::PassSlot>,
 }
 
 impl SurfaceTargets {
     /// Lets go of every target kept for the surface (milestone 840): its window is out of
-    /// sight, and its next frame makes them again.
+    /// sight, and its next frame makes them again. The GPU passes stay, as the main window's do:
+    /// what they keep is the application's.
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            passes: std::mem::take(&mut self.passes),
+            ..Self::default()
+        };
     }
 }
 
@@ -1314,13 +1319,14 @@ impl Painters {
     }
 
     /// Trades the targets kept for one surface — its multisampled scratch, its staging
-    /// texture and its cached layers — with `other`'s: a renderer drawing into several windows
-    /// keeps each window's apart, so that drawing one never lets the other's go (milestone
+    /// texture, its cached layers and its GPU passes — with `other`'s: a renderer drawing into
+    /// several windows keeps each window's apart, so that drawing one never lets the other's go (milestone
     /// 827). Swapped in before that window's frame, and back after it.
     pub(crate) fn swap_targets(&mut self, other: &mut SurfaceTargets) {
         std::mem::swap(&mut self.msaa, &mut other.msaa);
         std::mem::swap(&mut self.stage, &mut other.stage);
         std::mem::swap(&mut self.layer_cache, &mut other.layers);
+        self.composite.custom.swap_passes(&mut other.passes);
     }
 
     /// **Gives back GPU memory** the painters can rebuild, as much as `level` says
@@ -2233,7 +2239,7 @@ impl Painters {
             self.layer_cache.get(index),
             Some(c) if c.width == w && c.height == h && c.image == image
                 && c.primitives.as_slice() == primitives
-        );
+        ) && self.composite.custom.passes_unchanged(primitives);
         let kept = self.layer_cache.get(index).map(|c| crate::raster::Kept {
             scale: c.scale,
             settled: c.affine == affine,

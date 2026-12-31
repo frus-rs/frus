@@ -21,13 +21,13 @@
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "warm-shaders")]
 use std::sync::{Mutex, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
-use frus_core::{ExternalPass, Rect, Scene, Shader, ShaderPaint, MAX_SHADER_IMAGES};
+use frus_core::{ExternalPass, Primitive, Rect, Scene, Shader, ShaderPaint, MAX_SHADER_IMAGES};
 
 /// What the frame's `FrusShaderFrame` holds: the box, the child's region, and
 /// `(time, pixel ratio, blend mode, flags)`.
@@ -316,7 +316,7 @@ pub(crate) struct CustomPainter {
 }
 
 /// A GPU pass's picture, kept from frame to frame with the state its callback keeps.
-struct PassSlot {
+pub(crate) struct PassSlot {
     texture: wgpu::Texture,
     /// The multisampled colour target the picture is resolved from, when the pass asked
     /// for more than one sample.
@@ -771,7 +771,9 @@ impl CustomPainter {
         let view = slot
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        if callback.config.version.is_some() && slot.drawn == callback.config.version {
+        // Read before it is drawn: a change while it is drawn is the next frame's.
+        let version = callback.config.version();
+        if version.is_some() && slot.drawn == version {
             // Unchanged, as the pass says: the picture is the one it drew.
             return Some(view);
         }
@@ -828,8 +830,39 @@ impl CustomPainter {
         };
         (callback.draw)(&mut context);
         queue.submit(std::iter::once(encoder.finish()));
-        slot.drawn = callback.config.version;
+        slot.drawn = version;
         Some(view)
+    }
+
+    /// Whether the GPU passes in `primitives` would draw what they drew last, so that a layer
+    /// that holds them may be shown again as it is. They are then in use: not run, but kept.
+    pub(crate) fn passes_unchanged(&mut self, primitives: &[Primitive]) -> bool {
+        // Every one is looked at: the last may be the one to keep.
+        primitives.iter().fold(true, |unchanged, primitive| {
+            let Primitive::Layer {
+                primitives, filter, ..
+            } = primitive
+            else {
+                return unchanged;
+            };
+            let own = filter.external.as_ref().is_none_or(|pass| {
+                let version = pass
+                    .payload()
+                    .downcast_ref::<GpuCallback>()
+                    .and_then(|callback| callback.config.version());
+                self.passes.get_mut(&pass.key()).is_some_and(|slot| {
+                    slot.used = true;
+                    version.is_some() && slot.drawn == version
+                })
+            });
+            self.passes_unchanged(primitives) && own && unchanged
+        })
+    }
+
+    /// Trades the passes kept for one surface with another's: ending a frame lets go of the
+    /// passes it did not draw, and another window's are none of them.
+    pub(crate) fn swap_passes(&mut self, other: &mut HashMap<u64, PassSlot>) {
+        std::mem::swap(&mut self.passes, other);
     }
 
     /// Calls `each` with every GPU pass's picture, for the memory count (milestone 796).
@@ -984,12 +1017,14 @@ impl PassTargets {
 }
 
 /// What a GPU pass asked for, beyond its picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct PassConfig {
     depth: Option<wgpu::TextureFormat>,
     depth_clear: f32,
     samples: u32,
     version: Option<u64>,
+    /// The version read at each frame, in place of the one above.
+    source: Option<Arc<AtomicU64>>,
 }
 
 impl Default for PassConfig {
@@ -999,11 +1034,20 @@ impl Default for PassConfig {
             depth_clear: 1.0,
             samples: 1,
             version: None,
+            source: None,
         }
     }
 }
 
 impl PassConfig {
+    /// The version now.
+    fn version(&self) -> Option<u64> {
+        match &self.source {
+            Some(source) => Some(source.load(Ordering::Acquire)),
+            None => self.version,
+        }
+    }
+
     /// The targets this device makes for what was asked, and what it could not make.
     fn targets(&self, device: &wgpu::Device) -> (PassTargets, Option<String>) {
         let features = device.features();
@@ -1302,6 +1346,16 @@ impl GpuCallback {
     /// For a view that changes on input (a model turned by a drag), not with the clock.
     pub fn version(mut self, version: u64) -> GpuCallback {
         self.config.version = Some(version);
+        self.config.source = None;
+        self
+    }
+
+    /// [`version`](Self::version), **read at each frame** (milestone 1063) and not when the pass
+    /// is made: the picture changes with no widget built again. For a view fed by worker threads.
+    /// Change the number, then ask for a frame (`frus::request_frame`), from any thread. A change
+    /// made while the pass is drawn is drawn by the next frame.
+    pub fn version_from(mut self, version: Arc<AtomicU64>) -> GpuCallback {
+        self.config.source = Some(version);
         self
     }
 
@@ -1606,6 +1660,77 @@ fn shade(frag: Fragment) -> vec4<f32> {
         assert_eq!(run(1, 20.0), 1, "unchanged: not drawn again");
         assert_eq!(run(2, 20.0), 2, "a new version is drawn");
         assert_eq!(run(2, 30.0), 3, "a new size is drawn");
+    }
+
+    /// A version read at each frame: the same pass, painted once, is drawn again when the
+    /// number changes, also inside a layer kept from the frame before, and its state is kept
+    /// while the layer is shown again and while another window is drawn.
+    #[test]
+    fn a_version_read_at_each_frame_is_followed() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter available: test skipped");
+            return;
+        };
+        let version = Arc::new(AtomicU64::new(1));
+        let log: Log = Default::default();
+        let callback = recording(log.clone()).version_from(version.clone());
+        for opacity in [1.0, 0.5] {
+            log.lock().unwrap().clear();
+            version.store(1, Ordering::Release);
+            let mut painters = painters(&device, &queue);
+            let mut other = crate::compositor::SurfaceTargets::default();
+            let mut scene = Scene::new();
+            let rect = Rect::new(0.0, 0.0, 16.0, 16.0);
+            scene.layer(opacity, |s| callback.paint(s, rect, 0.0));
+            let mut frame = || {
+                let target = device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 16,
+                        height: 16,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: GPU_PASS_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = target.create_view(&Default::default());
+                painters.render(
+                    &device,
+                    &queue,
+                    GPU_PASS_FORMAT,
+                    &view,
+                    16,
+                    16,
+                    &scene,
+                    Some(wgpu::Color::BLACK),
+                );
+                // Another window's frame, which draws none of this window's passes.
+                painters.swap_targets(&mut other);
+                painters.render(
+                    &device,
+                    &queue,
+                    GPU_PASS_FORMAT,
+                    &view,
+                    16,
+                    16,
+                    &Scene::new(),
+                    Some(wgpu::Color::BLACK),
+                );
+                painters.swap_targets(&mut other);
+                log.lock().unwrap().len()
+            };
+            assert_eq!(frame(), 1, "drawn the first time");
+            assert_eq!((frame(), frame()), (1, 1), "unchanged: not drawn again");
+            version.fetch_add(1, Ordering::Release);
+            assert_eq!(frame(), 2, "a new version is drawn");
+            assert_eq!(frame(), 2);
+            let states = log.lock().unwrap().iter().map(|s| s.states).max();
+            assert_eq!(states, Some(1), "its state was kept all along");
+        }
     }
 
     /// A sample count the device cannot make falls back to one it can, with a reason; a

@@ -5,6 +5,8 @@
 //! compute result, anything wgpu draws — composited with the widgets around it.
 
 use std::marker::PhantomData;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 use frus_gpu::{GpuCallback, GpuPassContext};
 use frus_widgets::{Dimension, FillAxes, LayoutStyle, Rect, Scene, Status, Theme, Widget};
@@ -108,6 +110,31 @@ impl<Msg> GpuPass<Msg> {
     /// [`GpuCallback::version`].
     pub fn version(mut self, version: u64) -> Self {
         self.callback = self.callback.version(version);
+        self
+    }
+
+    /// [`version`](Self::version), **read at each frame** (milestone 1063) and not when the
+    /// widget is built. A worker thread changes the number and asks for a frame, and the pass is
+    /// drawn again with no widget built:
+    ///
+    /// ```no_run
+    /// use std::sync::atomic::{AtomicU64, Ordering};
+    /// use std::sync::Arc;
+    /// use frus_shell::GpuPass;
+    ///
+    /// let version = Arc::new(AtomicU64::new(0));
+    /// let pass: GpuPass = GpuPass::new(|_ctx| { /* draws what the thread made */ })
+    ///     .version_from(version.clone());
+    /// std::thread::spawn(move || {
+    ///     // … something new to show, put where the pass reads it …
+    ///     version.fetch_add(1, Ordering::Release);
+    ///     frus_shell::request_frame();
+    /// });
+    /// ```
+    ///
+    /// See [`GpuCallback::version_from`].
+    pub fn version_from(mut self, version: Arc<AtomicU64>) -> Self {
+        self.callback = self.callback.version_from(version);
         self
     }
 

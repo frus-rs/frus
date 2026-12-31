@@ -138,7 +138,7 @@ pub fn report_connectivity(now: Connectivity) -> bool {
     let changed = before != now.code();
     if changed {
         CHANGED.store(true, Ordering::Release);
-        crate::local_task::request_frame();
+        crate::local_task::wake_shell();
     }
     changed
 }

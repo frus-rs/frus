@@ -384,7 +384,7 @@ impl Prefs {
         if self.global {
             CHANGED.store(true, Ordering::Release);
             crate::component::request_rebuild();
-            crate::local_task::request_frame();
+            crate::local_task::wake_shell();
         }
         Ok(())
     }

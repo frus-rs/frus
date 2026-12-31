@@ -156,6 +156,12 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **A frame from any thread** (J1063). `frus::request_frame()` asks every window for a frame and
+  builds no widget. `GpuPass::version_from` reads the version of a view at each frame, from a number
+  a worker thread changes. A `GpuPass` that keeps its version no longer has the faded or
+  transformed layer around it drawn again, a layer kept from the frame before no longer hides a new
+  one, and what a pass keeps is no longer lost when another window is drawn. A new frame of a
+  `Texture` now reaches every window, not only the main one.
 - **A push server of your own can be closed to strangers** (J1062). On Windows and Linux,
   `frus_push::set_server_access` gives it an access token, a name and a password, or headers. The
   system's secure store keeps it, also for the time the application is closed. A server that refuses
