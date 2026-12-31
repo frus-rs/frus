@@ -191,6 +191,15 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
           cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib -- --ignored gstreamer
 
+      # HEIC on Linux (milestone 1049): libheif is opened at run time. The first run is without its
+      # HEVC decoder, or without it at all; the second must read.
+      - name: HEIC pictures on Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib system_images
+          sudo apt-get install -y --no-install-recommends libheif1 libheif-plugin-libde265
+          cargo --config ci/cargo.toml test -p frus-shell --features audio,video-recording,video-reduction,images --lib system_images -- --include-ignored
+
       # Bluetooth on Linux (milestone 1027): against a BlueZ made for the tests, on a bus of
       # their own. They need the bus's program, so they are ignored elsewhere.
       - name: Bluetooth, the owner's check and passkeys on Linux

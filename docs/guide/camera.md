@@ -154,8 +154,9 @@ async fn shrink(photo: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 - The work is done on another thread, or by the browser: the interface goes on.
 - An animated picture is given back as it is.
 - **A HEIC**, as an iPhone and some Android phones write, is read where the system reads it:
-  Android 9 and later, a Windows with Microsoft's HEIF and HEVC extensions, and Safari. Elsewhere it
-  is an error. On Android and Windows, `Image` shows it too.
+  Android 9 and later, a Windows with Microsoft's HEIF and HEVC extensions, a Linux with libheif and
+  its HEVC decoder, and Safari. Elsewhere it is an error. On Android, Windows and Linux, `Image`
+  shows it too.
 - It belongs to the `images` feature, on by default.
 
 `set_description(other)` switches to another camera (the front one) and keeps the preview;

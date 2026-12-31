@@ -2,18 +2,19 @@
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
 //! HEIC pictures, read by the system (feature `images`, milestone 1044): by Android 9 and later,
-//! and by a Windows that has Microsoft's HEIF and HEVC extensions, as most have. Elsewhere, and
-//! in a file the system refuses, a HEIC stays an error that names it.
+//! by a Windows that has Microsoft's HEIF and HEVC extensions, as most have, and by a Linux that
+//! has libheif with its HEVC decoder (milestone 1049). Elsewhere, and in a file the system refuses,
+//! a HEIC stays an error that names it.
 
 /// Tells the image decoder how, once.
 pub(crate) fn install() {
-    #[cfg(any(android, windows))]
+    #[cfg(any(android, windows, target_os = "linux"))]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             frus_image::set_system_decoder(frus_image::SystemDecoder {
                 // Android leaves the turning to its caller.
-                upright: cfg!(windows),
+                upright: !cfg!(android),
                 dimensions: system::dimensions,
                 decode: system::decode,
             });
@@ -133,6 +134,9 @@ mod system {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+use crate::libheif as system;
 
 #[cfg(android)]
 use android as system;
@@ -302,25 +306,32 @@ pub(crate) mod android {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::ImageReduction;
     use frus_widgets::ImageBytes;
 
     /// A HEIC of 128 by 96, red and green over blue and white, held a quarter clockwise. A
-    /// Windows without Microsoft's extensions reads none: a server has none, and is let off.
-    /// Microsoft's decoder gives its own shade of green, 216 for 255, whoever asks: the colours are
-    /// told apart, not measured.
-    #[test]
-    fn windows_reads_a_heic_upright() {
+    /// system without the decoder reads none: a server has none, and is let off.
+    fn turned() -> Option<ImageBytes> {
         install();
         let photo = ImageBytes::from(include_bytes!("../testdata/turned.heic").to_vec());
-        let Some(size) = photo.dimensions() else {
-            eprintln!("this Windows reads no HEIC: nothing is checked");
+        if photo.dimensions().is_none() {
+            eprintln!("this system reads no HEIC: nothing is checked");
+            return None;
+        }
+        Some(photo)
+    }
+
+    /// Microsoft's decoder gives its own shade of green, 216 for 255, whoever asks: the colours
+    /// are told apart, not measured.
+    #[test]
+    fn the_system_reads_a_heic_upright() {
+        let Some(photo) = turned() else {
             return;
         };
-        assert_eq!(size, (96, 128));
+        assert_eq!(photo.dimensions(), Some((96, 128)));
         let how = ImageReduction::new().max_side(64);
         let sent = pollster::block_on(how.apply(&photo)).unwrap();
         assert_eq!((sent.width, sent.height), (48, 64));
@@ -339,5 +350,42 @@ mod tests {
         // Cut short, it is an error and not a crash.
         let cut = ImageBytes::from(photo[..photo.len() / 2].to_vec());
         assert!(pollster::block_on(how.apply(&cut)).is_err());
+    }
+
+    /// A picture in Display P3, as an iPhone writes them, all of the red that sRGB ends at: taken
+    /// for sRGB it would be a duller one, 234, 51, 35.
+    #[test]
+    fn a_wide_heic_keeps_its_colours() {
+        if turned().is_none() {
+            return;
+        }
+        let shown = frus_image::decode(include_bytes!("../testdata/wide.heic")).unwrap();
+        assert_eq!((shown.width(), shown.height()), (64, 48));
+        let at = (20 * 64 + 30) * 4;
+        let found = &shown.rgba()[at..at + 4];
+        let near = found
+            .iter()
+            .zip([255, 0, 0, 255])
+            .all(|(a, b)| a.abs_diff(b) < 30);
+        assert!(near, "{found:?}");
+    }
+
+    /// Where Linux has the library, run by CI: what the two above check is then not skipped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs libheif and its HEVC decoder"]
+    fn libheif_is_found() {
+        assert!(turned().is_some());
+    }
+
+    /// Without it, the error says what to install.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_without_the_decoder_says_what_to_install() {
+        if turned().is_some() {
+            return;
+        }
+        let error = frus_image::decode(include_bytes!("../testdata/turned.heic")).unwrap_err();
+        assert!(error.message().contains("libheif"), "{error}");
     }
 }

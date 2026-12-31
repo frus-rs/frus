@@ -313,6 +313,8 @@ mod file_picker;
 // Making a picture smaller (milestone 1043).
 #[cfg(feature = "images")]
 mod image_reduction;
+#[cfg(all(feature = "images", target_os = "linux"))]
+mod libheif;
 #[cfg(feature = "images")]
 mod system_images;
 // In-app purchases (feature `purchases`, milestone 807).
