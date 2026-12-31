@@ -35,7 +35,7 @@ use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
 use crate::notification::{
-    raise, sender, NotificationError, NotificationResponse, Sender, SystemNotification,
+    raise, sender, wake, NotificationError, NotificationResponse, Sender, SystemNotification,
 };
 
 /// Windows keeps this many notifications of one application in its centre, and drops the oldest
@@ -84,13 +84,16 @@ pub(crate) fn show(
     notification: &SystemNotification,
 ) -> Result<NotificationResponse, NotificationError> {
     let (answer, answers) = channel();
-    put(notification, "", Some(answer))?;
+    put(notification, None, Some(answer))?;
     Ok(answers.recv().unwrap_or(NotificationResponse::Closed))
 }
 
 /// Shows it and returns. A click brings the window, or starts the application, and gives `key`
-/// to [`__notification_clicks`].
-pub(crate) fn post(notification: &SystemNotification, key: &str) -> Result<(), NotificationError> {
+/// to [`__notification_clicks`]; without a key, it is the application's to hear.
+pub(crate) fn post(
+    notification: &SystemNotification,
+    key: Option<&str>,
+) -> Result<(), NotificationError> {
     put(notification, key, None)?;
     // Windows takes it on a thread of its own, and the process may be about to end.
     std::thread::sleep(Duration::from_millis(10));
@@ -99,7 +102,7 @@ pub(crate) fn post(notification: &SystemNotification, key: &str) -> Result<(), N
 
 fn put(
     notification: &SystemNotification,
-    key: &str,
+    key: Option<&str>,
     answers: Option<Answers<NotificationResponse>>,
 ) -> Result<(), NotificationError> {
     let identity =
@@ -132,7 +135,7 @@ fn put(
                     if let Some(click) =
                         argument.and_then(|text| Click::read(&text.to_string_lossy()))
                     {
-                        answer(&click.id, click.response);
+                        answer(&click.id, click.response());
                     }
                     Ok(())
                 },
@@ -183,39 +186,63 @@ fn new_id() -> String {
     )
 }
 
-/// What Windows gives back of a click: `id;key;` and the button's id, if it was one.
+/// What Windows gives back of a click, which may come to another run of the application.
 #[derive(Debug, PartialEq, Eq)]
 struct Click {
     id: String,
-    key: String,
-    response: NotificationResponse,
+    /// `text` is a plugin's key, and not the application's data.
+    plugin: bool,
+    text: String,
+    button: Option<String>,
 }
 
 impl Click {
-    fn write(id: &str, key: &str, button: Option<&str>) -> String {
-        let key = key.replace(';', "");
-        match button {
-            Some(button) => format!("{id};{key};b{button}"),
-            None => format!("{id};{key};"),
-        }
+    /// `id;<p or a><length of the text>;<text>`, and `b<button>` if it was one.
+    fn write(&self) -> String {
+        let whose = if self.plugin { 'p' } else { 'a' };
+        let button = self.button.as_ref().map(|button| format!("b{button}"));
+        format!(
+            "{};{whose}{};{}{}",
+            self.id,
+            self.text.len(),
+            self.text,
+            button.unwrap_or_default()
+        )
     }
 
-    fn read(text: &str) -> Option<Self> {
-        let mut parts = text.splitn(3, ';');
-        let (id, key, button) = (parts.next()?, parts.next()?, parts.next()?);
+    fn read(written: &str) -> Option<Self> {
+        let mut parts = written.splitn(3, ';');
+        let (id, about, rest) = (parts.next()?, parts.next()?, parts.next()?);
+        let plugin = about.starts_with('p');
+        let length = about.strip_prefix(['p', 'a'])?.parse().ok()?;
+        let (text, button) = rest.split_at_checked(length)?;
         Some(Self {
             id: id.to_owned(),
-            key: key.to_owned(),
-            response: match button.strip_prefix('b') {
-                Some(button) => NotificationResponse::Button(button.to_owned()),
-                None => NotificationResponse::Clicked,
-            },
+            plugin,
+            text: text.to_owned(),
+            button: button.strip_prefix('b').map(str::to_owned),
         })
+    }
+
+    fn response(&self) -> NotificationResponse {
+        match &self.button {
+            Some(button) => NotificationResponse::Button(button.clone()),
+            None => NotificationResponse::Clicked,
+        }
     }
 }
 
 /// What Windows is told to show.
-fn xml(notification: &SystemNotification, id: &str, key: &str) -> String {
+fn xml(notification: &SystemNotification, id: &str, key: Option<&str>) -> String {
+    let click = |button: Option<&String>| {
+        let click = Click {
+            id: id.to_owned(),
+            plugin: key.is_some(),
+            text: key.unwrap_or(&notification.data).to_owned(),
+            button: button.cloned(),
+        };
+        click.write()
+    };
     let text = |text: &str| {
         // XML has no way to write the other control characters.
         text.replace(|c: char| c.is_control() && !"\t\n\r".contains(c), "")
@@ -237,7 +264,7 @@ fn xml(notification: &SystemNotification, id: &str, key: &str) -> String {
             format!(
                 r#"<action content="{}" arguments="{}"/>"#,
                 text(label),
-                text(&Click::write(id, key, Some(button)))
+                text(&click(Some(button)))
             )
         })
         .collect();
@@ -250,7 +277,7 @@ fn xml(notification: &SystemNotification, id: &str, key: &str) -> String {
         "<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\">\
          {image}<text>{}</text><text>{}</text></binding></visual>\
          <actions>{buttons}</actions>{silent}</toast>",
-        text(&Click::write(id, key, None)),
+        text(&click(None)),
         text(&notification.title),
         text(&notification.body)
     )
@@ -290,22 +317,29 @@ fn clicked(text: &str) {
         return;
     };
     // Whoever waits brings the window forward, or not: a button leaves it where it is.
-    if answer(&click.id, click.response) {
+    if answer(&click.id, click.response()) {
         return;
     }
-    raise();
-    if click.key.is_empty() {
+    if click.button.is_none() {
+        raise();
+    }
+    if !click.plugin {
+        crate::notification_click::push(crate::NotificationClick {
+            data: click.text,
+            button: click.button,
+        });
+        wake();
         return;
     }
     let told = {
         let mut clicks = CLICKS.lock().unwrap_or_else(|lock| lock.into_inner());
         if clicks.told.is_none() && clicks.before.len() < MOST {
-            clicks.before.push(click.key.clone());
+            clicks.before.push(click.text.clone());
         }
         clicks.told
     };
     if let Some(told) = told {
-        told(&click.key);
+        told(&click.text);
     }
 }
 
@@ -539,10 +573,11 @@ mod tests {
             .body("été\n]]>")
             .button("yes;\"", "Yes & no")
             .image("C:/a & b.png")
+            .data("né;1b\"")
             .silent();
         let document = XmlDocument::new().unwrap();
         document
-            .LoadXml(&HSTRING::from(xml(&notification, "i1", "k;1")))
+            .LoadXml(&HSTRING::from(xml(&notification, "i1", None)))
             .unwrap();
         let find = |path: &str| {
             let node = document.SelectSingleNode(&HSTRING::from(path)).unwrap();
@@ -553,34 +588,51 @@ mod tests {
         assert_eq!(find("//image/@src"), "file:///C:/a & b.png");
         assert_eq!(find("//action/@content"), "Yes & no");
         assert_eq!(find("//audio/@silent"), "true");
-        let click = |response| {
+        let click = |button: Option<&str>| {
             Some(Click {
                 id: "i1".into(),
-                key: "k1".into(),
-                response,
+                plugin: false,
+                text: "né;1b\"".into(),
+                button: button.map(str::to_owned),
             })
         };
-        assert_eq!(
-            Click::read(&find("/toast/@launch")),
-            click(NotificationResponse::Clicked)
-        );
+        assert_eq!(Click::read(&find("/toast/@launch")), click(None));
         assert_eq!(
             Click::read(&find("//action/@arguments")),
-            click(NotificationResponse::Button("yes;\"".into()))
+            click(Some("yes;\""))
         );
+        let plugin = Click::read(&Click::write(&Click {
+            id: "2".into(),
+            plugin: true,
+            text: "k".into(),
+            button: None,
+        }));
+        assert!(plugin.is_some_and(|click| click.plugin && click.text == "k"));
+        assert_eq!(Click::read("i;a9;short"), None);
         assert_eq!(Click::read("something else"), None);
     }
 
-    /// **A click nobody waits for is kept until it is asked for**, then told as it comes.
+    /// **A click nobody waits for is kept until it is asked for**, by the plugin whose
+    /// notification it was or by the application.
     #[test]
     fn a_late_click_waits_for_who_asks() {
         static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        clicked("1;before;");
-        clicked("2;;");
+        clicked("1;p6;before");
+        clicked("2;a4;noteb");
+        clicked("2;a4;notebdone");
         clicked("not ours");
         __notification_clicks(|key| TOLD.lock().unwrap().push(key.to_owned()));
-        clicked("3;after;byes");
+        clicked("3;p5;after");
         assert_eq!(*TOLD.lock().unwrap(), ["before", "after"]);
+        let click = |button: &str| crate::NotificationClick {
+            data: "note".into(),
+            button: Some(button.into()),
+        };
+        assert_eq!(
+            crate::notification_click::take(),
+            [click(""), click("done")]
+        );
+        assert_eq!(crate::notification_click::take(), []);
     }
 
     /// **The Windows identity holds only what one may**: the program's name, with anything

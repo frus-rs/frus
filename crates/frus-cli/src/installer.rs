@@ -319,6 +319,8 @@ Section "Uninstall"
   DeleteRegKey HKCU "{key}"
   ; What the application recorded for its notifications.
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\{notifier}"
+  ; The uninstaller is a 32-bit program, which Windows shows other classes.
+  SetRegView 64
   DeleteRegKey HKCU "Software\Classes\CLSID\{{{notifier_class}}}"
 SectionEnd
 "#,
@@ -888,6 +890,7 @@ mod tests {
             let line = format!(r#"DeleteRegKey HKCU "Software\Classes\{key}""#);
             assert!(script.contains(&line), "{script}");
         }
+        assert!(script.contains("  SetRegView 64\n  DeleteRegKey HKCU \"Software\\Classes\\CLSID"));
         assert_eq!(file_stem(&project), "My-App-Dev");
         // The same script on every system: no full path where a file name belongs.
         assert!(!script.contains(r"$INSTDIR\C:"), "{script}");

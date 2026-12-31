@@ -182,6 +182,7 @@ pub mod nfc;
 mod nfc_web;
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 mod notification;
+mod notification_click;
 #[cfg(all(web, feature = "notifications"))]
 mod notification_web;
 #[cfg(all(windows, feature = "notifications"))]
@@ -482,6 +483,7 @@ pub use icon::AppIcon;
 pub use link::{link_among, location_of_link};
 #[cfg(all(any(desktop, android, web), feature = "notifications"))]
 pub use notification::{NotificationError, NotificationResponse, SystemNotification};
+pub use notification_click::NotificationClick;
 #[cfg(all(windows, feature = "notifications"))]
 #[doc(hidden)]
 pub use notification_windows::__notification_clicks;

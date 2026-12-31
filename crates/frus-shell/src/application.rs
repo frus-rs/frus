@@ -159,6 +159,16 @@ pub trait Application {
         Command::none()
     }
 
+    /// **The person clicked a notification an earlier run showed** (milestone 1059), or pressed one
+    /// of its buttons: the application had been closed, and Windows opened it again for that. Also
+    /// called for a notification whose answer nobody waits for any more. On Windows only: elsewhere
+    /// a click opens the application at most, and does not say which it was. The default ignores it.
+    /// See [`NotificationClick`](crate::NotificationClick).
+    fn on_notification(&mut self, click: crate::NotificationClick) -> Command<Self::Message> {
+        let _ = click;
+        Command::none()
+    }
+
     /// **State restoration** (milestone 753): the id the application's restorable values are
     /// kept under, in the parcel the system keeps when it ends a process in the background —
     /// Android's saved instance state, a browser tab's session storage. `None`, the default,

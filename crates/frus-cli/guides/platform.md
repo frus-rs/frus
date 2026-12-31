@@ -177,7 +177,28 @@ fn reminder() -> Box<dyn Widget> {
 
 The answer may take a while. On Android and on Windows a notification that left the screen waits in the
 shade or the notification centre, and `show_async` waits with it, so do not put after it what must
-happen at once. If the application was closed meanwhile, a click opens it again.
+happen at once.
+
+If the application was closed meanwhile, nobody waits any more. On Windows a click, or a button, opens it
+again and says which notification it was, by the `data` you gave it:
+
+```rust
+use frus::{text, FrusApp, SystemNotification};
+
+async fn remind() {
+    let reminder = SystemNotification::new("Water the plants").data("task/42").button("done", "Done");
+    let _ = reminder.show_async().await;
+}
+
+fn app() -> FrusApp {
+    FrusApp::from_fn(|_| Box::new(text("Tasks"))).on_notification(|click| {
+        // click.data: "task/42". click.button: Some("done"), or None for the notification itself.
+        frus::log::info!("{} {:?}", click.data, click.button);
+    })
+}
+```
+
+On Android a click opens it too, without saying which; a button does nothing then.
 
 On Android 13 and later the person must allow notifications, and the application's manifest
 must ask for `android.permission.POST_NOTIFICATIONS`. A browser asks for permission the first

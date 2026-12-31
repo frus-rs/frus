@@ -156,6 +156,11 @@ any release may break.
   sound, on Android, Windows, Linux and the web; it pauses, resumes, and goes on when the camera
   changes. `stop_video_recording` gives the file, its length and a player for it.
 - **A permission commented out in `Cargo.toml` no longer stops `frus build`** (J1035).
+- **A notification clicked after the application was closed says which it was** (J1059). On
+  Windows, `FrusApp::on_notification` (or `Application::on_notification`) receives what
+  `SystemNotification::data` had given it, and the button pressed, if any.
+- **Fixed: uninstalling on Windows left a key in the registry** (J1059), the one that says what to
+  start for a click on a notification.
 - **Notifications can be clicked in Windows' notification centre** (J1058). A click counts after
   the notification left the screen, and opens the application again when it was closed; for
   `frus-push`, `opened()` then gives the message. `SystemNotification::show` and `show_async`
