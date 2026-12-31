@@ -30,6 +30,7 @@ thread_local! {
 }
 
 /// Closes the one this page shows with this key. Whoever waits for it hears that it closed.
+#[inline(never)]
 pub(crate) fn dismiss(key: &str) {
     let shown = KEYED.with_borrow_mut(|keyed| keyed.remove(key));
     if let Some(shown) = shown {
