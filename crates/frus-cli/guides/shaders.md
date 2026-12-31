@@ -255,7 +255,8 @@ let cube: GpuPass = GpuPass::new(|ctx| {
 - A view fed by worker threads (tiles decoded, a simulation) gives its version as a shared
   number, `.version_from(Arc<AtomicU64>)`, read at each frame. The thread changes the number,
   then calls `frus::request_frame()`: the pass is drawn again, in every window that shows it,
-  and no widget is built. However many calls come before a frame, they make one.
+  and no widget is built. However many calls come before a frame, they make one, and a window
+  with nothing new to show is not drawn.
 
 ```rust,no_run
 use std::sync::atomic::{AtomicU64, Ordering};

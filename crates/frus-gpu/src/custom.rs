@@ -325,8 +325,8 @@ pub(crate) struct PassSlot {
     depth: Option<wgpu::Texture>,
     /// What the textures were made for: the pipelines in the state were too.
     targets: PassTargets,
-    /// The version the picture shows, for a pass that says when it changes.
-    drawn: Option<u64>,
+    /// What the picture shows, for a pass that says when it changes.
+    drawn: Option<Drawn>,
     state: Option<Box<dyn PassState>>,
     used: bool,
 }
@@ -772,8 +772,8 @@ impl CustomPainter {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         // Read before it is drawn: a change while it is drawn is the next frame's.
-        let version = callback.config.version();
-        if version.is_some() && slot.drawn == version {
+        let now = callback.config.drawn();
+        if now.is_some() && slot.drawn == now {
             // Unchanged, as the pass says: the picture is the one it drew.
             return Some(view);
         }
@@ -830,7 +830,7 @@ impl CustomPainter {
         };
         (callback.draw)(&mut context);
         queue.submit(std::iter::once(encoder.finish()));
-        slot.drawn = version;
+        slot.drawn = now;
         Some(view)
     }
 
@@ -846,13 +846,13 @@ impl CustomPainter {
                 return unchanged;
             };
             let own = filter.external.as_ref().is_none_or(|pass| {
-                let version = pass
+                let now = pass
                     .payload()
                     .downcast_ref::<GpuCallback>()
-                    .and_then(|callback| callback.config.version());
+                    .and_then(|callback| callback.config.drawn());
                 self.passes.get_mut(&pass.key()).is_some_and(|slot| {
                     slot.used = true;
-                    version.is_some() && slot.drawn == version
+                    now.is_some() && slot.drawn == now
                 })
             });
             self.passes_unchanged(primitives) && own && unchanged
@@ -1039,13 +1039,28 @@ impl Default for PassConfig {
     }
 }
 
+/// What a pass that says its version draws: the same one is not drawn again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    version: u64,
+    depth: Option<wgpu::TextureFormat>,
+    depth_clear: f32,
+    samples: u32,
+}
+
 impl PassConfig {
-    /// The version now.
-    fn version(&self) -> Option<u64> {
-        match &self.source {
+    /// What it would draw now; `None` for a pass that does not say, drawn at every frame.
+    fn drawn(&self) -> Option<Drawn> {
+        let version = match &self.source {
             Some(source) => Some(source.load(Ordering::Acquire)),
             None => self.version,
-        }
+        };
+        version.map(|version| Drawn {
+            version,
+            depth: self.depth,
+            depth_clear: self.depth_clear,
+            samples: self.samples,
+        })
     }
 
     /// The targets this device makes for what was asked, and what it could not make.
@@ -1366,7 +1381,9 @@ impl GpuCallback {
 
     /// The pass in `rect` (logical pixels) at `time`, as a scene carries it.
     pub fn pass(&self, rect: Rect, time: f32) -> ExternalPass {
-        ExternalPass::new(self.key, rect, Arc::new(self.clone())).time(time)
+        ExternalPass::new(self.key, rect, Arc::new(self.clone()))
+            .time(time)
+            .steady(self.config.drawn().is_some())
     }
 
     /// Paints the pass into `scene`, filling `rect`.
@@ -1731,6 +1748,41 @@ fn shade(frag: Fragment) -> vec4<f32> {
             let states = log.lock().unwrap().iter().map(|s| s.states).max();
             assert_eq!(states, Some(1), "its state was kept all along");
         }
+    }
+
+    /// Two paints of a pass that says its version are the same picture, whatever the time; the
+    /// painter then says whether it would draw it again. One that does not say never is.
+    #[test]
+    fn a_pass_with_a_version_is_the_same_until_it_changes() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter available: test skipped");
+            return;
+        };
+        let mut painters = painters(&device, &queue);
+        let custom = painters.custom_mut();
+        let version = Arc::new(AtomicU64::new(1));
+        let log: Log = Default::default();
+        let painted = |callback: GpuCallback, time: f32| {
+            let mut scene = Scene::new();
+            callback.paint(&mut scene, Rect::new(0.0, 0.0, 16.0, 16.0), time);
+            scene.primitives().to_vec()
+        };
+        let live = || recording(log.clone()).version_from(version.clone());
+        let first = painted(live(), 0.0);
+        assert!(!custom.passes_unchanged(&first), "never drawn");
+        let pass = live().pass(Rect::new(0.0, 0.0, 16.0, 16.0), 0.0);
+        assert!(custom.run_pass(&device, &queue, &pass).is_some());
+        let later = painted(live(), 2.0);
+        assert_eq!(first, later);
+        assert!(custom.passes_unchanged(&later));
+        assert!(
+            !custom.passes_unchanged(&painted(live().samples(4), 2.0)),
+            "other targets"
+        );
+        version.store(2, Ordering::Release);
+        assert!(!custom.passes_unchanged(&later));
+        let plain = || recording(log.clone());
+        assert_ne!(painted(plain(), 0.0), painted(plain(), 0.0));
     }
 
     /// A sample count the device cannot make falls back to one it can, with a reason; a

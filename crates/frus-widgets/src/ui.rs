@@ -613,6 +613,19 @@ impl<Msg> Hit<Msg> {
     }
 }
 
+/// A widget that hears the pointer's raw events (milestone 586), where it is.
+#[derive(Clone, Copy)]
+struct PointerHearer {
+    id: WidgetId,
+    /// The part of it that can be pressed.
+    seen: Rect,
+    whole: Rect,
+    /// How many scroll areas and interactive viewports were recorded before it: those after are
+    /// inside it, or drawn over it (milestone 1064).
+    scrollables: usize,
+    interactives: usize,
+}
+
 /// The painted output of a repaint-boundary subtree, cached (see `paintcache.rs`) and
 /// replayed as is on a *hit*. Erased behind a `Box<dyn Any>` in the cache (as an `Rc`, so a
 /// hit takes it out without copying it); brought back down to `Msg` here (one `Msg` instance
@@ -663,7 +676,7 @@ struct BoundaryData<Msg> {
     /// (clipped) and the whole box (milestone 582).
     pans: Vec<(WidgetId, Rect, Rect)>,
     /// The widgets that hear the pointer's raw events, likewise (milestone 586).
-    pointer_listeners: Vec<(WidgetId, Rect, Rect)>,
+    pointer_listeners: Vec<PointerHearer>,
     /// The regions the mouse enters and leaves, in painted order (milestone 583).
     hover_regions: Vec<HoverEntry>,
     text_stops: Vec<crate::TextStop>,
@@ -1175,7 +1188,7 @@ pub struct Ui<Msg = crate::callback::Callback> {
     platform_views: Vec<crate::PlatformViewPlacement>,
     pans: Vec<(WidgetId, Rect, Rect)>,
     /// The widgets that hear the pointer's raw events, likewise (milestone 586).
-    pointer_listeners: Vec<(WidgetId, Rect, Rect)>,
+    pointer_listeners: Vec<PointerHearer>,
     /// The regions the mouse enters and leaves, in painted order (milestone 583).
     hover_regions: Vec<HoverEntry>,
     /// The texts inside a [`SelectionArea`](crate::SelectionArea), in the order they were
@@ -1483,7 +1496,7 @@ impl<Msg: Clone> Ui<Msg> {
                 .any(|(_, seen, _)| seen.contains(point))
             || self.pointer_listeners[above.pointer_listeners.min(self.pointer_listeners.len())..]
                 .iter()
-                .any(|(_, seen, _)| seen.contains(point))
+                .any(|heard| heard.seen.contains(point))
             || self.overlay_cover[above.overlay_cover.min(self.overlay_cover.len())..]
                 .iter()
                 .any(|r| r.contains(point))
@@ -2775,9 +2788,39 @@ impl<Msg: Clone> Ui<Msg> {
         )
         .iter()
         .rev()
-        .filter(|(_, seen, _)| seen.contains(point))
-        .map(|(id, _, whole)| (*id, *whole))
+        .filter(|heard| heard.seen.contains(point))
+        .map(|heard| (heard.id, heard.whole))
         .collect()
+    }
+
+    /// The widgets the mouse wheel at `point` is **offered to before anything scrolls or zooms**
+    /// (milestone 1064), the innermost first, each with its whole box: those that hear the
+    /// pointer, down to the first with a scroll area that `takes` the wheel, or an interactive
+    /// viewport, inside it or over it. Innermost wins, as for a finger.
+    pub fn wheel_listeners_at(
+        &self,
+        point: Point,
+        takes: impl Fn(&Scrollable) -> bool,
+    ) -> Vec<(WidgetId, Rect)> {
+        let behind = self.behind(point);
+        // How many were recorded up to the one that takes the wheel: more than a listener
+        // counted when it was walked, and it is inside that listener, or drawn over it.
+        let last = |found: Option<usize>, below: usize| found.map_or(0, |at| below + at + 1);
+        let scrolls = on_top(&self.scrollables, behind.scrollables)
+            .iter()
+            .rposition(|area| area.viewport.contains(point) && takes(area));
+        let scrolls = last(scrolls, behind.scrollables);
+        let zooms = on_top(&self.interactives, behind.interactives)
+            .iter()
+            .rposition(|(_, rect)| rect.contains(point));
+        let zooms = last(zooms, behind.interactives);
+        on_top(&self.pointer_listeners, behind.pointer_listeners)
+            .iter()
+            .rev()
+            .filter(|heard| heard.seen.contains(point))
+            .take_while(|heard| heard.scrollables >= scrolls && heard.interactives >= zooms)
+            .map(|heard| (heard.id, heard.whole))
+            .collect()
     }
 
     /// The innermost detector that takes a drag under `point`, and its box (milestone 582):
@@ -4423,7 +4466,7 @@ struct Builder<'a, Msg> {
     platform_views: Vec<crate::PlatformViewPlacement>,
     pans: Vec<(WidgetId, Rect, Rect)>,
     /// The widgets that hear the pointer's raw events, likewise (milestone 586).
-    pointer_listeners: Vec<(WidgetId, Rect, Rect)>,
+    pointer_listeners: Vec<PointerHearer>,
     /// The regions the mouse enters and leaves, in painted order (milestone 583).
     hover_regions: Vec<HoverEntry>,
     text_stops: Vec<crate::TextStop>,
@@ -5019,7 +5062,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             tap_regions: self.tap_regions[snap.tap_regions..].to_vec(),
             inks: self.inks[snap.inks..].to_vec(),
             pans: self.pans[snap.pans..].to_vec(),
-            pointer_listeners: self.pointer_listeners[snap.pointer_listeners..].to_vec(),
+            pointer_listeners: self.pointer_listeners[snap.pointer_listeners..]
+                .iter()
+                .map(|heard| PointerHearer {
+                    scrollables: heard.scrollables.saturating_sub(snap.scrollables),
+                    interactives: heard.interactives.saturating_sub(snap.interactives),
+                    ..*heard
+                })
+                .collect(),
             hover_regions: self.hover_regions[snap.hover_regions..].to_vec(),
             text_stops: self.text_stops[snap.text_stops..].to_vec(),
             page_text: self.page_text[snap.page_text..].to_vec(),
@@ -5063,6 +5113,8 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.dismisses.extend(data.dismisses.iter().cloned());
         self.pop_scopes.extend(data.pop_scopes.iter().cloned());
         self.edit_actions.extend(data.edit_actions.iter().cloned());
+        // What the listeners inside count their own from.
+        let (scrollables, interactives) = (self.scrollables.len(), self.interactives.len());
         self.interactives
             .extend(data.interactives.iter().map(|(id, r)| (*id, mv(*r))));
         let stops = self.focusables.len();
@@ -5117,11 +5169,14 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             .extend(data.inks.iter().map(|(id, r)| (*id, mv(*r))));
         self.pans
             .extend(data.pans.iter().map(|(id, a, b)| (*id, mv(*a), mv(*b))));
-        self.pointer_listeners.extend(
-            data.pointer_listeners
-                .iter()
-                .map(|(id, a, b)| (*id, mv(*a), mv(*b))),
-        );
+        self.pointer_listeners
+            .extend(data.pointer_listeners.iter().map(|heard| PointerHearer {
+                seen: mv(heard.seen),
+                whole: mv(heard.whole),
+                scrollables: heard.scrollables + scrollables,
+                interactives: heard.interactives + interactives,
+                ..*heard
+            }));
         self.hover_regions
             .extend(data.hover_regions.iter().map(|entry| HoverEntry {
                 seen: mv(entry.seen),
@@ -5581,9 +5636,9 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 *seen = matrix.apply_rect(*seen);
                 *whole = matrix.apply_rect(*whole);
             }
-            for (_, seen, whole) in &mut self.pointer_listeners[base.pointer_listeners..] {
-                *seen = matrix.apply_rect(*seen);
-                *whole = matrix.apply_rect(*whole);
+            for heard in &mut self.pointer_listeners[base.pointer_listeners..] {
+                heard.seen = matrix.apply_rect(heard.seen);
+                heard.whole = matrix.apply_rect(heard.whole);
             }
             for region in &mut self.hover_regions[base.hover_regions..] {
                 region.seen = matrix.apply_rect(region.seen);
@@ -6717,7 +6772,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             }
             // A widget that hears the pointer's raw events (milestone 586).
             if widget.pointer_listener() {
-                self.pointer_listeners.push((id, touch, draw_rect));
+                self.pointer_listeners.push(PointerHearer {
+                    id,
+                    seen: touch,
+                    whole: draw_rect,
+                    scrollables: self.scrollables.len(),
+                    interactives: self.interactives.len(),
+                });
             }
             // A mode Back leaves first — a list in multi-select (milestone 786).
             if let Some(msg) = widget.back_dismiss() {
@@ -8695,6 +8756,23 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         after(&mut primitives, 0, mid.scene - start.scene);
         for primitive in primitives {
             self.scene.push_primitive(primitive);
+        }
+        // What the listeners counted before them has another place now.
+        let raised = mid.pointer_listeners - start.pointer_listeners;
+        let scrollables = (mid.scrollables - start.scrollables, self.scrollables.len());
+        let interactives = (
+            mid.interactives - start.interactives,
+            self.interactives.len(),
+        );
+        let hearers = self.pointer_listeners[start.pointer_listeners..].iter_mut();
+        for (at, heard) in hearers.enumerate() {
+            if at < raised {
+                heard.scrollables += scrollables.1 - mid.scrollables;
+                heard.interactives += interactives.1 - mid.interactives;
+            } else {
+                heard.scrollables -= scrollables.0;
+                heard.interactives -= interactives.0;
+            }
         }
         after(&mut self.hits, start.hits, mid.hits);
         after(&mut self.long_presses, start.long_presses, mid.long_presses);

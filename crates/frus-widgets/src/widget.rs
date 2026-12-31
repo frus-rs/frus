@@ -2318,6 +2318,13 @@ pub trait Widget<Msg = crate::callback::Callback> {
         Vec::new()
     }
 
+    /// The mouse wheel turned over this widget, a [`pointer_listener`](Self::pointer_listener)
+    /// (milestone 1064): what it sends goes into `messages`, and it answers whether it **keeps**
+    /// the wheel, so that nothing behind it moves.
+    fn on_pointer_wheel(&self, _event: crate::WheelEvent, _messages: &mut Vec<Msg>) -> bool {
+        false
+    }
+
     /// Whether this widget is a **region the mouse enters and leaves** (milestone 583), and
     /// how: the cursor it asks for while the pointer is over it, and whether it hides the
     /// regions behind it. `None` for anything that is not one.
@@ -3152,6 +3159,10 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn on_pointer_event(&self, event: crate::ListenerEvent) -> Vec<Msg> {
         (**self).on_pointer_event(event)
+    }
+
+    fn on_pointer_wheel(&self, event: crate::WheelEvent, messages: &mut Vec<Msg>) -> bool {
+        (**self).on_pointer_wheel(event, messages)
     }
     fn on_hover_event(&self, event: crate::HoverEvent) -> Option<Msg> {
         (**self).on_hover_event(event)

@@ -98,7 +98,7 @@ macro_rules! forward_transparent {
         });
     };
     // A wrapper that **hears the pointer's raw events** — `Listener` (milestone 586) — states
-    // the two listener hooks itself: `pointer_listener` and `on_pointer_event`.
+    // the listener hooks itself: `pointer_listener`, `on_pointer_event`, `on_pointer_wheel`.
     (listener $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
@@ -1214,7 +1214,7 @@ macro_rules! forward_expand_hook {
     };
 }
 
-/// The two listener hooks, forwarded to `inner` — what every transparent wrapper but a
+/// The listener hooks, forwarded to `inner` — what every transparent wrapper but a
 /// [`crate::Listener`] does with them.
 macro_rules! forward_listener_hooks {
     () => {
@@ -1224,6 +1224,10 @@ macro_rules! forward_listener_hooks {
 
         fn on_pointer_event(&self, event: $crate::ListenerEvent) -> Vec<Msg> {
             self.inner.on_pointer_event(event)
+        }
+
+        fn on_pointer_wheel(&self, event: $crate::WheelEvent, messages: &mut Vec<Msg>) -> bool {
+            self.inner.on_pointer_wheel(event, messages)
         }
     };
 }

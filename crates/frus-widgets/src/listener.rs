@@ -36,6 +36,69 @@ pub struct ListenerEvent {
     pub touch: bool,
 }
 
+/// The modifier keys held down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyModifiers {
+    /// Control.
+    pub ctrl: bool,
+    /// Shift.
+    pub shift: bool,
+    /// Alt, or Option.
+    pub alt: bool,
+    /// Command, or the Windows key.
+    pub meta: bool,
+}
+
+impl KeyModifiers {
+    /// Whether the **platform's own modifier** is held: Command on an Apple keyboard, Control on
+    /// any other.
+    pub fn primary(&self) -> bool {
+        if crate::keyboard_platform().is_apple() {
+            self.meta
+        } else {
+            self.ctrl
+        }
+    }
+}
+
+/// One turn of the mouse wheel, or a scroll of a touchpad, over a [`Listener`] (milestone 1064).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelEvent {
+    /// Where the pointer is, in the listener's coordinates.
+    pub local: Point,
+    /// How far, in logical pixels: `y` is positive when the wheel turns towards the person, which
+    /// brings what is further down into view, and `x` is positive towards what is further right.
+    pub delta: Point,
+    /// A touchpad, or a wheel that says pixels rather than notches: many small steps. A notch of
+    /// an ordinary wheel is 40 pixels.
+    pub precise: bool,
+    /// The keys held. Shift has not been acted on: a list scrolls sideways with it, and here
+    /// `delta` is what the wheel said.
+    pub modifiers: KeyModifiers,
+}
+
+/// What a [`Listener`] does with the wheel (milestone 1064).
+///
+/// An `Option` is one too: `Some` message keeps the wheel, `None` passes it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelAnswer<Msg = crate::callback::Callback> {
+    /// Not for this one: the next listener is asked, and then the page scrolls.
+    Pass,
+    /// The same, and a message is sent.
+    PassWith(Msg),
+    /// Kept: nothing scrolls. For a view that moves with no message, such as a GPU pass whose
+    /// version changed.
+    Keep,
+    /// Kept, and a message is sent.
+    KeepWith(Msg),
+}
+
+impl<Msg> From<Option<Msg>> for WheelAnswer<Msg> {
+    fn from(message: Option<Msg>) -> Self {
+        message.map_or(Self::Pass, Self::KeepWith)
+    }
+}
+
 /// **Hears the pointer's raw events** on its child: down, move, up, cancel, and a mouse's
 /// hover — the reference's `Listener`.
 ///
@@ -62,12 +125,17 @@ pub struct ListenerEvent {
 /// });
 /// ```
 ///
+/// The mouse wheel is heard with [`on_wheel`](Self::on_wheel), which may keep it.
+///
 /// A transparent wrapper: it is its child, laid out and painted exactly as the child would be
 /// without it. Every listener under the pointer hears a press, the innermost first.
 pub struct Listener<Msg = crate::callback::Callback> {
     inner: Box<dyn Widget<Msg>>,
     on_event: Box<dyn Fn(ListenerEvent) -> Option<Msg>>,
+    on_wheel: Option<OnWheel<Msg>>,
 }
+
+type OnWheel<Msg> = Box<dyn Fn(WheelEvent) -> WheelAnswer<Msg>>;
 
 impl<Msg> Listener<Msg> {
     /// Hears the pointer on `child`: `on_event` answers each event with a message, or with
@@ -79,7 +147,43 @@ impl<Msg> Listener<Msg> {
         Self {
             inner: Box::new(child),
             on_event: Box::new(on_event),
+            on_wheel: None,
         }
+    }
+
+    /// Hears **the mouse wheel** and a touchpad's scroll (milestone 1064), and says whether to
+    /// keep it: a map or a scene that zooms with the wheel must not have the page around it
+    /// scroll too.
+    ///
+    /// The innermost is asked first, as for a finger. A list inside the child that has something
+    /// to scroll takes the wheel before this listener; a list around it only gets what this one
+    /// passes on.
+    ///
+    /// ```
+    /// use frus_widgets::{Container, Listener, WheelAnswer};
+    ///
+    /// #[derive(Clone)]
+    /// enum Msg { Zoom { by: f32, x: f32, y: f32 } }
+    ///
+    /// let _map: Listener<Msg> = Listener::new(Container::new().width(300.0).height(200.0), |_| None)
+    ///     .on_wheel(|wheel| {
+    ///         // With Control, zoom about the pointer; without, let the page scroll.
+    ///         if !wheel.modifiers.primary() {
+    ///             return WheelAnswer::Pass;
+    ///         }
+    ///         WheelAnswer::KeepWith(Msg::Zoom {
+    ///             by: (-wheel.delta.y / 400.0).exp(),
+    ///             x: wheel.local.x,
+    ///             y: wheel.local.y,
+    ///         })
+    ///     });
+    /// ```
+    pub fn on_wheel<A: Into<WheelAnswer<Msg>>>(
+        mut self,
+        on_wheel: impl Fn(WheelEvent) -> A + 'static,
+    ) -> Self {
+        self.on_wheel = Some(Box::new(move |event| on_wheel(event).into()));
+        self
     }
 
     /// A listener is not a box: its child's own, unchanged.
@@ -98,6 +202,23 @@ crate::transparent::forward_transparent!(listener Listener {
         let mut messages = self.inner.on_pointer_event(event);
         messages.extend((self.on_event)(event));
         messages
+    }
+
+    fn on_pointer_wheel(&self, event: WheelEvent, messages: &mut Vec<Msg>) -> bool {
+        if self.inner.on_pointer_wheel(event, messages) {
+            return true;
+        }
+        let Some(on_wheel) = &self.on_wheel else {
+            return false;
+        };
+        let (keeps, message) = match on_wheel(event) {
+            WheelAnswer::Pass => (false, None),
+            WheelAnswer::PassWith(message) => (false, Some(message)),
+            WheelAnswer::Keep => (true, None),
+            WheelAnswer::KeepWith(message) => (true, Some(message)),
+        };
+        messages.extend(message);
+        keeps
     }
 
     /// Forwarded, as for every transparent wrapper: a listener is not an identity, a place, a
@@ -228,6 +349,73 @@ mod tests {
         };
         assert_eq!(wrapped.on_pointer_event(event), vec![1, 2]);
         assert!(!Widget::<u8>::pointer_listener(&Container::<u8>::new()));
+    }
+
+    /// At one place the inner listener is asked for the wheel first, and the outer one only for
+    /// what it passes on.
+    #[test]
+    fn the_wheel_is_kept_by_the_first_that_wants_it() {
+        let event = |ctrl: bool| WheelEvent {
+            local: Point::new(0.0, 0.0),
+            delta: Point::new(0.0, 40.0),
+            precise: false,
+            modifiers: KeyModifiers {
+                ctrl,
+                ..KeyModifiers::default()
+            },
+        };
+        let inner = Listener::new(Container::<u8>::new(), |_| None).on_wheel(|wheel| {
+            match wheel.modifiers.ctrl {
+                true => WheelAnswer::KeepWith(1),
+                false => WheelAnswer::PassWith(2),
+            }
+        });
+        let middle = Listener::new(inner, |_| None);
+        let outer = Listener::new(middle, |_| None).on_wheel(|_| Some(3));
+        let wrapped = Keyed::new(5u64, outer);
+        let mut sent = Vec::new();
+        assert!(wrapped.on_pointer_wheel(event(true), &mut sent));
+        assert_eq!(sent, [1]);
+        sent.clear();
+        assert!(wrapped.on_pointer_wheel(event(false), &mut sent));
+        assert_eq!(sent, [2, 3]);
+        let quiet = Listener::new(Container::<u8>::new(), |_| None).on_wheel(|_| None);
+        assert!(!quiet.on_pointer_wheel(event(true), &mut sent));
+        let quiet = quiet.on_wheel(|_| WheelAnswer::Keep);
+        assert!(quiet.on_pointer_wheel(event(true), &mut sent));
+        assert_eq!(sent.len(), 2);
+    }
+
+    /// The wheel is offered to a listener unless something that scrolls is inside it, also when
+    /// a header drawn over its section has changed places with it.
+    #[test]
+    fn a_list_inside_comes_before_the_listener() {
+        let hears = |height: f32| {
+            let list = crate::SingleChildScrollView::<u8>::new()
+                .width(50.0)
+                .height(20.0)
+                .child(Container::new().width(50.0).height(500.0));
+            Listener::new(
+                Container::new().width(200.0).height(height).child(list),
+                |_| None,
+            )
+        };
+        let tree = crate::StickyHeader::new(hears(40.0), hears(100.0));
+        let size = Size::new(200.0, 200.0);
+        let ui = build_ui(&tree, size, &Runtime::default(), &Theme::default());
+        let asked = |x: f32, y: f32, takes: bool| {
+            let at = ui.wheel_listeners_at(Point::new(x, y), |_| takes);
+            at.iter().map(|(_, rect)| rect.height).collect::<Vec<_>>()
+        };
+        for (y, height) in [(10.0, 40.0), (50.0, 100.0)] {
+            assert_eq!(asked(150.0, y, true), [height], "beside the list");
+            assert!(asked(20.0, y, true).is_empty(), "over the list");
+            assert_eq!(
+                asked(20.0, y, false),
+                [height],
+                "one with nothing to scroll"
+            );
+        }
     }
 
     /// **A listener is found under the pointer, the innermost first, also from a frame replayed

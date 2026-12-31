@@ -565,6 +565,44 @@ impl State for SurveyState {
 `StepForm::progress` chooses numbered steps, a bar or dots (by default, numbered steps on a wide
 window and a bar on a phone).
 
+## The mouse wheel, kept by a widget
+
+A map or a scene zooms with the wheel, and the page around it must not scroll meanwhile. A
+`Listener` hears the wheel with `on_wheel`, and its answer says who gets it:
+
+```rust
+use frus::{Container, Listener, WheelAnswer};
+
+#[derive(Clone)]
+enum Msg {
+    Zoom { by: f32, x: f32, y: f32 },
+}
+
+let map: Listener<Msg> = Listener::new(Container::new().width(300.0).height(200.0), |_| None)
+    .on_wheel(|wheel| {
+        // Zoom with Ctrl (Command on a Mac), and let the page scroll without it.
+        if !wheel.modifiers.primary() {
+            return WheelAnswer::Pass;
+        }
+        WheelAnswer::KeepWith(Msg::Zoom {
+            by: (-wheel.delta.y / 400.0).exp(),
+            x: wheel.local.x,
+            y: wheel.local.y,
+        })
+    });
+```
+
+- `Keep` and `KeepWith(message)` keep the wheel: nothing else moves. `Pass` and
+  `PassWith(message)` leave it to the next listener, then to the page. A plain `Option` works
+  too: `Some(message)` keeps, `None` passes.
+- `delta` is in logical pixels, positive down and to the right. A notch of an ordinary wheel is 40
+  pixels; `precise` is true for a touchpad, which sends many small steps.
+- The innermost wins, as for a finger. A list inside the listener that has something to scroll
+  takes the wheel first, and so does an `InteractiveViewer`.
+- `Keep` sends no message, so nothing is built again: right for a `GpuPass` that reads its camera
+  and its version by itself (see [shaders.md](shaders.md)). Call `frus::request_frame()` after
+  changing them.
+
 ## Keyboard shortcuts
 
 `Shortcuts` binds a key to an intent and `Actions` says what the intent does. Write the key with

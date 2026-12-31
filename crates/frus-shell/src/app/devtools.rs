@@ -192,7 +192,7 @@ impl<A: Application> App<A> {
                 self.win.cursor = at;
                 // `dy > 0` brings what is further down into view, as a finger moving up does:
                 // the opposite of a wheel's number.
-                self.wheel_scroll(-dx, -dy);
+                self.wheel(-dx, -dy, true);
                 self.win.cursor = moved_from;
                 Ok(json!({ "x": at.x, "y": at.y }))
             }
