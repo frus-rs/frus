@@ -13,16 +13,18 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{prelude::BASE64_STANDARD, prelude::BASE64_URL_SAFE_NO_PAD as BASE64, Engine};
 use frus::plugin::{Answer, Emitter, Handler, PluginError};
 use frus::{
-    log, Lifecycle, SystemNotification, WebSocket, WebSocketError, WebSocketMessage,
-    WebSocketOptions,
+    log, Lifecycle, SystemNotification, WebSocketError, WebSocketMessage, WebSocketOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -273,7 +275,8 @@ struct Side {
     listening: bool,
     /// The server did not let this device read its messages.
     refused: bool,
-    socket: Option<Arc<WebSocket>>,
+    /// What waits on the connection, to be told of the next turn.
+    waits: Option<Waker>,
     messages: Option<Emitter<Message>>,
     opened: Option<Emitter<Message>>,
     waiting: Vec<Message>,
@@ -291,10 +294,26 @@ fn side() -> MutexGuard<'static, Side> {
 /// Ends the connection there is, and any wait for the next.
 fn turn(side: &mut Side) {
     side.turn += 1;
-    if let Some(socket) = side.socket.take() {
-        socket.close();
+    if let Some(waits) = side.waits.take() {
+        waits.wake();
     }
     CHANGED.notify_all();
+}
+
+/// Waits for `work`, but no longer than `turn` lasts: `None` when it ended first. A server that
+/// is slow to answer, or to say goodbye, holds nobody back.
+fn while_turn<T>(turn: u64, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    pollster::block_on(std::future::poll_fn(|cx| {
+        {
+            let mut side = side();
+            if side.turn != turn {
+                return Poll::Ready(None);
+            }
+            side.waits = Some(cx.waker().clone());
+        }
+        work.as_mut().poll(cx).map(Some)
+    }))
 }
 
 /// Starts listening in the application's process, when it has an address and does not yet.
@@ -380,7 +399,10 @@ fn refused(why: &WebSocketError) -> bool {
 fn connection(place: &Place, role: Role, turn: u64) -> Result<bool, String> {
     let address = place.address().ok_or("no address")?;
     let options = opening(place, &address)?.ping_interval(PING);
-    let socket = match pollster::block_on(options.connect()) {
+    let Some(socket) = while_turn(turn, options.connect()) else {
+        return Ok(false);
+    };
+    let socket = match socket {
         Err(why) if refused(&why) => {
             let mut side = side();
             if side.turn == turn && !std::mem::replace(&mut side.refused, true) {
@@ -388,7 +410,7 @@ fn connection(place: &Place, role: Role, turn: u64) -> Result<bool, String> {
             }
             return Err(why.to_string());
         }
-        socket => Arc::new(socket.map_err(|why| why.to_string())?),
+        socket => socket.map_err(|why| why.to_string())?,
     };
     {
         let mut side = side();
@@ -396,10 +418,10 @@ fn connection(place: &Place, role: Role, turn: u64) -> Result<bool, String> {
             return Ok(false);
         }
         side.refused = false;
-        side.socket = Some(socket.clone());
     }
     let mut answered = false;
-    while let Some(next) = pollster::block_on(socket.next()) {
+    // Dropped at the end of the turn, the socket says goodbye and waits for the server's by itself.
+    while let Some(next) = while_turn(turn, socket.next()).flatten() {
         let next = match next {
             Ok(WebSocketMessage::Text(text)) => text,
             Ok(_) => continue,
@@ -1391,6 +1413,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         Place(folder)
+    }
+
+    #[test]
+    fn a_new_turn_waits_for_nobody() {
+        let now = side().turn;
+        let started = Instant::now();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            turn(&mut side());
+        });
+        // A server that never answers.
+        assert_eq!(while_turn(now, std::future::pending::<()>()), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(while_turn(now, async { 1 }), None, "that turn is over");
     }
 
     #[test]

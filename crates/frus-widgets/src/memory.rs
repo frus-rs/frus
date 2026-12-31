@@ -69,7 +69,7 @@ pub fn trim_caches(level: TrimLevel) {
     );
     if level >= TrimLevel::Critical {
         GPU_TRIM.fetch_max(code(level), Ordering::AcqRel);
-        crate::local_task::request_frame();
+        crate::local_task::wake_shell();
     }
 }
 

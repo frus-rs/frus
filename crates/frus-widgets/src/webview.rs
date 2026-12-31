@@ -1240,7 +1240,7 @@ thread_local! {
 fn push_global(method: &str, arguments: String) {
     // A controller dropped while its thread goes away has nobody to tell.
     let _ = GLOBAL.try_with(|calls| calls.borrow_mut().push((method.to_owned(), arguments)));
-    crate::local_task::request_frame();
+    crate::local_task::wake_shell();
 }
 
 /// The calls for every web view made since the last time — for the shell, which sends them

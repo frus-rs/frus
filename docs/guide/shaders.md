@@ -252,6 +252,28 @@ let cube: GpuPass = GpuPass::new(|ctx| {
   pipelines were made for the old targets; a new size keeps it.
 - A view that changes on input rather than with the clock says so with `.version(n)`: while
   `n` and the size stay the same the callback is not run, and its last picture is shown again.
+- A view fed by worker threads (tiles decoded, a simulation) gives its version as a shared
+  number, `.version_from(Arc<AtomicU64>)`, read at each frame. The thread changes the number,
+  then calls `frus::request_frame()`: the pass is drawn again, in every window that shows it,
+  and no widget is built. However many calls come before a frame, they make one.
+
+```rust,no_run
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use frus::GpuPass;
+
+let version = Arc::new(AtomicU64::new(0));
+let scene: GpuPass = GpuPass::new(|ctx| {
+    let _pass = ctx.begin_render_pass(Some("scene")); // draws what the thread has ready
+})
+.version_from(version.clone());
+
+std::thread::spawn(move || {
+    // … a tile is ready, put where the callback finds it …
+    version.fetch_add(1, Ordering::Release);
+    frus::request_frame();
+});
+```
 
 The picture is composited like any other: clipped by a scrolling list's edges, faded, rounded
 and transformed with the widgets around it. The "3D in a list" page of `crates/frus-shaders`

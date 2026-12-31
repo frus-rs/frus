@@ -322,6 +322,7 @@ impl<A: Application> App<A> {
         window.set_visible(true);
         window.request_redraw();
         state.window = Some(window.clone());
+        crate::frame_wake::add(&window);
         // The timers the only window asked for were the subscription's whole; from now on
         // each window's are kept apart.
         if self.parked.is_empty() {

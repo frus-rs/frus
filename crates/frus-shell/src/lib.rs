@@ -121,6 +121,7 @@ mod devtools;
 mod file_dialog;
 mod file_drop;
 mod frame_stats;
+mod frame_wake;
 // Game controllers (milestone 933).
 pub mod gamepad;
 #[cfg(target_os = "linux")]
@@ -585,6 +586,9 @@ pub use image_cache::{image_cache, ImageCache};
 /// Re-export: size classes and orientation, so the application can drive its own
 /// responsive behaviour.
 pub use frus_widgets::{Brightness, Locale, Orientation, ScrollPhysics, SizeClass, ThemeMode};
+
+/// Re-export: a frame from any thread, for a [`GpuPass`] fed by one.
+pub use frus_widgets::request_frame;
 
 /// Re-export of the Android entry type (supplied by `winit` / `android-activity`),
 /// so an application can type its `android_main` without depending on winit.

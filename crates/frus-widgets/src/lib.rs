@@ -650,7 +650,8 @@ pub use loadingindicator::{
     LOADING_INDICATOR_ACTIVE_SIZE, LOADING_INDICATOR_SIZE,
 };
 pub use local_task::{
-    local_tasks, run_local_tasks, set_local_wake, spawn_local, TaskHandle, TaskScope,
+    __begin_frame, __set_frame_wake, local_tasks, request_frame, run_local_tasks, set_local_wake,
+    spawn_local, TaskHandle, TaskScope,
 };
 pub use locale::Locale;
 pub use localizations::{

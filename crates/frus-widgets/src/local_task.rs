@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::ThreadId;
@@ -200,13 +200,96 @@ pub fn set_local_wake(wake: impl Fn() + Send + Sync + 'static) {
     }
 }
 
-/// Asks the shell for a frame, from any thread: something the frame reads changed (the
-/// connectivity, milestone 777). Nothing happens before the shell has a window.
-pub(crate) fn request_frame() {
+/// Wakes the shell's loop with a frame of the main window, from any thread: something the
+/// frame reads changed (the connectivity, milestone 777). Nothing happens before the shell has a
+/// window.
+pub(crate) fn wake_shell() {
     let wake = WAKE.lock().ok().and_then(|slot| slot.clone());
     if let Some(wake) = wake {
         wake();
     }
+}
+
+/// How [`request_frame`] reaches the windows, and whether a frame it asked for is still to come.
+struct FrameWake {
+    wake: Mutex<Option<WakeFn>>,
+    pending: AtomicBool,
+}
+
+impl FrameWake {
+    const fn new() -> Self {
+        Self {
+            wake: Mutex::new(None),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    fn set(&self, wake: WakeFn) {
+        if let Ok(mut slot) = self.wake.lock() {
+            *slot = Some(wake);
+        }
+        self.begin();
+    }
+
+    /// A request from now on asks for the next frame.
+    fn begin(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    fn request(&self) {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let wake = self.wake.lock().ok().and_then(|slot| slot.clone());
+        match wake {
+            Some(wake) => wake(),
+            // No window yet: its first frame shows what changed.
+            None => self.begin(),
+        }
+    }
+}
+
+static FRAME: FrameWake = FrameWake::new();
+
+/// **Asks for a frame, from any thread** (milestone 1063): every window is drawn once more, and no
+/// widget is built again. For what a paint reads by itself, such as a `GpuPass` whose
+/// version is an atomic number (`GpuPass::version_from`), when a worker thread has something new
+/// to show.
+///
+/// It costs next to nothing to call often: however many calls come before a frame, they make one.
+/// Change what the frame reads first, and call it after. Before the first window it does nothing,
+/// as the first frame is still to come.
+///
+/// A widget that shows something else than before needs a build, which a state change asks for
+/// ([`StateHandle::set_state`], [`spawn_local`]).
+///
+/// ```
+/// use std::sync::atomic::{AtomicU64, Ordering};
+/// use std::sync::Arc;
+///
+/// let version = Arc::new(AtomicU64::new(0));
+/// let shared = version.clone();
+/// std::thread::spawn(move || {
+///     // … a tile was decoded, a simulation went one step further …
+///     shared.fetch_add(1, Ordering::Release);
+///     frus_widgets::request_frame();
+/// });
+/// ```
+pub fn request_frame() {
+    FRAME.request();
+}
+
+/// Tells the widget layer how [`request_frame`] asks the windows for a frame. The framework's
+/// shell sets it with its window.
+#[doc(hidden)]
+pub fn __set_frame_wake(wake: impl Fn() + Send + Sync + 'static) {
+    FRAME.set(Arc::new(wake));
+}
+
+/// The shell starts a frame: a [`request_frame`] from now on asks for the next one.
+#[doc(hidden)]
+pub fn __begin_frame() {
+    FRAME.begin();
 }
 
 fn wake(thread: ThreadId, id: u64) {
@@ -641,6 +724,27 @@ mod tests {
         std::thread::spawn(run_local_tasks).join().unwrap();
         assert!(run_local_tasks(), "the wake is still this thread's");
         assert!(ran.get());
+    }
+
+    #[test]
+    fn many_requests_make_one_frame_and_none_is_lost() {
+        let frame = FrameWake::new();
+        frame.request();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        frame.set(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| (0..100).for_each(|_| frame.request()));
+            }
+        });
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "one frame for them all");
+        frame.begin();
+        // Asked while that frame is drawn: it may have read too early.
+        frame.request();
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
     }
 
     #[test]
