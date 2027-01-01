@@ -71,7 +71,9 @@ pub(crate) fn let_the_browser_keep_its_shortcuts() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    for kind in ["keydown", "keyup"] {
+    // Not the key coming up: one pressed before Ctrl was is the application's, and it must hear
+    // that it is no longer held (milestone 1068).
+    {
         let closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
                 return;
@@ -80,7 +82,7 @@ pub(crate) fn let_the_browser_keep_its_shortcuts() {
             if browser_owns(&key.key(), cmd, key.alt_key(), key.shift_key()) {
                 // Find-in-page is about to open: the rows the lists did not build are laid
                 // in the page's text for it to reach (milestone 830).
-                if event.type_() == "keydown" && opens_find(&key.key(), cmd) {
+                if opens_find(&key.key(), cmd) {
                     crate::web_text::find_opened();
                 }
                 // Not `prevent_default`: the whole point is that the default happens.
@@ -90,7 +92,7 @@ pub(crate) fn let_the_browser_keep_its_shortcuts() {
         // Capture phase (`true`): before the canvas, and so before winit.
         let _ = (window.as_ref() as &web_sys::EventTarget)
             .add_event_listener_with_callback_and_bool(
-                kind,
+                "keydown",
                 closure.as_ref().unchecked_ref(),
                 true,
             );

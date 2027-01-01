@@ -72,8 +72,8 @@ macro_rules! forward_transparent {
     };
     // A wrapper that **answers gestures** on its child — `GestureDetector` (milestone 582) —
     // states the gesture hooks itself: `on_click`, `on_long_press`, `on_double_tap`,
-    // `on_secondary_tap`, `pan_axis`, `on_pan`, `scales` and
-    // `on_scale`.
+    // `on_secondary_tap`, `pan_axis`, `on_pan`, `button_gestures`, `on_button_tap`,
+    // `on_button_pan`, `scales` and `on_scale`.
     (gestures $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
@@ -99,7 +99,8 @@ macro_rules! forward_transparent {
         });
     };
     // A wrapper that **hears the pointer's raw events** — `Listener` (milestone 586) — states
-    // the listener hooks itself: `pointer_listener`, `on_pointer_event`, `on_pointer_wheel`.
+    // the listener hooks itself: `pointer_listener`, `pointer_buttons`, `on_pointer_event`,
+    // `on_pointer_wheel`.
     (listener $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
@@ -488,6 +489,10 @@ macro_rules! forward_transparent {
                 &self,
             ) -> Option<std::rc::Rc<dyn Fn($crate::shortcuts::KeyStroke) -> Option<Msg>>> {
                 self.inner.on_keystroke()
+            }
+
+            fn on_key_event(&self) -> Option<$crate::shortcuts::KeyEventHandler<Msg>> {
+                self.inner.on_key_event()
             }
 
             fn on_row_key(&self) -> Option<$crate::rowkeys::RowKeyHandler<Msg>> {
@@ -1153,6 +1158,22 @@ macro_rules! forward_gesture_hooks {
             self.inner.on_pan(event)
         }
 
+        fn button_gestures(&self) -> $crate::ButtonGestures {
+            self.inner.button_gestures()
+        }
+
+        fn on_button_tap(&self, button: $crate::PointerButton) -> Option<Msg> {
+            self.inner.on_button_tap(button)
+        }
+
+        fn on_button_pan(
+            &self,
+            button: $crate::PointerButton,
+            event: $crate::PanEvent,
+        ) -> Option<Msg> {
+            self.inner.on_button_pan(button, event)
+        }
+
         fn scales(&self) -> bool {
             self.inner.scales()
         }
@@ -1229,6 +1250,10 @@ macro_rules! forward_listener_hooks {
     () => {
         fn pointer_listener(&self) -> bool {
             self.inner.pointer_listener()
+        }
+
+        fn pointer_buttons(&self) -> $crate::PointerButtons {
+            self.inner.pointer_buttons()
         }
 
         fn on_pointer_event(&self, event: $crate::ListenerEvent) -> Vec<Msg> {

@@ -644,9 +644,50 @@ struct PointerHearer {
     /// inside it, or drawn over it (milestone 1064).
     scrollables: usize,
     interactives: usize,
-    /// Which of the two it does.
+    /// Which of these it does.
     hears: bool,
     scales: bool,
+    buttons: crate::ButtonGestures,
+}
+
+/// A widget that hears the keys, with the focus stops it covers.
+struct KeyHearer<Msg> {
+    range: std::ops::Range<usize>,
+    id: WidgetId,
+    /// How many of those filed just before it are inside it.
+    inside: usize,
+    on_key: Option<std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>>,
+    on_event: Option<crate::shortcuts::KeyEventHandler<Msg>>,
+}
+
+impl<Msg> KeyHearer<Msg> {
+    /// The same, over `range`.
+    fn over(&self, range: std::ops::Range<usize>) -> Self {
+        Self {
+            range,
+            id: self.id,
+            inside: self.inside,
+            on_key: self.on_key.clone(),
+            on_event: self.on_event.clone(),
+        }
+    }
+}
+
+/// Whether a scope over the focus stops of `range` is asked when the stop `at` has the focus: when
+/// it is inside, and when nothing has it.
+fn covers(at: Option<usize>, range: &std::ops::Range<usize>) -> bool {
+    at.is_none_or(|at| range.contains(&at))
+}
+
+/// What the listeners made of a key that went down: see [`Ui::key_event`].
+#[derive(Clone, Debug)]
+pub struct KeyHeard<Msg> {
+    /// The listeners that heard it, and will hear it come up.
+    pub by: Vec<WidgetId>,
+    /// What they send.
+    pub messages: Vec<Msg>,
+    /// Whether one of them kept it.
+    pub kept: bool,
 }
 
 /// The painted output of a repaint-boundary subtree, cached (see `paintcache.rs`) and
@@ -676,11 +717,7 @@ struct BoundaryData<Msg> {
     /// The shortcut and action scopes, and the keystroke listeners, closed inside it, with
     /// their focus ranges **relative to its first focus stop**.
     scopes: Vec<Scope<Msg>>,
-    #[allow(clippy::type_complexity)]
-    listeners: Vec<(
-        std::ops::Range<usize>,
-        std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>,
-    )>,
+    listeners: Vec<KeyHearer<Msg>>,
     /// The boxes in it whose children ran past them.
     overflows: Vec<Overflowing>,
     /// Whether something in it asked for the next frame, and how.
@@ -1257,11 +1294,7 @@ pub struct Ui<Msg = crate::callback::Callback> {
     /// among any that overlap, which is the order the resolution wants.
     scopes: Vec<Scope<Msg>>,
     /// Keystroke listeners, with the focus stops they cover.
-    #[allow(clippy::type_complexity)]
-    listeners: Vec<(
-        std::ops::Range<usize>,
-        std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>,
-    )>,
+    listeners: Vec<KeyHearer<Msg>>,
     /// The focus stops that answer keys themselves ([`Widget::on_row_key`], milestone 855).
     row_keys: Vec<(WidgetId, crate::rowkeys::RowKeyHandler<Msg>)>,
     /// The focus stops in the rows of virtualised lists, each with its row and its place
@@ -2305,20 +2338,88 @@ impl<Msg: Clone> Ui<Msg> {
         focused: Option<WidgetId>,
         keyboard: crate::TargetPlatform,
     ) -> (Vec<Msg>, Option<crate::Intent>) {
-        let at = focused.and_then(|id| self.focusables.iter().position(|f| f.id == id));
-        let covers = |range: &std::ops::Range<usize>| match at {
-            Some(i) => range.contains(&i),
-            None => true,
-        };
-
-        for (range, on_key) in self.listeners.iter().rev() {
-            if covers(range) {
-                if let Some(msg) = on_key(stroke) {
-                    return (vec![msg], None);
-                }
+        let at = self.stop_of(focused);
+        for heard in self.key_hearers(at) {
+            if let Some(msg) = heard.on_key.as_ref().and_then(|on_key| on_key(stroke)) {
+                return (vec![msg], None);
             }
         }
+        self.resolve_bindings(stroke, focused, keyboard)
+    }
 
+    /// Hands a key that **went down, or is held** (milestone 1068), to the listeners the focus is
+    /// in, the innermost first, until one keeps it. Each is asked with the event, and then with the
+    /// `stroke`, if the key makes one. What the key is bound to comes after:
+    /// [`Self::resolve_bindings`].
+    pub fn key_event(
+        &self,
+        event: crate::KeyEvent,
+        stroke: Option<KeyStroke>,
+        focused: Option<WidgetId>,
+    ) -> KeyHeard<Msg> {
+        let at = self.stop_of(focused);
+        let mut out = KeyHeard {
+            by: Vec::new(),
+            messages: Vec::new(),
+            kept: false,
+        };
+        for heard in self.key_hearers(at) {
+            if let Some(on_event) = &heard.on_event {
+                out.by.push(heard.id);
+                let (kept, message) = on_event(event).into_parts();
+                out.messages.extend(message);
+                out.kept |= kept;
+            }
+            if out.kept {
+                break;
+            }
+            let message = heard.on_key.as_ref().zip(stroke);
+            if let Some(message) = message.and_then(|(on_key, stroke)| on_key(stroke)) {
+                out.messages.push(message);
+                out.kept = true;
+                break;
+            }
+        }
+        out
+    }
+
+    /// Hands a key that **came up** to the listener `id`, if it is still there.
+    pub fn key_released(&self, event: crate::KeyEvent, id: WidgetId) -> Option<Msg> {
+        let heard = self.listeners.iter().find(|heard| heard.id == id)?;
+        heard.on_event.as_ref()?(event).into_parts().1
+    }
+
+    /// The listeners asked for a key when the stop `at` has the focus: one inside another before
+    /// it, and of two beside each other the one drawn last, as a dialog over its page.
+    fn key_hearers(&self, at: Option<usize>) -> Vec<&KeyHearer<Msg>> {
+        fn walk<'a, Msg>(mut filed: &'a [KeyHearer<Msg>], out: &mut Vec<&'a KeyHearer<Msg>>) {
+            while let Some((last, before)) = filed.split_last() {
+                let (beside, inside) = before.split_at(before.len().saturating_sub(last.inside));
+                walk(inside, out);
+                out.push(last);
+                filed = beside;
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.listeners, &mut out);
+        out.retain(|heard| covers(at, &heard.range));
+        out
+    }
+
+    /// Where the focused stop is among the stops, which the scopes count by.
+    fn stop_of(&self, focused: Option<WidgetId>) -> Option<usize> {
+        focused.and_then(|id| self.focusables.iter().position(|f| f.id == id))
+    }
+
+    /// [`Self::resolve_keystroke`] past the listeners: what the keystroke is **bound** to.
+    pub fn resolve_bindings(
+        &self,
+        stroke: KeyStroke,
+        focused: Option<WidgetId>,
+        keyboard: crate::TargetPlatform,
+    ) -> (Vec<Msg>, Option<crate::Intent>) {
+        let at = self.stop_of(focused);
+        let covers = |range: &std::ops::Range<usize>| covers(at, range);
         let matches = |bound: &KeyStroke| stroke.matches_on(bound, keyboard);
         let mut out = Vec::new();
         for scope in self.scopes.iter().filter(|s| covers(&s.range)) {
@@ -2814,6 +2915,31 @@ impl<Msg: Clone> Ui<Msg> {
         .filter(|heard| heard.hears && heard.seen.contains(point))
         .map(|heard| (heard.id, heard.whole))
         .collect()
+    }
+
+    /// The innermost widget under `point` that is dragged with `button`, which is not the main
+    /// one (milestone 1068).
+    pub fn button_pan_at(&self, point: Point, button: crate::PointerButton) -> Option<WidgetId> {
+        self.innermost_hearer(point, |buttons| buttons.pans.contains(button))
+    }
+
+    /// The innermost widget under `point` that takes a click of `button`, neither the main one nor
+    /// the secondary (milestone 1068).
+    pub fn button_tap_at(&self, point: Point, button: crate::PointerButton) -> Option<WidgetId> {
+        self.innermost_hearer(point, |buttons| buttons.taps.contains(button))
+    }
+
+    fn innermost_hearer(
+        &self,
+        point: Point,
+        wanted: impl Fn(&crate::ButtonGestures) -> bool,
+    ) -> Option<WidgetId> {
+        let behind = self.behind(point).pointer_listeners;
+        on_top(&self.pointer_listeners, behind)
+            .iter()
+            .rev()
+            .find(|heard| wanted(&heard.buttons) && heard.seen.contains(point))
+            .map(|heard| heard.id)
     }
 
     /// What fingers at `points` take hold of (milestone 1066): the innermost widget that takes two
@@ -4483,11 +4609,7 @@ struct Builder<'a, Msg> {
     /// Shortcut and action scopes closed so far this frame.
     scopes: Vec<Scope<Msg>>,
     /// Keystroke listeners, with the focus stops they cover.
-    #[allow(clippy::type_complexity)]
-    listeners: Vec<(
-        std::ops::Range<usize>,
-        std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>,
-    )>,
+    listeners: Vec<KeyHearer<Msg>>,
     /// The focus stops that answer keys themselves (milestone 855).
     row_keys: Vec<(WidgetId, crate::rowkeys::RowKeyHandler<Msg>)>,
     /// The rows of virtualised lists the walk is inside, outermost first (milestone 858).
@@ -5102,7 +5224,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 .collect(),
             listeners: self.listeners[snap.listeners..]
                 .iter()
-                .map(|(range, on_key)| (rebase(range), on_key.clone()))
+                .map(|heard| heard.over(rebase(&heard.range)))
                 .collect(),
             overflows: self.overflows.borrow()[snap.overflows..].to_vec(),
             wants_animation: self.wants_animation,
@@ -5180,7 +5302,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.listeners.extend(
             data.listeners
                 .iter()
-                .map(|(range, on_key)| (rebase(range), on_key.clone())),
+                .map(|heard| heard.over(rebase(&heard.range))),
         );
         self.overflows
             .borrow_mut()
@@ -5787,7 +5909,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         }
         // The focus stops this subtree contains start here; the walk is depth-first, so
         // they are contiguous and the range closes below.
-        let stops_before = self.focusables.len();
+        let keyed_before = (self.focusables.len(), self.listeners.len());
         // The scroll regions too, for a scroll listener (milestone 1004).
         let regions_before = self.scrollables.len();
         let listener_host = self.scroll_host;
@@ -5816,17 +5938,25 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
         self.tap_region = outer_tap_region;
         self.drag_boundary = outer_drag_boundary;
         self.page_heading = outer_heading;
-        self.close_scope(widget, stops_before);
+        self.close_scope(widget, id, keyed_before);
     }
 
     /// Files whatever tables this subtree carried, with the focus stops it turned out to
     /// contain. Recorded **on the way out**, because the range is not known on the way in;
     /// so `scopes` ends up innermost-first among any that overlap, which is the order the
     /// resolution wants and the reason it is not sorted afterwards.
-    fn close_scope(&mut self, widget: &'a dyn Widget<Msg>, stops_before: usize) {
+    fn close_scope(&mut self, widget: &'a dyn Widget<Msg>, id: WidgetId, before: (usize, usize)) {
+        let (stops_before, hearers_before) = before;
         let range = stops_before..self.focusables.len();
-        if let Some(on_key) = widget.on_keystroke() {
-            self.listeners.push((range.clone(), on_key));
+        let (on_key, on_event) = (widget.on_keystroke(), widget.on_key_event());
+        if on_key.is_some() || on_event.is_some() {
+            self.listeners.push(KeyHearer {
+                range: range.clone(),
+                id,
+                inside: self.listeners.len() - hearers_before,
+                on_key,
+                on_event,
+            });
         }
         let (strokes, callbacks) = (widget.shortcut_bindings(), widget.shortcut_callbacks());
         let (actions, listeners) = (widget.action_bindings(), widget.action_listeners());
@@ -6825,9 +6955,10 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 self.title_bar_regions.push((draw_rect, role));
             }
             // A widget that hears the pointer's raw events (milestone 586), or takes two fingers
-            // (milestone 1066).
+            // (milestone 1066), or another button of the mouse (milestone 1068).
             let (hears, scales) = (widget.pointer_listener(), widget.scales());
-            if hears || scales {
+            let buttons = widget.button_gestures();
+            if hears || scales || buttons != crate::ButtonGestures::default() {
                 self.pointer_listeners.push(PointerHearer {
                     id,
                     seen: touch,
@@ -6836,6 +6967,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     interactives: self.interactives.len(),
                     hears,
                     scales,
+                    buttons,
                 });
             }
             // A mode Back leaves first — a list in multi-select (milestone 786).

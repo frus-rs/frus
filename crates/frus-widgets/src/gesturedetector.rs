@@ -6,6 +6,7 @@
 
 use frus_core::Point;
 
+use crate::listener::{PointerButton, PointerButtons};
 use crate::widget::Widget;
 
 /// **Answers gestures on its child** with the application's messages: a tap, a double tap,
@@ -49,7 +50,12 @@ pub struct GestureDetector<Msg = crate::callback::Callback> {
     scale_start: Option<Box<dyn Fn(ScaleStart) -> Msg>>,
     scale_update: Option<Box<dyn Fn(ScaleUpdate) -> Msg>>,
     scale_end: Option<Box<dyn Fn(ScaleEnd) -> Msg>>,
+    button_taps: Vec<(PointerButton, Message<Msg>)>,
+    button_pans: Vec<(PointerButton, ButtonPan<Msg>)>,
 }
+
+/// What a drag with one button sends.
+type ButtonPan<Msg> = Box<dyn Fn(PanEvent) -> Msg>;
 
 /// A message the detector sends, made afresh each time it is asked for.
 type Message<Msg> = Box<dyn Fn() -> Msg>;
@@ -137,6 +143,17 @@ pub struct ScaleEnd {
     pub scale_velocity: f32,
 }
 
+/// Which buttons of the mouse, other than the main one, a widget answers (milestone 1068): see
+/// [`Widget::button_gestures`](crate::Widget::button_gestures).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonGestures {
+    /// Those whose click it takes. The click of the secondary button is not one of them: it is
+    /// [`on_secondary_tap`](crate::Widget::on_secondary_tap).
+    pub taps: PointerButtons,
+    /// Those it is dragged with.
+    pub pans: PointerButtons,
+}
+
 /// One moment of a two-finger gesture on a [`GestureDetector`], as the shell reports it through
 /// [`Widget::on_scale`](crate::Widget::on_scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,6 +182,8 @@ impl<Msg> GestureDetector<Msg> {
             scale_start: None,
             scale_update: None,
             scale_end: None,
+            button_taps: Vec::new(),
+            button_pans: Vec::new(),
         }
     }
 
@@ -205,6 +224,67 @@ impl<Msg: Clone + 'static> GestureDetector<Msg> {
     /// which on a desktop opens a context menu.
     pub fn on_secondary_tap(mut self, message: impl Into<Msg>) -> Self {
         self.secondary_tap = keep(message);
+        self
+    }
+
+    /// A **click of one button** of the mouse (milestone 1068): the wheel pressed down on a tab to
+    /// close it, the buttons on the side that go back and forward. For the main button and the
+    /// secondary one it is [`on_tap`](Self::on_tap) and
+    /// [`on_secondary_tap`](Self::on_secondary_tap).
+    pub fn on_button_tap(mut self, button: PointerButton, message: impl Into<Msg>) -> Self {
+        let message = keep(message);
+        match button {
+            PointerButton::Primary => self.tap = message,
+            PointerButton::Secondary => self.secondary_tap = message,
+            _ => {
+                self.button_taps.retain(|(other, _)| *other != button);
+                self.button_taps
+                    .extend(message.map(|message| (button, message)));
+            }
+        }
+        self
+    }
+
+    /// A **drag with one button** of the mouse (milestone 1068): `build` is given each of its
+    /// moments, from the start to the end. A map is carried with the main button and turned with
+    /// the right one.
+    ///
+    /// A click of the right button still opens the menu it opened, here or in the child: with a
+    /// drag asked of that button, the menu waits for the button to lift without having moved. A
+    /// drag goes any way, whatever [`pan_axis`](Self::pan_axis) says, and two buttons may drag at
+    /// once. For the main button this takes the place of `on_pan_start`, `on_pan_update` and
+    /// `on_pan_end`.
+    ///
+    /// ```
+    /// use frus_widgets::{Container, GestureDetector, PanEvent, PointerButton};
+    ///
+    /// #[derive(Clone)]
+    /// enum Msg { Carry(PanEvent), Turn(PanEvent), Menu }
+    ///
+    /// let _map: GestureDetector<Msg> =
+    ///     GestureDetector::new(Container::new().width(300.0).height(300.0))
+    ///         .on_button_pan(PointerButton::Primary, Msg::Carry)
+    ///         .on_button_pan(PointerButton::Secondary, Msg::Turn)
+    ///         .on_secondary_tap(Msg::Menu);
+    /// ```
+    pub fn on_button_pan<R1: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        button: PointerButton,
+        build: impl Fn(PanEvent) -> R1 + 'static,
+    ) -> Self {
+        let build = crate::callback::handler1(build);
+        if button == PointerButton::Primary {
+            let start = std::rc::Rc::new(build);
+            let (update, end) = (start.clone(), start.clone());
+            self.pan_start = Some(Box::new(move |local| start(PanEvent::Start { local })));
+            self.pan_update = Some(Box::new(move |local, delta| {
+                update(PanEvent::Update { local, delta })
+            }));
+            self.pan_end = Some(Box::new(move |velocity| end(PanEvent::End { velocity })));
+            return self;
+        }
+        self.button_pans.retain(|(other, _)| *other != button);
+        self.button_pans.push((button, Box::new(build)));
         self
     }
 
@@ -369,6 +449,34 @@ crate::transparent::forward_transparent!(gestures GestureDetector {
             }
             PanEvent::End { velocity } => self.pan_end.as_ref().map(|build| build(velocity)),
         }
+    }
+
+    /// The child's, and the detector's.
+    fn button_gestures(&self) -> ButtonGestures {
+        let all = |buttons: &mut dyn Iterator<Item = PointerButton>| {
+            buttons.fold(PointerButtons::NONE, |all, button| all | button.into())
+        };
+        let inner = self.inner.button_gestures();
+        ButtonGestures {
+            taps: inner.taps | all(&mut self.button_taps.iter().map(|(button, _)| *button)),
+            pans: inner.pans | all(&mut self.button_pans.iter().map(|(button, _)| *button)),
+        }
+    }
+
+    fn on_button_tap(&self, button: PointerButton) -> Option<Msg> {
+        self.inner.on_button_tap(button).or_else(|| {
+            let mut own = self.button_taps.iter();
+            own.find(|(of, _)| *of == button).map(|(_, message)| message())
+        })
+    }
+
+    /// The child's drag with that button, if it has one; the detector's otherwise.
+    fn on_button_pan(&self, button: PointerButton, event: PanEvent) -> Option<Msg> {
+        if self.inner.button_gestures().pans.contains(button) {
+            return self.inner.on_button_pan(button, event);
+        }
+        let mut own = self.button_pans.iter();
+        own.find(|(of, _)| *of == button).map(|(_, build)| build(event))
     }
 
     /// The child's two-finger gesture, if it has one; the detector's otherwise.
@@ -655,5 +763,53 @@ mod tests {
             Some(2),
             "the detector's double tap"
         );
+    }
+
+    /// **Each button is answered by itself**, through any wrapper, the child's own first.
+    #[test]
+    fn the_other_buttons_are_answered() {
+        let inner = GestureDetector::<u8>::new(Container::new())
+            .on_button_tap(PointerButton::Middle, 1)
+            .on_button_pan(PointerButton::Secondary, |_| 2);
+        let outer = GestureDetector::new(inner)
+            .on_button_tap(PointerButton::Middle, 3)
+            .on_button_tap(PointerButton::Back, 4)
+            .on_button_tap(PointerButton::Secondary, 5)
+            .on_button_pan(PointerButton::Secondary, |_| 6)
+            .on_button_pan(PointerButton::Middle, |_| 7)
+            .on_button_pan(PointerButton::Primary, |event| match event {
+                PanEvent::Start { .. } => 8,
+                PanEvent::Update { .. } => 9,
+                PanEvent::End { .. } => 10,
+            });
+        let wrapped = Keyed::new(5u64, outer);
+        let gestures = wrapped.button_gestures();
+        let back = PointerButtons::of(PointerButton::Back);
+        assert_eq!(gestures.taps, PointerButtons::MIDDLE | back);
+        assert_eq!(
+            gestures.pans,
+            PointerButtons::MIDDLE | PointerButtons::SECONDARY
+        );
+        assert_eq!(wrapped.on_button_tap(PointerButton::Middle), Some(1));
+        assert_eq!(wrapped.on_button_tap(PointerButton::Back), Some(4));
+        assert_eq!(wrapped.on_button_tap(PointerButton::Forward), None);
+        assert_eq!(wrapped.on_secondary_tap(), Some(5));
+        let at = Point::new(0.0, 0.0);
+        let end = PanEvent::End { velocity: at };
+        assert_eq!(
+            wrapped.on_button_pan(PointerButton::Secondary, end),
+            Some(2)
+        );
+        assert_eq!(wrapped.on_button_pan(PointerButton::Middle, end), Some(7));
+        assert_eq!(wrapped.pan_axis(), Some(PanAxis::Free));
+        assert_eq!(wrapped.on_pan(PanEvent::Start { local: at }), Some(8));
+        assert_eq!(
+            wrapped.on_pan(PanEvent::Update {
+                local: at,
+                delta: at
+            }),
+            Some(9)
+        );
+        assert_eq!(wrapped.on_pan(end), Some(10));
     }
 }

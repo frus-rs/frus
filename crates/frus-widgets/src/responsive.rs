@@ -865,6 +865,73 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().is_some_and(|w| w.pointer_listener())
     }
 
+    fn pointer_buttons(&self) -> crate::PointerButtons {
+        self.inner
+            .as_ref()
+            .map(|w| w.pointer_buttons())
+            .unwrap_or_default()
+    }
+
+    fn on_keystroke(&self) -> Option<std::rc::Rc<dyn Fn(crate::KeyStroke) -> Option<Msg>>> {
+        self.inner.as_ref().and_then(|w| w.on_keystroke())
+    }
+
+    fn on_key_event(&self) -> Option<crate::shortcuts::KeyEventHandler<Msg>> {
+        self.inner.as_ref().and_then(|w| w.on_key_event())
+    }
+
+    fn shortcut_bindings(&self) -> &[(crate::KeyStroke, crate::Intent)] {
+        self.inner
+            .as_ref()
+            .map(|w| w.shortcut_bindings())
+            .unwrap_or(&[])
+    }
+
+    fn shortcut_callbacks(&self) -> &[(crate::KeyStroke, Msg)] {
+        self.inner
+            .as_ref()
+            .map(|w| w.shortcut_callbacks())
+            .unwrap_or(&[])
+    }
+
+    fn action_bindings(&self) -> &[(crate::Intent, Msg)] {
+        self.inner
+            .as_ref()
+            .map(|w| w.action_bindings())
+            .unwrap_or(&[])
+    }
+
+    fn action_listeners(&self) -> &[(crate::Intent, Msg)] {
+        self.inner
+            .as_ref()
+            .map(|w| w.action_listeners())
+            .unwrap_or(&[])
+    }
+
+    fn alt_mnemonics(&self) -> &[(char, Msg)] {
+        self.inner
+            .as_ref()
+            .map(|w| w.alt_mnemonics())
+            .unwrap_or(&[])
+    }
+
+    fn button_gestures(&self) -> crate::ButtonGestures {
+        self.inner
+            .as_ref()
+            .map(|w| w.button_gestures())
+            .unwrap_or_default()
+    }
+
+    fn on_button_tap(&self, button: crate::PointerButton) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_button_tap(button))
+    }
+
+    fn on_button_pan(&self, button: crate::PointerButton, event: crate::PanEvent) -> Option<Msg> {
+        self.inner
+            .as_ref()
+            .and_then(|w| w.on_button_pan(button, event))
+    }
+
     fn on_pointer_event(&self, event: crate::ListenerEvent) -> Vec<Msg> {
         self.inner
             .as_ref()

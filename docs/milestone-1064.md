@@ -6,7 +6,7 @@ A map or a scene zooms with the mouse wheel. No widget of an application could h
 ## What changed
 
 - `Listener::on_wheel` hears the wheel and a touchpad's scroll: the distance, the place in the listener, whether it is
-  precise, and the modifier keys. It answers with a `WheelAnswer`: `Pass`, `PassWith`, `Keep` or `KeepWith`.
+  precise, and the modifier keys. It answers with a `EventAnswer`: `Pass`, `PassWith`, `Keep` or `KeepWith`.
 - `KeyModifiers`, the modifier keys held, with `primary()` for the platform's own.
 - A list with Shift held: the axes are only exchanged when the wheel says nothing sideways. macOS exchanges them itself,
   and doing it again left nothing.

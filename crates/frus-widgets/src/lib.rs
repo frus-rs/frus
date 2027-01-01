@@ -160,6 +160,7 @@ mod interaction;
 mod interactive;
 mod kanban;
 mod kbd;
+mod keys;
 // Milestone 809: overlays and panels.
 mod commandpalette;
 mod contextmenu;
@@ -605,7 +606,8 @@ pub use expandicon::ExpandIcon;
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};
 pub use gesturedetector::{
-    GestureDetector, PanAxis, PanEvent, ScaleEnd, ScaleEvent, ScaleStart, ScaleUpdate,
+    ButtonGestures, GestureDetector, PanAxis, PanEvent, ScaleEnd, ScaleEvent, ScaleStart,
+    ScaleUpdate,
 };
 pub use glass::{GlassSurface, GlassTheme, GLASS_BLUR_SIGMA};
 pub use grid::GridView;
@@ -637,13 +639,16 @@ pub use kbd::Kbd;
 pub use keepalive::KeepAlive;
 pub use keyboarddismiss::{KeyboardDismissBehavior, TapOutside};
 pub use keyed::{ChildKey, Keyed};
+#[doc(hidden)]
+pub use keys::{__set_keys_held, __set_modifiers_held};
+pub use keys::{key_held, keys_held, modifiers_held, KeyEvent, KeyEventKind, PhysicalKey};
 pub use kpicard::{KpiCard, KpiCardTheme, KpiTrend};
 pub use layoutbuilder::LayoutBuilder;
 pub use licenses::{AboutDialog, AboutListTile, LicenseNotice, LicensePage, Package};
 pub use list::{ListView, VirtualList};
 pub use listener::{
-    KeyModifiers, Listener, ListenerEvent, ListenerEventKind, OrientationBuilder, WheelAnswer,
-    WheelEvent,
+    EventAnswer, KeyModifiers, Listener, ListenerEvent, ListenerEventKind, OrientationBuilder,
+    PointerButton, PointerButtons, WheelEvent,
 };
 pub use listtile::{
     ListTile, LIST_TILE_DENSE_HEIGHTS, LIST_TILE_HEIGHTS, LIST_TILE_MIN_LEADING_WIDTH,
@@ -800,7 +805,7 @@ pub use sheet::{
 };
 pub use shortcuts::{
     default_editing_shortcuts, ActionListener, Actions, CallbackShortcuts, FocusableActionDetector,
-    Intent, KeyStroke, KeyboardListener, ShortcutKey, Shortcuts,
+    Intent, KeyEventHandler, KeyStroke, KeyboardListener, ShortcutKey, Shortcuts,
 };
 pub use sidebar::{
     Sidebar, SidebarItem, SidebarTheme, SIDEBAR_BREAKPOINT, SIDEBAR_COLLAPSED_WIDTH,
@@ -909,8 +914,8 @@ pub use twopane::TwoPane;
 pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
     find_sheet_by_key, find_widget, focus_changes, reorder_siblings, reorderable_owners,
-    subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, ScaleTarget,
-    Scrollable, Scrollbar, ScrollbarTiming, Ui,
+    subtree_ids, FocusDirection, Focusable, KeepVisible, KeyHeard, RowKeyOutcome, RowSlot,
+    ScaleTarget, Scrollable, Scrollbar, ScrollbarTiming, Ui,
 };
 pub use undo::{EditKind, EditSnapshot, UndoHistory, RUN_PAUSE};
 pub use visualdensity::VisualDensity;
