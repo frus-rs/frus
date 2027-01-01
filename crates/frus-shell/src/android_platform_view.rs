@@ -344,6 +344,19 @@ pub(crate) fn touch(touch: &ViewTouch) {
     });
 }
 
+/// Says which view may hear the mouse, if one may (milestone 1070): before the event that is for it
+/// is handed on.
+pub(crate) fn mouse(view: Option<i32>) {
+    if !matches!(HANDLE.get(), Some(Some(_))) {
+        return;
+    }
+    with_class("the mouse", |env, class| {
+        let view = JValue::Int(view.unwrap_or(-1));
+        env.call_static_method(class, "mouse", "(I)V", &[view])?;
+        Ok(())
+    });
+}
+
 /// The event that gives a wheel back: nothing in the view scrolled with it. Its data is the lines
 /// to the right and away from the user, as [`wheel`] had them.
 pub(crate) const WHEEL_EVENT: &str = "frus.wheel";

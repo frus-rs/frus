@@ -37,6 +37,16 @@ pub(super) struct MouseEvent {
     pub buttons: u32,
 }
 
+/// Whose an event is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum For {
+    Frus,
+    /// The native view it happens over, and no one else.
+    View,
+    /// A finger's, to be routed as a touch.
+    Finger,
+}
+
 /// What the shell does of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum MouseStep {
@@ -67,37 +77,49 @@ pub(super) struct Mouse {
     at: Option<(f32, f32)>,
     /// A hover ended, and nothing has said yet whether a press follows.
     leaving: bool,
-    /// The stream is a touchpad's gesture, told as fingers.
-    fingers: bool,
+    /// Whose the press is, from the first button down to the last one up.
+    press: Option<For>,
 }
 
 impl Mouse {
-    /// Reads `event` into `steps`. `false`: it is a finger's, to be routed as a touch.
+    /// Reads `event` into `steps`. `over`: it is over a native view, which nothing covers there.
+    ///
+    /// A press that begins on a view is the view's until the last button is up, wherever the mouse
+    /// goes, and one that begins on frus is frus's.
     ///
     /// A touchpad scrolls and zooms by pressing fingers Android makes up, at the pointer, with no
     /// button held: they move the content as fingers do.
-    pub fn read(&mut self, event: MouseEvent, steps: &mut Vec<MouseStep>) -> bool {
+    pub fn read(&mut self, event: MouseEvent, over: bool, steps: &mut Vec<MouseStep>) -> For {
         if event.action == MouseAction::Down {
-            self.fingers = event.buttons & PRESSING == 0;
+            self.press = Some(match event.buttons & PRESSING == 0 {
+                true => For::Finger,
+                false if over => For::View,
+                false => For::Frus,
+            });
         }
-        if self.fingers {
-            self.leaving = false;
-            if matches!(event.action, MouseAction::Up | MouseAction::Cancel) {
-                self.fingers = false;
+        let press = self.press;
+        if matches!(event.action, MouseAction::Up | MouseAction::Cancel) {
+            self.press = None;
+        }
+        match press {
+            Some(For::Finger) => {
+                self.leaving = false;
+                return For::Finger;
             }
-            return false;
+            Some(For::View) => return For::View,
+            _ => {}
         }
         match event.action {
             MouseAction::HoverExit => {
                 self.leaving = true;
-                return true;
+                return For::Frus;
             }
             MouseAction::Cancel => {
                 self.buttons = 0;
                 self.at = None;
                 self.leaving = false;
                 steps.push(MouseStep::Cancel);
-                return true;
+                return For::Frus;
             }
             _ => self.leaving = false,
         }
@@ -105,8 +127,11 @@ impl Mouse {
             self.at = Some(event.at);
             steps.push(MouseStep::Move(event.at.0, event.at.1));
         }
+        let over = over && press.is_none();
         let held = match event.action {
             MouseAction::Up => event.buttons & !PRESSING,
+            // A side button pressed on a view presses nothing: it is the view's all the same.
+            _ if over => event.buttons & self.buttons,
             _ => event.buttons,
         };
         for (bit, button) in BUTTONS {
@@ -119,8 +144,17 @@ impl Mouse {
             if right != 0.0 || away != 0.0 {
                 steps.push(MouseStep::Wheel(0.0 - right, away));
             }
+            return For::Frus;
         }
-        true
+        match over {
+            true => For::View,
+            false => For::Frus,
+        }
+    }
+
+    /// Whether a press is under way.
+    pub fn pressed(&self) -> bool {
+        self.press.is_some()
     }
 
     /// Everything that waited has been read: a hover that ended with no press after it is the
@@ -145,7 +179,7 @@ mod tests {
                 at: (x, 5.0),
                 buttons,
             };
-            assert!(mouse.read(event, &mut steps), "the mouse's own");
+            assert_eq!(mouse.read(event, false, &mut steps), For::Frus);
         }
         mouse.settle(&mut steps);
         steps
@@ -259,13 +293,81 @@ mod tests {
                 at: (0.0, 0.0),
                 buttons: 0,
             };
-            assert!(!mouse.read(event, &mut steps));
+            assert_eq!(mouse.read(event, true, &mut steps), For::Finger);
         }
         assert!(steps.is_empty());
         assert_eq!(
             read(&mut mouse, &[(MouseAction::Move, 0.0, 0)]),
             [MouseStep::Move(0.0, 5.0)],
             "and the pointer is the mouse's again"
+        );
+    }
+
+    /// Reads one event, and says whose it is and what frus hears of it.
+    fn one(
+        mouse: &mut Mouse,
+        action: MouseAction,
+        buttons: u32,
+        over: bool,
+    ) -> (For, Vec<MouseStep>) {
+        let mut steps = Vec::new();
+        let event = MouseEvent {
+            action,
+            at: (buttons as f32, 5.0),
+            buttons,
+        };
+        let whose = mouse.read(event, over, &mut steps);
+        steps.retain(|step| !matches!(step, MouseStep::Move(..)));
+        (whose, steps)
+    }
+
+    #[test]
+    fn a_press_on_a_view_is_the_views_to_the_end() {
+        let mouse = &mut Mouse::default();
+        let view = (For::View, Vec::new());
+        assert_eq!(one(mouse, MouseAction::Move, 0, true), view, "a hover");
+        assert_eq!(one(mouse, MouseAction::Down, 2, true), view);
+        assert_eq!(one(mouse, MouseAction::Move, 2, true), view);
+        assert_eq!(
+            one(mouse, MouseAction::Move, 3, false),
+            view,
+            "gone out of it"
+        );
+        assert!(mouse.pressed());
+        assert_eq!(one(mouse, MouseAction::Up, 0, false), view);
+        assert!(!mouse.pressed());
+        let frus = (For::Frus, Vec::new());
+        assert_eq!(
+            one(mouse, MouseAction::Move, 0, false),
+            frus,
+            "and then over"
+        );
+    }
+
+    #[test]
+    fn a_press_on_frus_stays_its_own_over_a_view() {
+        let mouse = &mut Mouse::default();
+        let primary = |down| vec![MouseStep::Button(PointerButton::Primary, down)];
+        let (frus, none) = (For::Frus, Vec::new());
+        assert_eq!(
+            one(mouse, MouseAction::Down, 1, false),
+            (frus, primary(true))
+        );
+        assert_eq!(one(mouse, MouseAction::Move, 1, true), (frus, none));
+        assert_eq!(one(mouse, MouseAction::Up, 0, true), (frus, primary(false)));
+    }
+
+    #[test]
+    fn a_side_button_over_a_view_is_not_heard_by_frus() {
+        let mouse = &mut Mouse::default();
+        let view = (For::View, Vec::new());
+        assert_eq!(one(mouse, MouseAction::Move, 8, true), view);
+        assert_eq!(one(mouse, MouseAction::Move, 0, true), view);
+        // The wheel is frus's to give, as nothing in the view may scroll with it.
+        let (whose, steps) = one(mouse, MouseAction::Wheel(0.0, 1.0), 0, true);
+        assert_eq!(
+            (whose, steps),
+            (For::Frus, vec![MouseStep::Wheel(0.0, 1.0)])
         );
     }
 

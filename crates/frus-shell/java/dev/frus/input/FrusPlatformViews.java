@@ -20,6 +20,7 @@ import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
@@ -82,6 +83,8 @@ public final class FrusPlatformViews {
             new ConcurrentHashMap<Integer, Host>();
     /** The view holding the input focus, or -1. */
     private static volatile int focused = -1;
+    /** The view that has the mouse, or -1: see {@link #mouse}. */
+    private static volatile int pointed = -1;
 
     private FrusPlatformViews() {}
 
@@ -236,6 +239,15 @@ public final class FrusPlatformViews {
     }
 
     /**
+     * The view the mouse is over, or -1 (milestone 1070). Its events reach the views from the
+     * window itself, buttons and all; what frus draws over a view, the window does not know of, so
+     * the native side says who may hear them. Set at once, as the events come right after.
+     */
+    public static void mouse(int id) {
+        pointed = id;
+    }
+
+    /**
      * The mouse's wheel turned over view {@code id}, at {@code x, y} in its pixels, by
      * {@code right} and {@code away} lines (milestone 1069).
      */
@@ -365,6 +377,38 @@ public final class FrusPlatformViews {
         @Override
         public void addChildrenForAccessibility(ArrayList<View> outChildren) {
             // On purpose: see the class comment.
+        }
+
+        /** The mouse is over what frus draws: no view has it, and the one that had it is told. */
+        @Override
+        public boolean onInterceptHoverEvent(MotionEvent event) {
+            return pointed < 0 || super.onInterceptHoverEvent(event);
+        }
+
+        @Override
+        public PointerIcon onResolvePointerIcon(MotionEvent event, int index) {
+            return pointed < 0 ? null : super.onResolvePointerIcon(event, index);
+        }
+
+        /**
+         * A button that changes is sent to what is under the pointer, which is nothing for a drag
+         * that ends outside its view: the view would hold the button for ever.
+         */
+        @Override
+        public boolean dispatchGenericMotionEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            Host host = hosts.get(pointed);
+            if (host == null || (action != MotionEvent.ACTION_BUTTON_PRESS
+                    && action != MotionEvent.ACTION_BUTTON_RELEASE)) {
+                return super.dispatchGenericMotionEvent(event);
+            }
+            MotionEvent inside = MotionEvent.obtain(event);
+            inside.setLocation(
+                    Math.max(0, Math.min(host.getWidth() - 1, event.getX() - host.getX())),
+                    Math.max(0, Math.min(host.getHeight() - 1, event.getY() - host.getY())));
+            boolean taken = host.dispatchGenericMotionEvent(inside);
+            inside.recycle();
+            return taken;
         }
 
         @Override
