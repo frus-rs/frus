@@ -71,8 +71,9 @@ macro_rules! forward_transparent {
         });
     };
     // A wrapper that **answers gestures** on its child — `GestureDetector` (milestone 582) —
-    // states the six gesture hooks itself: `on_click`, `on_long_press`, `on_double_tap`,
-    // `on_secondary_tap`, `pan_axis` and `on_pan`.
+    // states the gesture hooks itself: `on_click`, `on_long_press`, `on_double_tap`,
+    // `on_secondary_tap`, `pan_axis`, `on_pan`, `scales` and
+    // `on_scale`.
     (gestures $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
@@ -1150,6 +1151,14 @@ macro_rules! forward_gesture_hooks {
 
         fn on_pan(&self, event: $crate::PanEvent) -> Option<Msg> {
             self.inner.on_pan(event)
+        }
+
+        fn scales(&self) -> bool {
+            self.inner.scales()
+        }
+
+        fn on_scale(&self, event: $crate::ScaleEvent) -> Option<Msg> {
+            self.inner.on_scale(event)
         }
 
         fn wants_title_bar(&self) -> bool {

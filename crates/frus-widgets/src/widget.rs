@@ -2351,6 +2351,17 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// Whether this widget takes **two fingers** (milestone 1066) — a pinch, a turn, a two-finger
+    /// drag — which the shell then reports through [`on_scale`](Self::on_scale).
+    fn scales(&self) -> bool {
+        false
+    }
+
+    /// Message for one moment of a two-finger gesture on a widget that [`scales`](Self::scales).
+    fn on_scale(&self, _event: crate::ScaleEvent) -> Option<Msg> {
+        None
+    }
+
     /// The **native view** this widget embeds (milestone 794): an
     /// [`AndroidView`](crate::AndroidView)'s. The walk records where it was laid out, and
     /// the shell makes, places and drops the view to match. `None` for everything else.
@@ -3169,6 +3180,12 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn on_pan(&self, event: crate::PanEvent) -> Option<Msg> {
         (**self).on_pan(event)
+    }
+    fn scales(&self) -> bool {
+        (**self).scales()
+    }
+    fn on_scale(&self, event: crate::ScaleEvent) -> Option<Msg> {
+        (**self).on_scale(event)
     }
     fn wants_title_bar(&self) -> bool {
         (**self).wants_title_bar()

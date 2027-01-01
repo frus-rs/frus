@@ -603,6 +603,47 @@ let map: Listener<Msg> = Listener::new(Container::new().width(300.0).height(200.
   and its version by itself (see [shaders.md](shaders.md)). Call `frus::request_frame()` after
   changing them.
 
+## Two fingers: pinch, turn, carry
+
+`GestureDetector` hears two fingers with `on_scale_start`, `on_scale_update` and `on_scale_end`,
+beside the drag of one finger:
+
+```rust
+use frus::{Container, GestureDetector};
+
+#[derive(Clone)]
+enum Msg {
+    Moved { x: f32, y: f32 },
+    Shaped { zoom: f32, turn: f32, x: f32, y: f32 },
+    Thrown { x: f32, y: f32 },
+}
+
+let photo: GestureDetector<Msg> =
+    GestureDetector::new(Container::new().width(300.0).height(300.0))
+        .on_pan_update(|_, by| Msg::Moved { x: by.x, y: by.y })
+        .on_scale_update(|now| Msg::Shaped {
+            zoom: now.scale,
+            turn: now.rotation,
+            x: now.delta.x,
+            y: now.delta.y,
+        })
+        .on_scale_end(|end| Msg::Thrown { x: end.velocity.x, y: end.velocity.y });
+# let _ = photo;
+```
+
+- `scale` and `rotation` (radians, clockwise) are counted from the start of the gesture. `focal` is
+  the point between the fingers, in the detector's coordinates: zoom and turn about it. `delta` is
+  how far that point moved since the last update.
+- Two fingers take over from the tap or the drag the first had begun, which sends its end. They do
+  not take a list that is already scrolling, nor a slider. Fingers may come and go: one lifted
+  leaves the other carrying, with `pointers` at 1, and the end comes with the last.
+- `InteractiveViewer` zooms and moves under two fingers by itself. The innermost of the two that
+  holds both fingers has them.
+- On a computer the same gesture comes at the pointer, from a touchpad's pinch and from the wheel
+  with Ctrl held, and on macOS from its turn too. A `Listener` that keeps the wheel has it first.
+- For a gesture of your own, a `Listener` hears every finger by itself: `event.pointer` is 0 for
+  the mouse and 1, 2 and so on for the fingers.
+
 ## Keyboard shortcuts
 
 `Shortcuts` binds a key to an intent and `Actions` says what the intent does. Write the key with

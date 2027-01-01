@@ -69,6 +69,7 @@ use crate::gesture::{PointerEvent, PointerKind, PressRecognizer};
 #[cfg(debug_assertions)]
 mod devtools;
 
+mod fingers;
 /// More windows than one (milestone 827).
 mod windows;
 use windows::sooner;
@@ -1540,9 +1541,11 @@ struct WindowState<A: Application> {
     entered: Vec<(WidgetId, Rect)>,
     /// Whether a button or a finger is down: a region hears moves only without one.
     pointer_held: bool,
-    /// The widgets hearing the pointer's raw events that it went down in, each with its box
-    /// then: they hear it until it lifts, wherever it goes (milestone 586).
-    captured: Vec<(WidgetId, Rect)>,
+    /// The widgets hearing the pointers' raw events, with the pointer that went down in each and
+    /// its box then: they hear it until it lifts, wherever it goes (milestone 586).
+    captured: Vec<(u32, WidgetId, Rect)>,
+    /// The fingers on the window (milestone 1066).
+    fingers: fingers::Fingers,
     /// A counter for the keys of leaving events, which fade out.
     leaving_counter: u64,
     /// Pending focus requests — the keys `Command::focus` produced — resolved against
@@ -1711,6 +1714,7 @@ impl<A: Application> WindowState<A> {
             entered: Vec::new(),
             pointer_held: false,
             captured: Vec::new(),
+            fingers: fingers::Fingers::default(),
             leaving_counter: 0,
             pending_focus: Vec::new(),
             pending_row_focus: None,
@@ -4048,6 +4052,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
     /// back, without replaying `init` — see `started`. Harmless on desktop, where the
     /// event never fires.
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.win.fingers.doubt();
         // Background: the surface is lost, so the app moves to `Paused`.
         self.set_lifecycle(Lifecycle::Paused);
         // Under `frus run`, this is how a restart begins on Android: the states are kept.
@@ -4252,6 +4257,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         .and_then(|window| window.document())
                         .and_then(|document| document.has_focus().ok())
                         .unwrap_or(false);
+                if !focused {
+                    self.win.fingers.doubt();
+                }
                 if !matches!(self.lifecycle, Lifecycle::Paused | Lifecycle::Detached) {
                     self.set_lifecycle(if focused {
                         Lifecycle::Resumed
@@ -4387,14 +4395,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     // The view had the drag until now: frus is pressed where it would have
                     // been, and this movement follows (milestone 799).
                     #[cfg(feature = "webview")]
-                    NativeTouch::Handover(from) => self.pointer(
-                        event_loop,
-                        PointerEvent {
-                            kind: PointerKind::Down,
-                            position: from,
-                            touch: true,
-                        },
-                    ),
+                    NativeTouch::Handover(from) => {
+                        self.finger(event_loop, touch.id, PointerKind::Down, from)
+                    }
                 }
                 // A press on frus takes the keyboard from a hosted native view (milestone 802).
                 #[cfg(any(windows, web))]
@@ -4407,14 +4410,17 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                     TouchPhase::Ended => PointerKind::Up,
                     TouchPhase::Cancelled => PointerKind::Cancel,
                 };
-                self.pointer(
-                    event_loop,
-                    PointerEvent {
-                        kind,
-                        position,
-                        touch: true,
-                    },
-                );
+                self.finger(event_loop, touch.id, kind, position);
+            }
+
+            // A touchpad's own gestures, on macOS (milestone 1066).
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                self.pad_gesture(fingers::PadGesture::Pinch(delta as f32), phase);
+            }
+            WindowEvent::RotationGesture { delta, phase, .. } => {
+                // Degrees, and the other way round.
+                let turned = -delta.to_radians();
+                self.pad_gesture(fingers::PadGesture::Turn(turned), phase);
             }
 
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -6963,7 +6969,7 @@ impl<A: Application> App<A> {
     /// pixels, as winit counts them, positive up the page. Offered to the listeners under the
     /// pointer first (milestone 1064).
     fn wheel(&mut self, mut dx: f32, mut dy: f32, precise: bool) {
-        if self.wheel_kept(dx, dy, precise) {
+        if self.wheel_kept(dx, dy, precise) || self.wheel_zoom(dy, precise) {
             return;
         }
         // With Shift, the wheel scrolls horizontally; where the system has not already said so.
@@ -7337,15 +7343,37 @@ impl<A: Application> App<A> {
         event_loop.set_control_flow(self.idle_control_flow());
     }
 
+    /// What happened to the finger `id`: as [`pointer`](Self::pointer), for one of several.
+    fn finger(&mut self, event_loop: &ActiveEventLoop, id: u64, kind: PointerKind, at: Point) {
+        #[cfg(debug_assertions)]
+        if self.devtools_pointer(&PointerEvent {
+            kind,
+            position: at,
+            touch: true,
+        }) {
+            // It hears nothing of what follows either.
+            self.win.fingers.doubt();
+            return;
+        }
+        self.finger_event(id, kind, at);
+        event_loop.set_control_flow(self.idle_control_flow());
+    }
+
     /// Everything [`pointer`](Self::pointer) does with an event but wake the loop: the one
     /// place a press, a movement and a release are routed, and so what a test drives. The
     /// regions the pointer is in are brought up to date after it (milestone 583).
     fn pointer_event(&mut self, event: PointerEvent) {
-        let kind = event.kind;
         // The raw events first, against the frame the pointer is over: a listener hears the
         // press before anything it leads to rebuilds the tree (milestone 586).
-        self.win.cursor = event.position;
-        self.route_listeners(kind, event.touch);
+        let pointer = u32::from(event.touch);
+        self.route_listeners(event.kind, event.touch, pointer, event.position);
+        self.follow_pointer(event);
+    }
+
+    /// What the one pointer that has the window's press does with an event: a tap, a scroll, a
+    /// drag, a hover.
+    fn follow_pointer(&mut self, event: PointerEvent) {
+        let kind = event.kind;
         self.route_pointer_event(event);
         self.win.pointer_held = match kind {
             PointerKind::Down => true,
@@ -7807,30 +7835,33 @@ impl<A: Application> App<A> {
     /// Hands one raw pointer event to the widgets that hear them (milestone 586): a press to
     /// every one under the pointer, the innermost first, which then hear that pointer until
     /// it lifts, wherever it goes; a mouse moving with nothing held, to those under it.
-    fn route_listeners(&mut self, kind: PointerKind, touch: bool) {
+    fn route_listeners(&mut self, kind: PointerKind, touch: bool, pointer: u32, at: Point) {
         use frus_widgets::ListenerEventKind as Raw;
-        let at = self.win.cursor;
+        let captured = |captured: &Vec<(u32, WidgetId, Rect)>, raw: Raw| {
+            captured
+                .iter()
+                .filter(|(by, _, _)| *by == pointer)
+                .map(|(_, id, rect)| (*id, *rect, raw))
+                .collect::<Vec<_>>()
+        };
         let heard: Vec<(WidgetId, Rect, Raw)> = match kind {
             PointerKind::Down => {
-                self.win.captured = self
+                let hearing = self
                     .win
                     .ui
                     .as_ref()
                     .map(|ui| ui.pointer_listeners_at(at))
                     .unwrap_or_default();
+                self.win.captured.retain(|(by, _, _)| *by != pointer);
                 self.win
                     .captured
-                    .iter()
-                    .map(|(id, rect)| (*id, *rect, Raw::Down))
-                    .collect()
+                    .extend(hearing.into_iter().map(|(id, rect)| (pointer, id, rect)));
+                captured(&self.win.captured, Raw::Down)
             }
-            PointerKind::Move if self.win.pointer_held => self
-                .win
-                .captured
-                .iter()
-                .map(|(id, rect)| (*id, *rect, Raw::Move))
-                .collect(),
-            PointerKind::Move if !touch => self
+            PointerKind::Move if touch || self.win.pointer_held => {
+                captured(&self.win.captured, Raw::Move)
+            }
+            PointerKind::Move => self
                 .win
                 .ui
                 .as_ref()
@@ -7839,17 +7870,15 @@ impl<A: Application> App<A> {
                 .into_iter()
                 .map(|(id, rect)| (id, rect, Raw::Hover))
                 .collect(),
-            PointerKind::Move => Vec::new(),
             PointerKind::Up | PointerKind::Cancel => {
                 let raw = if kind == PointerKind::Up {
                     Raw::Up
                 } else {
                     Raw::Cancel
                 };
-                std::mem::take(&mut self.win.captured)
-                    .into_iter()
-                    .map(|(id, rect)| (id, rect, raw))
-                    .collect()
+                let heard = captured(&self.win.captured, raw);
+                self.win.captured.retain(|(by, _, _)| *by != pointer);
+                heard
             }
         };
         let messages: Vec<A::Message> = heard
@@ -7859,6 +7888,7 @@ impl<A: Application> App<A> {
                     kind,
                     local: Point::new(at.x - rect.x, at.y - rect.y),
                     touch,
+                    pointer,
                 };
                 frame_widget(&self.win.tree, &self.win.ui, id)
                     .map(|widget| widget.on_pointer_event(event))
@@ -16660,6 +16690,40 @@ pub mod testing {
 
         fn pointer(&mut self, kind: PointerKind, at: Point) {
             self.pointer_of(kind, at, true);
+        }
+
+        /// What happened to one finger of several.
+        #[cfg(test)]
+        pub(crate) fn finger(&mut self, id: u64, kind: PointerKind, at: Point) {
+            self.shell.finger_event(id, kind, at);
+        }
+
+        /// The window loses the focus, as far as the fingers on it go.
+        #[cfg(test)]
+        pub fn leave(&mut self) {
+            self.shell.win.fingers.doubt();
+        }
+
+        /// A touchpad's own gesture.
+        #[cfg(test)]
+        pub(in crate::app) fn pad(
+            &mut self,
+            gesture: crate::app::fingers::PadGesture,
+            phase: TouchPhase,
+        ) {
+            self.shell.pad_gesture(gesture, phase);
+        }
+
+        /// Where the interactive viewports of the frame are.
+        #[cfg(test)]
+        pub fn views(&self) -> Vec<frus_widgets::InteractiveView> {
+            self.shell
+                .win
+                .runtime
+                .interactive
+                .values()
+                .copied()
+                .collect()
         }
 
         fn pointer_of(&mut self, kind: PointerKind, at: Point, touch: bool) {

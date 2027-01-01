@@ -160,6 +160,14 @@ any release may break.
   touchpad's scroll, with the distance, the place and the keys held, and answers whether the page
   around it still scrolls. A list inside it that can scroll comes first. On a Mac, Shift and the
   wheel scroll sideways again: the system already turns the wheel, and it was turned twice.
+- **Two-finger gestures** (J1066). `GestureDetector::on_scale_start`, `on_scale_update` and
+  `on_scale_end` hear two fingers that pinch, turn and carry: the scale, the rotation, the point
+  between the fingers, and how fast they let go. `InteractiveViewer` zooms and moves under them. A
+  touchpad's pinch, and the wheel with Ctrl held, make the same gesture at the pointer.
+  `ListenerEvent::pointer` tells the fingers apart.
+- **A second finger no longer throws the first one's gesture** (J1066). A list, a slider or a drag
+  jumped to where the second finger came down. It now waits: two thumbs type each its key, and
+  the finger that is left goes on with the scroll.
 - **A window with nothing new is not drawn for another's sake** (J1065). `frus::request_frame()` and a
   new frame of a `Texture` ask every window; one whose content is the same as on the screen now
   leaves the GPU alone. Under X11 it is still drawn. A faded or transformed `GpuPass` that says its

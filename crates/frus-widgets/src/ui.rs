@@ -613,7 +613,27 @@ impl<Msg> Hit<Msg> {
     }
 }
 
-/// A widget that hears the pointer's raw events (milestone 586), where it is.
+/// What two fingers take hold of (milestone 1066): see [`Ui::scale_at`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleTarget {
+    /// The widget.
+    pub id: WidgetId,
+    /// Its whole box.
+    pub rect: Rect,
+    /// Whether it is an interactive viewport, which the shell zooms itself, rather than a widget
+    /// that is told ([`Widget::on_scale`]).
+    pub viewer: bool,
+}
+
+impl ScaleTarget {
+    /// `at`, in the coordinates of the widget.
+    pub fn local(&self, at: Point) -> Point {
+        Point::new(at.x - self.rect.x, at.y - self.rect.y)
+    }
+}
+
+/// A widget that hears the pointer's raw events (milestone 586), or takes two fingers (milestone
+/// 1066), where it is.
 #[derive(Clone, Copy)]
 struct PointerHearer {
     id: WidgetId,
@@ -624,6 +644,9 @@ struct PointerHearer {
     /// inside it, or drawn over it (milestone 1064).
     scrollables: usize,
     interactives: usize,
+    /// Which of the two it does.
+    hears: bool,
+    scales: bool,
 }
 
 /// The painted output of a repaint-boundary subtree, cached (see `paintcache.rs`) and
@@ -2788,9 +2811,40 @@ impl<Msg: Clone> Ui<Msg> {
         )
         .iter()
         .rev()
-        .filter(|heard| heard.seen.contains(point))
+        .filter(|heard| heard.hears && heard.seen.contains(point))
         .map(|heard| (heard.id, heard.whole))
         .collect()
+    }
+
+    /// What fingers at `points` take hold of (milestone 1066): the innermost widget that takes two
+    /// fingers, or interactive viewport, that all of them are on. One point answers for a
+    /// touchpad's pinch, which is made at the pointer.
+    pub fn scale_at(&self, points: &[Point]) -> Option<ScaleTarget> {
+        let behind = self.behind(*points.first()?);
+        let holds = |rect: &Rect| points.iter().all(|at| rect.contains(*at));
+        let viewer = on_top(&self.interactives, behind.interactives)
+            .iter()
+            .rposition(|(_, rect)| holds(rect))
+            .map(|at| behind.interactives + at);
+        let widget = on_top(&self.pointer_listeners, behind.pointer_listeners)
+            .iter()
+            .rev()
+            .find(|heard| heard.scales && holds(&heard.seen))
+            // A viewport recorded after the widget is inside it, or over it.
+            .filter(|heard| viewer.is_none_or(|at| at < heard.interactives));
+        match (widget, viewer) {
+            (Some(heard), _) => Some(ScaleTarget {
+                id: heard.id,
+                rect: heard.whole,
+                viewer: false,
+            }),
+            (None, Some(at)) => self.interactives.get(at).map(|(id, rect)| ScaleTarget {
+                id: *id,
+                rect: *rect,
+                viewer: true,
+            }),
+            (None, None) => None,
+        }
     }
 
     /// The widgets the mouse wheel at `point` is **offered to before anything scrolls or zooms**
@@ -2817,7 +2871,7 @@ impl<Msg: Clone> Ui<Msg> {
         on_top(&self.pointer_listeners, behind.pointer_listeners)
             .iter()
             .rev()
-            .filter(|heard| heard.seen.contains(point))
+            .filter(|heard| heard.hears && heard.seen.contains(point))
             .take_while(|heard| heard.scrollables >= scrolls && heard.interactives >= zooms)
             .map(|heard| (heard.id, heard.whole))
             .collect()
@@ -6770,14 +6824,18 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
             if let Some(role) = widget.title_bar_role() {
                 self.title_bar_regions.push((draw_rect, role));
             }
-            // A widget that hears the pointer's raw events (milestone 586).
-            if widget.pointer_listener() {
+            // A widget that hears the pointer's raw events (milestone 586), or takes two fingers
+            // (milestone 1066).
+            let (hears, scales) = (widget.pointer_listener(), widget.scales());
+            if hears || scales {
                 self.pointer_listeners.push(PointerHearer {
                     id,
                     seen: touch,
                     whole: draw_rect,
                     scrollables: self.scrollables.len(),
                     interactives: self.interactives.len(),
+                    hears,
+                    scales,
                 });
             }
             // A mode Back leaves first — a list in multi-select (milestone 786).

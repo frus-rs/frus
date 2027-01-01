@@ -604,7 +604,9 @@ pub use expandicon::ExpandIcon;
 /// SVG pictures, drawn as vector paths (the `svg` feature).
 #[cfg(feature = "svg")]
 pub use frus_svg::{Svg, SvgError, SvgHandle};
-pub use gesturedetector::{GestureDetector, PanAxis, PanEvent};
+pub use gesturedetector::{
+    GestureDetector, PanAxis, PanEvent, ScaleEnd, ScaleEvent, ScaleStart, ScaleUpdate,
+};
 pub use glass::{GlassSurface, GlassTheme, GLASS_BLUR_SIGMA};
 pub use grid::GridView;
 pub use gridtile::{GridTile, GridTileBar, GRID_TILE_BAR_HEIGHT, GRID_TILE_BAR_TWO_LINE_HEIGHT};
@@ -907,8 +909,8 @@ pub use twopane::TwoPane;
 pub use ui::{
     build_deferred, build_ui, build_ui_inspected, collect_ids, find_by_key, find_path,
     find_sheet_by_key, find_widget, focus_changes, reorder_siblings, reorderable_owners,
-    subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, Scrollable,
-    Scrollbar, ScrollbarTiming, Ui,
+    subtree_ids, FocusDirection, Focusable, KeepVisible, RowKeyOutcome, RowSlot, ScaleTarget,
+    Scrollable, Scrollbar, ScrollbarTiming, Ui,
 };
 pub use undo::{EditKind, EditSnapshot, UndoHistory, RUN_PAUSE};
 pub use visualdensity::VisualDensity;
