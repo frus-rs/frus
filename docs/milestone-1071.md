@@ -67,5 +67,4 @@ browser nor Android can do it.
 - iOS, whose pointer lock needs a Mac to try.
 - macOS and Wayland go through winit's lock and were not tried here, nor Firefox and Safari.
 - A captured touchpad on Android is read, and was not tried.
-- On Windows, a mouse that only says where it is, as through a remote desktop, captures and says no
-  movement: winit passes on the relative ones alone.
+- On Windows, a mouse that only says where it is, as through a remote desktop: see milestone 1072.

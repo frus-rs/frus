@@ -713,6 +713,8 @@ fn scene(playing: bool) -> PointerCapture<Msg> {
 - The person can always take the pointer back: by leaving the window, and in a browser with Escape.
   `on_change` is then told `false`. If `active` stays true, a click on the widget captures it again.
   A dialog opened over the widget also gives the pointer back, until it closes.
+- It works through a remote desktop to a Windows machine too, as long as the program that shows the far
+  screen moves the pointer when asked. Otherwise the movements stop at the edge of the screen.
 - A browser captures the mouse only after a click or a key in the page. On Android it takes Android 8,
   and a finger goes on as before. iOS refuses for now: `active` is told `false`, and a button held
   still sends its movements, up to the edge of the screen.
