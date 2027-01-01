@@ -163,6 +163,14 @@ any release may break.
 - **Compressed textures in a `GpuPass`** (J1067). frus opens its device with every family the GPU
   reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
   any thread, say which, and `first_of(&formats)` picks the one to load.
+- **A mouse on Android** (J1069). Every mouse, touchpad and pen was a finger there. A mouse now
+  hovers, its wheel scrolls, each of its buttons is heard, and its pointer takes the shape the widget
+  under it asks for. The wheel also turns a native view or a web page, and a pen hovers. The speed
+  of a drag let go of is read from when Android saw each movement, for fingers too.
+- **Fixed: on Android, Enter, Space and Tab on a keyboard have their names** (J1069): a shortcut
+  bound to one of them never answered.
+- **Fixed: on Android, an application with a web view could be reported as crashed when it closed**
+  (J1069).
 - **The other buttons of the mouse** (J1068). `GestureDetector::on_button_pan` drags with the right
   button, the middle one or any other, two at once if need be, and `on_button_tap` hears their
   click. A right click's menu waits for the button to lift where that button also drags.

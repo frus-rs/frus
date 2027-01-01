@@ -538,6 +538,8 @@ jni = "0.21"
 # The Java VM a texture surface's `android.view.Surface` is made in (milestone 793); already
 # in the tree through winit.
 ndk-context = "0.1"
+# The clock Android dates its input by (milestone 1069); already in the tree.
+libc = "0.2"
 
 # `dio`'s certificate test: a TLS server on a loopback port with a self-signed certificate.
 # The security key made for the passkeys' tests on Linux (milestone 1029). Both are already in the

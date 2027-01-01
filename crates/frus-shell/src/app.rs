@@ -69,9 +69,14 @@ use crate::gesture::{PointerEvent, PointerKind, PressRecognizer};
 #[cfg(debug_assertions)]
 mod devtools;
 
+/// Android's input, whose mouse winit takes for a finger (milestone 1069).
+#[cfg(android)]
+mod android_input;
 mod buttons;
 mod fingers;
 mod held_keys;
+#[cfg(any(android, test))]
+mod mouse_events;
 /// More windows than one (milestone 827).
 mod windows;
 use windows::sooner;
@@ -1244,6 +1249,9 @@ pub struct App<A: Application> {
     /// the turn before it began: the second is what a long press is decided against
     /// (milestone 769). See [`decide_hold`](Self::decide_hold).
     turn_began: Instant,
+    /// When the input being answered happened, where the platform says (milestone 1069): events
+    /// that waited for a frame are answered together, and did not happen together.
+    input_at: Option<Instant>,
     previous_turn_began: Instant,
     /// The form last shown to the platform's autofill service, as it was shown
     /// (milestone 512) — what a returned value is routed against, and what a value the
@@ -1317,6 +1325,9 @@ pub struct App<A: Application> {
     lifecycle: Lifecycle,
     #[cfg(android)]
     android_app: Option<winit::platform::android::activity::AndroidApp>,
+    /// What is read of the keyboard, the mouse and the fingers (milestone 1069).
+    #[cfg(android)]
+    android_input: Option<android_input::AndroidInput>,
     /// Is the software keyboard being asked for? It follows the text fields' focus.
     #[cfg(android)]
     soft_input_shown: bool,
@@ -1889,6 +1900,7 @@ impl<A: Application> App<A> {
             autofill_group: None,
             clock_origin: Instant::now(),
             turn_began: Instant::now(),
+            input_at: None,
             previous_turn_began: Instant::now(),
             task_arrivals: 0,
             image_landings: 0,
@@ -1912,6 +1924,8 @@ impl<A: Application> App<A> {
             lifecycle: Lifecycle::Detached,
             #[cfg(android)]
             android_app: None,
+            #[cfg(android)]
+            android_input: None,
             #[cfg(android)]
             soft_input_shown: false,
             #[cfg(android)]
@@ -2511,6 +2525,16 @@ impl<A: Application> App<A> {
                     }
                     continue;
                 }
+            }
+            // A wheel nothing in the view took scrolls what is around it (milestone 1069).
+            if name == crate::android_platform_view::WHEEL_EVENT {
+                let mut lines = data
+                    .split(' ')
+                    .filter_map(|lines| lines.parse::<f32>().ok());
+                if let (Some(right), Some(away)) = (lines.next(), lines.next()) {
+                    self.wheel((0.0 - right) * SCROLL_SPEED, away * SCROLL_SPEED, false);
+                }
+                continue;
             }
             let Some(widget) = self.platform_views.widget_of(view) else {
                 continue;
@@ -3582,6 +3606,7 @@ impl<A: Application> App<A> {
         &mut self,
         android_app: winit::platform::android::activity::AndroidApp,
     ) {
+        self.android_input = Some(android_input::AndroidInput::new(android_app.clone()));
         self.android_app = Some(android_app);
     }
 
@@ -4228,6 +4253,10 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
             flow = sooner(Some(flow), shell.idle_control_flow());
         });
         event_loop.set_control_flow(flow);
+        // And what was typed, touched and clicked, which wakes the loop when it must
+        // (milestone 1069).
+        #[cfg(android)]
+        self.read_android_input(event_loop);
     }
 
     fn window_event(
@@ -8131,6 +8160,9 @@ impl<A: Application> App<A> {
             window.set_cursor_visible(shown != UiCursor::None);
             window.set_cursor(cursor_icon(shown));
         }
+        // winit does nothing with it on Android.
+        #[cfg(android)]
+        self.show_android_pointer(shown);
         // Sub-region highlighting (milestone 208): the pointer's position is retained
         // while it hovers an interactive sub-region, that is, while cursor_icon answered.
         // A change repaints — the status hash includes hover_cursor — so the halo
@@ -10574,7 +10606,10 @@ impl<A: Application> App<A> {
         match self.win.gesture_clock {
             // The test driver's clock: the frames it has run, not the wall's.
             Some((now, start)) => now - start,
-            None => (Instant::now() - self.win.gesture_start).as_secs_f32(),
+            None => self
+                .input_now()
+                .saturating_duration_since(self.win.gesture_start)
+                .as_secs_f32(),
         }
     }
 
@@ -10601,6 +10636,11 @@ impl<A: Application> App<A> {
         now - then < DOUBLE_CLICK_TIME && (here.x - there.x).hypot(here.y - there.y) <= slop
     }
 
+    /// When what is being answered happened, as near as is known.
+    fn input_now(&self) -> Instant {
+        self.input_at.unwrap_or_else(Instant::now)
+    }
+
     /// Starts a fresh gesture: the history of the previous one must not leak into
     /// the next, or a flick left then right would fling the wrong way.
     ///
@@ -10611,7 +10651,7 @@ impl<A: Application> App<A> {
             .app
             .scroll_behavior()
             .velocity_tracker(&self.win.themes.displayed(&self.app));
-        self.win.gesture_start = Instant::now();
+        self.win.gesture_start = self.input_now();
         if let Some((now, start)) = self.win.gesture_clock.as_mut() {
             *start = *now;
         }

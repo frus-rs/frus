@@ -676,7 +676,10 @@ let map: GestureDetector<Msg> =
 - For a gesture of your own, a `Listener` hears the buttons it asks for with `.buttons(...)`, and the
   main one alone without it: `event.button` is the one that went down or up, `event.buttons` those
   still held, `event.modifiers` the keys held.
-- In a browser, the two side buttons also go back and forward in the page's history.
+- In a browser, the two side buttons also go back and forward in the page's history, and on Android
+  they are also the system's Back and Forward.
+- On Android, a mouse or a touchpad plugged into a tablet or a phone is a mouse as on a desktop: it
+  hovers, its wheel turns and its pointer takes the shape a widget asks for. A pen hovers too.
 
 ## Keys that are held
 

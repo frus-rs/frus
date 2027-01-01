@@ -344,6 +344,29 @@ pub(crate) fn touch(touch: &ViewTouch) {
     });
 }
 
+/// The event that gives a wheel back: nothing in the view scrolled with it. Its data is the lines
+/// to the right and away from the user, as [`wheel`] had them.
+pub(crate) const WHEEL_EVENT: &str = "frus.wheel";
+
+/// Hands a turn of the wheel to `view`, at a place in its own pixels (milestone 1069).
+pub(crate) fn wheel(view: i32, at: (f32, f32), right: f32, away: f32) {
+    with_class("a wheel", |env, class| {
+        env.call_static_method(
+            class,
+            "wheel",
+            "(IFFFF)V",
+            &[
+                JValue::Int(view),
+                JValue::Float(at.0),
+                JValue::Float(at.1),
+                JValue::Float(right),
+                JValue::Float(away),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
 /// The activity was resumed (`true`) or paused: the views hear it.
 pub(crate) fn lifecycle(resumed: bool) {
     if !matches!(HANDLE.get(), Some(Some(_))) {

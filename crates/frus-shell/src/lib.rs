@@ -1049,5 +1049,9 @@ pub fn run_android<A: Application>(app: A, android_app: AndroidApp) -> anyhow::R
     // one cut short is run again by the scheduler.
     headless::wait_for_running(std::time::Duration::from_secs(2));
     log::info!("the activity is gone: the process ends");
-    std::process::exit(code);
+    // Without the C++ libraries' own goodbyes, which `exit` would run on this thread while the
+    // others go on: a web view was drawing when the graphics driver took its state apart, and the
+    // system called it a crash (milestone 1069).
+    // SAFETY: it only ends the process.
+    unsafe { libc::_exit(code) }
 }
