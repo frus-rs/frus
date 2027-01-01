@@ -50,7 +50,7 @@ pollster.workspace = true
 # and a shader GLSL ES cannot express is refused with its reason before a pipeline is asked
 # for. The same naga wgpu builds for those backends; Apple's systems draw through Metal only.
 [target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
-naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
+naga = { version = "31", features = ["wgsl-in", "glsl-out"] }
 
 # Android (milestone 800): hardware buffers imported into Vulkan without a copy. The `ash`
 # wgpu's Vulkan backend is built on, already in every Android build.
