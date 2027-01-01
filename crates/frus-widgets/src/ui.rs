@@ -648,6 +648,7 @@ struct PointerHearer {
     hears: bool,
     scales: bool,
     buttons: crate::ButtonGestures,
+    captures: crate::CaptureRule,
 }
 
 /// A widget that hears the keys, with the focus stops it covers.
@@ -2927,6 +2928,39 @@ impl<Msg: Clone> Ui<Msg> {
     /// the secondary (milestone 1068).
     pub fn button_tap_at(&self, point: Point, button: crate::PointerButton) -> Option<WidgetId> {
         self.innermost_hearer(point, |buttons| buttons.taps.contains(button))
+    }
+
+    /// The innermost widget under `point` that takes the mouse while `button` is dragged, unless
+    /// one inside it is dragged with that button (milestone 1071).
+    pub fn capture_at(&self, point: Point, button: crate::PointerButton) -> Option<WidgetId> {
+        let behind = self.behind(point).pointer_listeners;
+        on_top(&self.pointer_listeners, behind)
+            .iter()
+            .rev()
+            .filter(|heard| heard.seen.contains(point))
+            .find(|heard| {
+                heard.captures.held.contains(button) || heard.buttons.pans.contains(button)
+            })
+            .filter(|heard| heard.captures.held.contains(button))
+            .map(|heard| heard.id)
+    }
+
+    /// The widget that takes the mouse now, and its whole box: the last one drawn, unless an
+    /// overlay covers its middle (milestone 1071).
+    pub fn active_capture(&self) -> Option<(WidgetId, Rect)> {
+        let (at, heard) = self
+            .pointer_listeners
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, heard)| heard.captures.active)?;
+        let middle = Point::new(
+            heard.seen.x + heard.seen.width / 2.0,
+            heard.seen.y + heard.seen.height / 2.0,
+        );
+        let shown = heard.seen.width > 0.0 && heard.seen.height > 0.0;
+        let covered = at < self.behind(middle).pointer_listeners;
+        (shown && !covered).then_some((heard.id, heard.whole))
     }
 
     fn innermost_hearer(
@@ -6955,10 +6989,13 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                 self.title_bar_regions.push((draw_rect, role));
             }
             // A widget that hears the pointer's raw events (milestone 586), or takes two fingers
-            // (milestone 1066), or another button of the mouse (milestone 1068).
+            // (milestone 1066), or another button of the mouse (milestone 1068), or the whole of
+            // it (milestone 1071).
             let (hears, scales) = (widget.pointer_listener(), widget.scales());
             let buttons = widget.button_gestures();
-            if hears || scales || buttons != crate::ButtonGestures::default() {
+            let captures = widget.pointer_capture();
+            let takes = !captures.is_empty() || buttons != crate::ButtonGestures::default();
+            if hears || scales || takes {
                 self.pointer_listeners.push(PointerHearer {
                     id,
                     seen: touch,
@@ -6968,6 +7005,7 @@ impl<'a, Msg: Clone + 'static> Builder<'a, Msg> {
                     hears,
                     scales,
                     buttons,
+                    captures,
                 });
             }
             // A mode Back leaves first — a list in multi-select (milestone 786).

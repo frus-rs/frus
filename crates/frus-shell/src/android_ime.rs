@@ -237,6 +237,11 @@ fn try_install(app: &AndroidApp) -> Result<Bridge, jni::errors::Error> {
             method("nativeEditorAction", "(I)V", native_editor_action as *mut _),
             method("nativeKey", "(IZII)Z", native_key as *mut _),
             method(
+                "nativePointerCaptured",
+                "(Z)V",
+                crate::pointer_lock::native_pointer_captured as *mut _,
+            ),
+            method(
                 "nativeTextBeforeCursor",
                 "(I)Ljava/lang/String;",
                 native_text_before as *mut _,

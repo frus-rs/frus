@@ -405,6 +405,38 @@ public final class FrusTextBridge extends View {
         return true;
     }
 
+    private static native void nativePointerCaptured(boolean on);
+
+    /**
+     * Has the window capture the mouse's pointer, or let go of it (milestone 1071). The window
+     * says so to every view in it, this one included.
+     *
+     * @return whether this Android can, which is since Android 8
+     */
+    public static boolean capturePointer(final boolean on) {
+        final FrusTextBridge view = instance;
+        if (Build.VERSION.SDK_INT < 26 || view == null) {
+            return false;
+        }
+        view.post(new Runnable() {
+            @Override
+            public void run() {
+                if (on) {
+                    view.requestPointerCapture();
+                } else {
+                    view.releasePointerCapture();
+                }
+            }
+        });
+        return true;
+    }
+
+    @Override
+    public void onPointerCaptureChange(boolean captured) {
+        super.onPointerCaptureChange(captured);
+        nativePointerCaptured(captured);
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
         // Whatever the focused field asked for. Composition and suggestions stay on

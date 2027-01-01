@@ -133,6 +133,8 @@ mod gesture;
 mod gpu_pass;
 mod headless;
 mod pinch;
+#[cfg(any(web, android))]
+mod pointer_lock;
 // Haptic feedback (milestone 777).
 pub mod haptics;
 #[cfg(any(web, test))]

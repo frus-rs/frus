@@ -137,6 +137,7 @@ mod motion;
 mod motionpatterns;
 mod mouseregion;
 mod opencontainer;
+mod pointercapture;
 mod presence;
 // Documented inside (`host.rs`): an outer doc comment here would make its links resolve from
 // this scope rather than from the module's.
@@ -725,6 +726,9 @@ pub use platformview::{
     set_platform_view_frame, AndroidView, PlatformView, PlatformViewCall, PlatformViewController,
     PlatformViewEvent, PlatformViewPlacement, PlatformViewSpec, UnsupportedView,
     ANDROID_VIEW_DEFAULT_HEIGHT, PLATFORM_VIEWS_SUPPORTED,
+};
+pub use pointercapture::{
+    CaptureEvent, CaptureRule, CapturedButton, CapturedMotion, PointerCapture,
 };
 pub use popover::MenuAnchor;
 pub use portal::{OverlayPortal, OverlayPresentation, Placement};

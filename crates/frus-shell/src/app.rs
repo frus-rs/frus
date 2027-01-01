@@ -26,7 +26,8 @@ use frus_widgets::{
 };
 use winit::application::ApplicationHandler;
 use winit::event::{
-    ElementState, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent,
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, StartCause, TouchPhase,
+    WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
@@ -73,6 +74,7 @@ mod devtools;
 #[cfg(android)]
 mod android_input;
 mod buttons;
+mod capture;
 mod fingers;
 mod held_keys;
 #[cfg(any(android, test))]
@@ -1580,6 +1582,8 @@ struct WindowState<A: Application> {
     captured: Vec<Captured>,
     /// The buttons of the mouse other than the main one (milestone 1068).
     buttons: buttons::Buttons,
+    /// The mouse taken by one widget (milestone 1071).
+    capture: capture::Capture,
     /// The keys held down (milestone 1068).
     keys: Vec<held_keys::HeldKey>,
     /// The fingers on the window (milestone 1066).
@@ -1753,6 +1757,7 @@ impl<A: Application> WindowState<A> {
             pointer_held: false,
             captured: Vec::new(),
             buttons: buttons::Buttons::default(),
+            capture: capture::Capture::default(),
             keys: Vec::new(),
             fingers: fingers::Fingers::default(),
             leaving_counter: 0,
@@ -3976,6 +3981,11 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
             // A WebGL context the browser takes away — a GPU process restarted, a tab that
             // was in the background under memory pressure — is asked back, and drawn again.
             crate::web_page::recover_lost_contexts(&window, self.context_restored.clone());
+            // And what the browser says of a captured pointer (milestone 1071).
+            crate::pointer_lock::listen(&window);
+            // winit keeps the movements of the mouse to itself while another element of the page
+            // has the focus, as the accessible button just clicked does.
+            event_loop.listen_device_events(winit::event_loop::DeviceEvents::Always);
             // The tab's icon: the application's, or the frus logo where the page has none.
             crate::web_icon::apply(&self.app.icon());
             self.win.build_dirty = true;
@@ -4162,6 +4172,16 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         self.request_redraw();
     }
 
+    /// The mouse itself moved: the only thing a captured one says (milestone 1071).
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
+            // A browser counts in pixels of the page, which winit makes the screen's; a system
+            // counts as the mouse does.
+            let scale = if cfg!(web) { self.total_scale() } else { 1.0 };
+            self.captured_mouse_moved(x as f32 / scale, y as f32 / scale);
+        }
+    }
+
     /// The loop has run out of events: dropped files are handed over now that every one
     /// of them has arrived, and files still held over the window are looked for where
     /// the system can say (milestone 695). The windows the application lists are opened and
@@ -4330,6 +4350,9 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         .unwrap_or(false);
                 if !focused {
                     self.let_go();
+                } else {
+                    // A widget that wants the mouse could not have it without the focus.
+                    self.sync_capture();
                 }
                 if !matches!(self.lifecycle, Lifecycle::Paused | Lifecycle::Detached) {
                     self.set_lifecycle(if focused {
@@ -5754,6 +5777,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // A screen that changed under a still pointer enters and leaves regions too,
                 // as the reference's mouse tracker does after every frame (milestone 583).
                 self.sync_regions(false);
+                self.sync_capture();
                 // A selection whose area scrolled under a still pointer reaches the words now
                 // under it (milestone 739).
                 self.follow_autoscrolled_selection();
@@ -7066,7 +7090,10 @@ impl<A: Application> App<A> {
     /// pixels, as winit counts them, positive up the page. Offered to the listeners under the
     /// pointer first (milestone 1064).
     fn wheel(&mut self, mut dx: f32, mut dy: f32, precise: bool) {
-        if self.wheel_kept(dx, dy, precise) || self.wheel_zoom(dy, precise) {
+        if self.capture_wheel(dx, dy, precise)
+            || self.wheel_kept(dx, dy, precise)
+            || self.wheel_zoom(dy, precise)
+        {
             return;
         }
         // With Shift, the wheel scrolls horizontally; where the system has not already said so.
@@ -7460,6 +7487,9 @@ impl<A: Application> App<A> {
     /// place a press, a movement and a release are routed, and so what a test drives. The
     /// regions the pointer is in are brought up to date after it (milestone 583).
     fn pointer_event(&mut self, event: PointerEvent) {
+        if self.capture_hears(&event) {
+            return;
+        }
         // The raw events first, against the frame the pointer is over: a listener hears the
         // press before anything it leads to rebuilds the tree (milestone 586).
         let finger = event.touch.then_some(1);
@@ -7474,6 +7504,8 @@ impl<A: Application> App<A> {
     /// The window lost the pointer and the keyboard, and hears no more of what was held.
     fn let_go(&mut self) {
         self.win.fingers.doubt();
+        self.end_capture(true);
+        self.win.capture.forget_buttons();
         self.drop_buttons();
         self.release_keys();
     }
@@ -8121,6 +8153,9 @@ impl<A: Application> App<A> {
     /// the innermost region the pointer is in that asks for one (milestone 583); otherwise
     /// the default.
     fn region_cursor(&self, requested: Option<UiCursor>) -> UiCursor {
+        if self.win.capture.locked() {
+            return UiCursor::None;
+        }
         requested
             .or_else(|| {
                 let point = self.win.hover.at()?;
@@ -16793,6 +16828,14 @@ pub mod testing {
             self.pointer_of(PointerKind::Move, at, false);
         }
 
+        /// The mouse moved by `x`, `y` while a
+        /// [`PointerCapture`](frus_widgets::PointerCapture) has it: there is no pointer to say
+        /// where (milestone 1071).
+        pub fn move_captured(&mut self, x: f32, y: f32) {
+            self.shell.captured_mouse_moved(x, y);
+            self.shell.flush_capture();
+        }
+
         /// The mouse button lifted at `at`.
         pub fn release_mouse(&mut self, at: Point) {
             self.pointer_of(PointerKind::Up, at, false);
@@ -17107,6 +17150,7 @@ pub mod testing {
                 &mut s.win.runtime,
             );
             s.sync_regions(false);
+            s.sync_capture();
             s.follow_autoscrolled_selection();
             // As the shell does after every frame: focus that vanished goes back, and a
             // widget that takes the focus on appearing takes it (milestone 605).

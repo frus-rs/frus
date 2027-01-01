@@ -124,6 +124,7 @@ impl<A: Application> App<A> {
         // Where the window is now that its events are all in (milestone 783).
         #[cfg(desktop)]
         self.note_window();
+        self.flush_capture();
         let mut wants = self.decide_hold();
         // A frame of decoration is owed: its deadline is set by the frame just drawn, after
         // the turn's start chose how long to wait, so the wait is chosen again (milestone 783).
