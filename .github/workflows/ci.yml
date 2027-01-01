@@ -409,7 +409,7 @@ jobs:
           cargo test -p frus-gpu
           cargo test -p frus-gpu --features warm-shaders --lib custom::
           cargo test -p frus-test --lib
-          cargo test -p frus-test --test clip --test multiline_scroll --test transforms
+          cargo test -p frus-test --test clip --test multiline_scroll --test transforms --test gpu_depth --test gpu_compressed
 
       - name: Goldens (required — the rasteriser is pinned, see the job comment)
         env:

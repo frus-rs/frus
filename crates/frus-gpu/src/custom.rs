@@ -1186,6 +1186,12 @@ pub struct GpuPassContext<'a> {
 }
 
 impl<'a> GpuPassContext<'a> {
+    /// **The compressed textures this GPU reads** (milestone 1067): which of its formats an
+    /// application's own textures may be in.
+    pub fn compression(&self) -> crate::TextureCompression {
+        crate::TextureCompression::of(self.device)
+    }
+
     /// **What this pass keeps between frames**: made by `init` the first time (or when a
     /// value of another type was kept), then the same value every frame after.
     ///

@@ -292,6 +292,7 @@ impl Renderer {
             }
         };
         log::info!("GPU adapter: {:?}", adapter.get_info());
+        crate::compression::opened(&device);
         let device_time = device_started.elapsed();
         let surface_started = web_time::Instant::now();
         // A lost device — a driver reset, a GPU removed — says so here; the renderer then
@@ -733,9 +734,11 @@ pub(crate) async fn request_device(
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("frus.device"),
         // The GPU's own clock where it has one, for the frame statistics
-        // (milestone 612). Nothing is asked of a device that has not.
-        required_features: adapter.features()
-            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE),
+        // (milestone 612), and the compressed textures it reads, for an application's own
+        // passes (milestone 1067). Nothing is asked of a device that has not.
+        required_features: crate::compression::wanted(adapter)
+            | adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE),
         required_limits,
         memory_hints: memory_hints(),
         ..Default::default()

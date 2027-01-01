@@ -160,6 +160,9 @@ any release may break.
   touchpad's scroll, with the distance, the place and the keys held, and answers whether the page
   around it still scrolls. A list inside it that can scroll comes first. On a Mac, Shift and the
   wheel scroll sideways again: the system already turns the wheel, and it was turned twice.
+- **Compressed textures in a `GpuPass`** (J1067). frus opens its device with every family the GPU
+  reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
+  any thread, say which, and `first_of(&formats)` picks the one to load.
 - **Two-finger gestures** (J1066). `GestureDetector::on_scale_start`, `on_scale_update` and
   `on_scale_end` hear two fingers that pinch, turn and carry: the scale, the rotation, the point
   between the fingers, and how fast they let go. `InteractiveViewer` zooms and moves under them. A

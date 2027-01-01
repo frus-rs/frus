@@ -280,6 +280,56 @@ The picture is composited like any other: clipped by a scrolling list's edges, f
 and transformed with the widgets around it. The "3D in a list" page of `crates/frus-shaders`
 turns a lit cube this way, one row of a scrolling list.
 
+### Compressed textures
+
+Map tiles and a scene's materials fill a GPU's memory quickly at four bytes a pixel. Every GPU
+reads some formats that are 4 to 8 times smaller, as they are, but never the same ones: desktops
+read BC, phones ETC2 and nearly always ASTC. frus opens its device with all those the GPU has.
+Keep your textures in two or three formats, and ask which one to load:
+
+```rust,no_run
+use frus::wgpu::{self, util::DeviceExt, AstcBlock, AstcChannel, TextureFormat};
+use frus::GpuPass;
+
+/// The best first, and one every GPU reads last.
+const TILES: [TextureFormat; 4] = [
+    TextureFormat::Bc7RgbaUnormSrgb,
+    TextureFormat::Astc { block: AstcBlock::B4x4, channel: AstcChannel::UnormSrgb },
+    TextureFormat::Etc2Rgba8UnormSrgb,
+    TextureFormat::Rgba8UnormSrgb,
+];
+# fn tile(_: TextureFormat) -> Vec<u8> { Vec::new() }
+
+let map: GpuPass = GpuPass::new(|ctx| {
+    let Some(format) = ctx.compression().first_of(&TILES) else { return };
+    let _texture = ctx.device.create_texture_with_data(
+        ctx.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("tile"),
+            size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &tile(format), // the file's blocks, not decoded
+    );
+});
+```
+
+- `frus::texture_compression()` says the same from any thread, so that the one that fetches the
+  tiles asks for the right files. It is `None` until the GPU is open, a moment after the first
+  window.
+- **Ask, and do not guess from the system.** One Windows PC reads BC only through Direct3D 12, and
+  all three families through Vulkan; a browser on it reads BC only.
+- The width and the height are multiples of the block's, 4 pixels for BC and ETC2. Mip levels
+  follow one another in the data, each in whole blocks.
+- frus reads no container (KTX2, DDS) and compresses nothing: it takes the blocks as your tools
+  wrote them.
+
 ## On every platform
 
 - **Windows, macOS, Linux, Android**: through Vulkan, Metal, Direct3D 12, or OpenGL ES where
