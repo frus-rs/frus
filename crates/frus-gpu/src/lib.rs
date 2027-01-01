@@ -23,6 +23,7 @@ pub use wgpu;
 
 mod batch;
 mod compositor;
+mod compression;
 mod custom;
 // External texture frames (milestone 793).
 mod external;
@@ -64,6 +65,7 @@ pub fn draw_calls(scene: &Scene) -> usize {
 }
 
 // The data types — geometry, colour, scene — come from the shared foundation.
+pub use compression::{texture_compression, TextureCompression};
 pub use custom::{
     GpuCallback, GpuPassContext, PassState, PassTargets, GPU_PASS_DEPTH_FORMAT, GPU_PASS_FORMAT,
 };

@@ -467,7 +467,8 @@ pub use frus_gpu::wgpu;
 /// A box the application draws on frus's GPU device itself (milestone 792), and what it
 /// draws with.
 pub use frus_gpu::{
-    GpuCallback, GpuPassContext, PassState, PassTargets, GPU_PASS_DEPTH_FORMAT, GPU_PASS_FORMAT,
+    texture_compression, GpuCallback, GpuPassContext, PassState, PassTargets, TextureCompression,
+    GPU_PASS_DEPTH_FORMAT, GPU_PASS_FORMAT,
 };
 pub use gpu_pass::GpuPass;
 pub use haptics::HapticsError;

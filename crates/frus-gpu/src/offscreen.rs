@@ -180,7 +180,7 @@ fn headless_device() -> Option<(wgpu::Device, wgpu::Queue, u32)> {
         crate::compositor::preferred_sample_count(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("frus.offscreen.device"),
-        required_features: wgpu::Features::empty(),
+        required_features: crate::compression::wanted(&adapter),
         required_limits: wgpu::Limits::downlevel_defaults(),
         memory_hints: wgpu::MemoryHints::default(),
         ..Default::default()
