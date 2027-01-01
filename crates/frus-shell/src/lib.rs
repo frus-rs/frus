@@ -27,6 +27,8 @@ mod a11y;
 mod a11y_android;
 #[cfg(any(web, test))]
 mod a11y_web;
+#[cfg(any(windows, test))]
+mod absolute_mouse;
 #[cfg(web)]
 mod address;
 /// Selecting aligned and cut texts through the shell (milestone 742).
@@ -876,6 +878,12 @@ pub fn run<A: Application>(mut app: A) -> anyhow::Result<()> {
     if window_system::x11_preferred() {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
+    }
+    // A mouse that says where it is, which winit takes for movements (milestone 1072).
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_msg_hook(absolute_mouse::hear);
     }
     let event_loop = builder.build()?;
     // Keep asking for frames while an animation runs; otherwise wait.

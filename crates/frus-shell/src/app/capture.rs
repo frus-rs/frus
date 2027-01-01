@@ -43,6 +43,9 @@ pub(super) struct Capture {
     /// Each movement comes twice, and this is the one whose double has not come yet.
     doubled: bool,
     single: Option<Point>,
+    /// Where a mouse that says so is (milestone 1072).
+    #[cfg(windows)]
+    places: crate::absolute_mouse::Track,
     /// How far the mouse went, not told yet.
     moved: Point,
     /// The system was asked to give the pointer back, and will say that it has.
@@ -292,6 +295,8 @@ impl<A: Application> App<A> {
     /// Tells how far the mouse went since the last time: once a turn of the loop, as a mouse says
     /// so up to eight thousand times a second.
     pub(super) fn flush_capture(&mut self) {
+        #[cfg(windows)]
+        self.read_places();
         let delta = std::mem::take(&mut self.win.capture.moved);
         let Some(id) = self.win.capture.held.as_ref().map(|held| held.id) else {
             return;
@@ -303,6 +308,33 @@ impl<A: Application> App<A> {
                 modifiers: self.key_modifiers(),
             };
             self.tell_capture(id, CaptureEvent::Move(motion));
+        }
+    }
+
+    /// The places of a mouse that says where it is, made into movements (milestone 1072).
+    #[cfg(windows)]
+    fn read_places(&mut self) {
+        use crate::absolute_mouse;
+        if !self.win.capture.locked() {
+            return;
+        }
+        let places = absolute_mouse::places();
+        if places.is_empty() {
+            return;
+        }
+        let scale = self.total_scale();
+        let capture = &mut self.win.capture;
+        for at in places {
+            let (x, y) = capture.places.read(at);
+            capture.moved(x as f32 / scale, y as f32 / scale);
+        }
+        let window = self.win.window.as_ref();
+        if let Some(area) = window.and_then(|window| absolute_mouse::window_area(window)) {
+            // winit holds it on one pixel, where it could not be sent.
+            absolute_mouse::keep_in(area);
+            if let Some(to) = capture.places.send(area, std::time::Instant::now()) {
+                absolute_mouse::put(to);
+            }
         }
     }
 
@@ -491,6 +523,11 @@ impl<A: Application> App<A> {
                 held = window.set_cursor_grab(CursorGrabMode::Confined);
             }
             (self.win.capture.doubled, self.win.capture.single) = (confined, None);
+            #[cfg(windows)]
+            if held.is_ok() {
+                let at = crate::absolute_mouse::capture();
+                self.win.capture.places = crate::absolute_mouse::Track::new(at);
+            }
             match held {
                 Ok(()) if cfg!(web) => Lock::Later,
                 Ok(()) => Lock::Now,
@@ -507,6 +544,10 @@ impl<A: Application> App<A> {
         // Wayland only takes a place for a pointer it holds, and Windows for one it does not.
         self.put_pointer(held);
         self.ask_unlock();
+        #[cfg(windows)]
+        if held.locked {
+            crate::absolute_mouse::release();
+        }
         self.put_pointer(held);
     }
 
