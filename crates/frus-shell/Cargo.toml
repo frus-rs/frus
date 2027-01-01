@@ -263,7 +263,7 @@ async-lock = { version = "3", optional = true }
 # ureq's default.
 # Held to 3.5.x: `dio` wraps its connector through ureq's `unversioned` API (milestone 873),
 # which may change in a minor release.
-ureq = { version = "~3.5", optional = true }
+ureq = { version = "~3.6", optional = true }
 # The TLS stack ureq uses (feature `net`): `dio` reads a handshake error to tell a refused
 # certificate from a broken connection (milestone 872). Already in the tree; no feature added.
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
