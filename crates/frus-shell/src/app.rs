@@ -16693,16 +16693,19 @@ pub mod testing {
         }
 
         /// What happened to one finger of several.
+        #[cfg(test)]
         pub(crate) fn finger(&mut self, id: u64, kind: PointerKind, at: Point) {
             self.shell.finger_event(id, kind, at);
         }
 
         /// The window loses the focus, as far as the fingers on it go.
+        #[cfg(test)]
         pub fn leave(&mut self) {
             self.shell.win.fingers.doubt();
         }
 
         /// A touchpad's own gesture.
+        #[cfg(test)]
         pub(in crate::app) fn pad(
             &mut self,
             gesture: crate::app::fingers::PadGesture,
@@ -16712,6 +16715,7 @@ pub mod testing {
         }
 
         /// Where the interactive viewports of the frame are.
+        #[cfg(test)]
         pub fn views(&self) -> Vec<frus_widgets::InteractiveView> {
             self.shell
                 .win
