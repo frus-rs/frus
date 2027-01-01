@@ -163,6 +163,23 @@ any release may break.
 - **Compressed textures in a `GpuPass`** (J1067). frus opens its device with every family the GPU
   reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
   any thread, say which, and `first_of(&formats)` picks the one to load.
+- **The other buttons of the mouse** (J1068). `GestureDetector::on_button_pan` drags with the right
+  button, the middle one or any other, two at once if need be, and `on_button_tap` hears their
+  click. A right click's menu waits for the button to lift where that button also drags.
+  `Listener::buttons` hears the presses and releases of the buttons it names; its events now carry
+  the button, those held and the modifier keys.
+- **Keys that come up** (J1068). `KeyboardListener::events` hears a key go down, repeat and come up,
+  by its place on the keyboard (`PhysicalKey`) and by what it writes. `frus::key_held`,
+  `keys_held` and `modifiers_held` say what is down now.
+- **Fixed: a shortcut on a bare key works when something other than a text field has the focus**
+  (J1068). The arrows bound by a `FocusableActionDetector`, or a letter heard by a
+  `KeyboardListener`, were lost as soon as it was focused.
+- **Fixed: of two `KeyboardListener`s one inside the other, the inner one is asked first** (J1068),
+  and the shortcuts at the top of what a `Responsive` shows are no longer lost.
+- **Fixed: on Android, the shortcuts of a keyboard with Ctrl, Shift, Alt or Meta work** (J1068).
+  Nothing said that these keys were held.
+- **Fixed: a key held while a window opens is not pressed in it** (J1068), on Windows and X11: Enter
+  on a button that opened a window could press a button there.
 - **Two-finger gestures** (J1066). `GestureDetector::on_scale_start`, `on_scale_update` and
   `on_scale_end` hear two fingers that pinch, turn and carry: the scale, the rotation, the point
   between the fingers, and how fast they let go. `InteractiveViewer` zooms and moves under them. A

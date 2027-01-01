@@ -571,7 +571,7 @@ A map or a scene zooms with the wheel, and the page around it must not scroll me
 `Listener` hears the wheel with `on_wheel`, and its answer says who gets it:
 
 ```rust
-use frus::{Container, Listener, WheelAnswer};
+use frus::{Container, Listener, EventAnswer};
 
 #[derive(Clone)]
 enum Msg {
@@ -582,9 +582,9 @@ let map: Listener<Msg> = Listener::new(Container::new().width(300.0).height(200.
     .on_wheel(|wheel| {
         // Zoom with Ctrl (Command on a Mac), and let the page scroll without it.
         if !wheel.modifiers.primary() {
-            return WheelAnswer::Pass;
+            return EventAnswer::Pass;
         }
-        WheelAnswer::KeepWith(Msg::Zoom {
+        EventAnswer::KeepWith(Msg::Zoom {
             by: (-wheel.delta.y / 400.0).exp(),
             x: wheel.local.x,
             y: wheel.local.y,
@@ -643,6 +643,78 @@ let photo: GestureDetector<Msg> =
   with Ctrl held, and on macOS from its turn too. A `Listener` that keeps the wheel has it first.
 - For a gesture of your own, a `Listener` hears every finger by itself: `event.pointer` is 0 for
   the mouse and 1, 2 and so on for the fingers.
+
+## The other buttons of the mouse
+
+`GestureDetector` is dragged with any button, each with a drag of its own. On a map, the main button
+carries and the right one turns:
+
+```rust
+use frus::{Container, GestureDetector, PanEvent, PointerButton};
+
+#[derive(Clone)]
+enum Msg {
+    Carry(PanEvent),
+    Turn(PanEvent),
+    Menu,
+    Reset,
+}
+
+let map: GestureDetector<Msg> =
+    GestureDetector::new(Container::new().width(300.0).height(300.0))
+        .on_button_pan(PointerButton::Primary, Msg::Carry)
+        .on_button_pan(PointerButton::Secondary, Msg::Turn)
+        .on_secondary_tap(Msg::Menu)
+        .on_button_tap(PointerButton::Middle, Msg::Reset);
+# let _ = map;
+```
+
+- A `PanEvent` is the start, with where the button went down, then each movement, then the end with
+  the speed it was let go at.
+- A right click opens its menu as the button goes down. Over something the right button drags, the
+  menu waits for the button to lift, and a drag opens none.
+- For a gesture of your own, a `Listener` hears the buttons it asks for with `.buttons(...)`, and the
+  main one alone without it: `event.button` is the one that went down or up, `event.buttons` those
+  still held, `event.modifiers` the keys held.
+- In a browser, the two side buttons also go back and forward in the page's history.
+
+## Keys that are held
+
+A shortcut needs a key to go down. Something that moves for as long as a key is held needs to know
+that it came up. `KeyboardListener::events` hears both:
+
+```rust
+use frus::{Container, EventAnswer, KeyEventKind, KeyboardListener, PhysicalKey};
+
+#[derive(Clone)]
+enum Msg {
+    Walk(bool),
+}
+
+let scene: KeyboardListener<Msg> =
+    KeyboardListener::events(Container::new().width(300.0).height(200.0), |event| {
+        if event.physical != Some(PhysicalKey::KeyW) {
+            return EventAnswer::Pass;
+        }
+        match event.kind {
+            KeyEventKind::Down => EventAnswer::KeepWith(Msg::Walk(true)),
+            KeyEventKind::Repeat => EventAnswer::Keep,
+            KeyEventKind::Up => EventAnswer::KeepWith(Msg::Walk(false)),
+        }
+    });
+# let _ = scene;
+```
+
+- `physical` is the key's place, whatever the layout writes there: `KeyW` is above `S` on every
+  keyboard, and types a `z` on a French one. `key` is what the layout writes, for a key that is meant
+  for its letter. Shift and Control by themselves have a `physical` and no `key`.
+- The listener hears the keys while the focus is inside it, or nowhere. Put a `Focus` in it when the
+  page has other things to focus. A letter typed in a focused text field is the field's.
+- The release comes to whoever heard the press, even if the focus has moved. When the window loses
+  the keyboard, every key held comes up.
+- To move at each frame, ask which keys are down: `frus::key_held(PhysicalKey::KeyW)`,
+  `frus::keys_held()` and `frus::modifiers_held()`, in `tick` for instance. Start the animation on
+  the press and end it when no key is held, so that nothing is drawn meanwhile.
 
 ## Keyboard shortcuts
 

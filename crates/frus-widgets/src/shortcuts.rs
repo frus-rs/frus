@@ -545,14 +545,21 @@ impl<Msg: Clone> FocusableActionDetector<Msg> {
     }
 }
 
+/// What a [`KeyboardListener`] does with a key that goes down, is held or comes up.
+pub type KeyEventHandler<Msg> = std::rc::Rc<dyn Fn(crate::KeyEvent) -> crate::EventAnswer<Msg>>;
+
 /// Hands **every keystroke** in its subtree to a closure — the reference's
 /// `KeyboardListener`, and the escape hatch for anything the tables above cannot say.
+///
+/// It hears the keys while the focus is inside it, or nowhere. One that types in a focused text
+/// field is the field's. [`on_key_event`](Self::on_key_event) hears the releases as well.
 pub struct KeyboardListener<Msg = crate::callback::Callback> {
     child: Vec<Box<dyn Widget<Msg>>>,
     /// Shared rather than borrowed: the interface the walk produces outlives the tree it
     /// was built from, so a closure it carries has to be owned.
     #[allow(clippy::type_complexity)]
-    on_key: std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>,
+    on_key: Option<std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>>,
+    on_event: Option<KeyEventHandler<Msg>>,
 }
 
 impl<Msg> KeyboardListener<Msg> {
@@ -564,8 +571,60 @@ impl<Msg> KeyboardListener<Msg> {
     ) -> Self {
         Self {
             child: vec![Box::new(child)],
-            on_key: std::rc::Rc::new(on_key),
+            on_key: Some(std::rc::Rc::new(on_key)),
+            on_event: None,
         }
+    }
+
+    /// Wraps `child`, calling `on_event` for each key that **goes down, is held or comes up**
+    /// (milestone 1068): for what lasts as long as the key does.
+    ///
+    /// The answer keeps the key or lets it carry on, as for the wheel: an `Option`, or an
+    /// [`EventAnswer`](crate::EventAnswer) to keep it with no message. A release goes to every
+    /// listener that heard the press, wherever the focus is by then, and nothing else hears it, so
+    /// its answer only brings a message. When the window loses the keyboard, each key held comes
+    /// up.
+    ///
+    /// ```
+    /// use frus_widgets::{
+    ///     Container, EventAnswer, KeyEventKind, KeyboardListener, PhysicalKey,
+    /// };
+    ///
+    /// #[derive(Clone)]
+    /// enum Msg { Walk(bool) }
+    ///
+    /// // The key above S, which is a Z on a French keyboard.
+    /// let _scene: KeyboardListener<Msg> =
+    ///     KeyboardListener::events(Container::new().width(300.0).height(200.0), |event| {
+    ///         match (event.physical, event.kind) {
+    ///             (Some(PhysicalKey::KeyW), KeyEventKind::Down) => EventAnswer::KeepWith(Msg::Walk(true)),
+    ///             (Some(PhysicalKey::KeyW), KeyEventKind::Repeat) => EventAnswer::Keep,
+    ///             (Some(PhysicalKey::KeyW), KeyEventKind::Up) => EventAnswer::KeepWith(Msg::Walk(false)),
+    ///             _ => EventAnswer::Pass,
+    ///         }
+    ///     });
+    /// ```
+    ///
+    /// Which keys are held at a given moment is [`key_held`](crate::key_held).
+    pub fn events<A: Into<crate::EventAnswer<Msg>>>(
+        child: impl Widget<Msg> + 'static,
+        on_event: impl Fn(crate::KeyEvent) -> A + 'static,
+    ) -> Self {
+        Self {
+            child: vec![Box::new(child)],
+            on_key: None,
+            on_event: Some(std::rc::Rc::new(move |event| on_event(event).into())),
+        }
+    }
+
+    /// Hears each key that goes down, is held or comes up, besides the keystrokes: see
+    /// [`events`](Self::events). It is asked first, and a key it keeps is no keystroke.
+    pub fn on_key_event<A: Into<crate::EventAnswer<Msg>>>(
+        mut self,
+        on_event: impl Fn(crate::KeyEvent) -> A + 'static,
+    ) -> Self {
+        self.on_event = Some(std::rc::Rc::new(move |event| on_event(event).into()));
+        self
     }
 }
 
@@ -593,7 +652,11 @@ impl<Msg: Clone> Widget<Msg> for KeyboardListener<Msg> {
     }
 
     fn on_keystroke(&self) -> Option<std::rc::Rc<dyn Fn(KeyStroke) -> Option<Msg>>> {
-        Some(std::rc::Rc::clone(&self.on_key))
+        self.on_key.clone()
+    }
+
+    fn on_key_event(&self) -> Option<KeyEventHandler<Msg>> {
+        self.on_event.clone()
     }
 }
 
@@ -941,5 +1004,68 @@ mod tests {
         let table = Widget::<()>::shortcut_bindings(&s);
         assert_eq!(table.len(), 1);
         assert_eq!(table[0].1, Intent("save-as"));
+    }
+
+    fn key(kind: crate::KeyEventKind, key: char) -> crate::KeyEvent {
+        crate::KeyEvent {
+            kind,
+            physical: None,
+            key: Some(ShortcutKey::Char(key)),
+            modifiers: crate::KeyModifiers::default(),
+        }
+    }
+
+    fn interface<M: Clone + 'static>(root: &dyn Widget<M>) -> crate::Ui<M> {
+        let size = frus_core::Size::new(200.0, 200.0);
+        crate::build_ui(root, size, &crate::Runtime::default(), &Theme::default())
+    }
+
+    /// A listener inside another is asked first, and one drawn later before one beside it,
+    /// whether the key is heard as an event or as a stroke.
+    #[test]
+    fn the_inner_listener_is_asked_first() {
+        use crate::{Container, EventAnswer, Flex, KeyEventKind};
+        let leaf = || Container::<u8>::new().width(10.0).height(10.0);
+        let listen = |child: Box<dyn Widget<u8>>, n: u8| {
+            KeyboardListener::events(child, move |_| EventAnswer::PassWith(n))
+        };
+        let first = listen(Box::new(listen(Box::new(leaf()), 1)), 2);
+        let last = KeyboardListener::new(listen(Box::new(leaf()), 3), |stroke| {
+            (stroke.key == ShortcutKey::Char('k')).then_some(4)
+        });
+        let root = listen(Box::new(Flex::column().child(first).child(last)), 5);
+        let ui = interface(&root);
+        let down = |letter| {
+            let event = key(KeyEventKind::Down, letter);
+            ui.key_event(event, event.stroke(), None)
+        };
+        let heard = down('a');
+        assert_eq!(heard.messages, [3, 1, 2, 5]);
+        assert!(!heard.kept);
+        // Each of them hears it come up.
+        let up = key(KeyEventKind::Up, 'a');
+        let released = heard.by.iter().map(|id| ui.key_released(up, *id));
+        assert_eq!(released.collect::<Vec<_>>(), [3, 1, 2, 5].map(Some));
+        // A stroke kept ends it, and the event asked before it is heard all the same.
+        let heard = down('k');
+        assert_eq!(
+            (heard.messages, heard.kept, heard.by.len()),
+            (vec![3, 4], true, 1)
+        );
+    }
+
+    /// The keyboard hooks of what a `Responsive` shows are its own.
+    #[test]
+    fn a_responsive_page_keeps_its_keys() {
+        let leaf = || crate::Container::<u8>::new().width(10.0).height(10.0);
+        let escape = KeyStroke::new(ShortcutKey::Escape);
+        let class = crate::SizeClass::Compact;
+        let bound = CallbackShortcuts::new(leaf()).bind(escape, 1);
+        let page = crate::Responsive::new(class).compact(bound);
+        assert_eq!(interface(&page).keystroke(escape, None), [1]);
+        let listener = KeyboardListener::events(leaf(), |_| Some(2));
+        let page = crate::Responsive::new(class).compact(listener);
+        let event = key(crate::KeyEventKind::Down, 'a');
+        assert_eq!(interface(&page).key_event(event, None, None).messages, [2]);
     }
 }

@@ -69,7 +69,9 @@ use crate::gesture::{PointerEvent, PointerKind, PressRecognizer};
 #[cfg(debug_assertions)]
 mod devtools;
 
+mod buttons;
 mod fingers;
+mod held_keys;
 /// More windows than one (milestone 827).
 mod windows;
 use windows::sooner;
@@ -613,6 +615,27 @@ fn fling_velocity(estimate: VelocityEstimate, slop: f32) -> (f32, f32) {
         gate(estimate.velocity.x, estimate.offset.0),
         gate(estimate.velocity.y, estimate.offset.1),
     )
+}
+
+/// `velocity`, no faster than a finger can throw: the reference's `kMaxFlingVelocity`.
+fn thrown(velocity: Point) -> Point {
+    let speed = velocity.x.hypot(velocity.y);
+    if speed <= MAX_PAN_VELOCITY {
+        return velocity;
+    }
+    let k = MAX_PAN_VELOCITY / speed;
+    Point::new(velocity.x * k, velocity.y * k)
+}
+
+/// A widget that hears a pointer until it lifts (milestone 586).
+struct Captured {
+    /// 0 for the mouse, and the finger's number.
+    pointer: u32,
+    /// The button that went down in it.
+    button: frus_widgets::PointerButton,
+    id: WidgetId,
+    /// Its box then.
+    rect: Rect,
 }
 
 /// The elastic overshoot allowed past the scroll bounds, in px — the rubber band.
@@ -1543,7 +1566,11 @@ struct WindowState<A: Application> {
     pointer_held: bool,
     /// The widgets hearing the pointers' raw events, with the pointer that went down in each and
     /// its box then: they hear it until it lifts, wherever it goes (milestone 586).
-    captured: Vec<(u32, WidgetId, Rect)>,
+    captured: Vec<Captured>,
+    /// The buttons of the mouse other than the main one (milestone 1068).
+    buttons: buttons::Buttons,
+    /// The keys held down (milestone 1068).
+    keys: Vec<held_keys::HeldKey>,
     /// The fingers on the window (milestone 1066).
     fingers: fingers::Fingers,
     /// A counter for the keys of leaving events, which fade out.
@@ -1714,6 +1741,8 @@ impl<A: Application> WindowState<A> {
             entered: Vec::new(),
             pointer_held: false,
             captured: Vec::new(),
+            buttons: buttons::Buttons::default(),
+            keys: Vec::new(),
             fingers: fingers::Fingers::default(),
             leaving_counter: 0,
             pending_focus: Vec::new(),
@@ -3670,7 +3699,14 @@ impl<A: Application> App<A> {
     /// The modifier keys held now. Alt alone shows the menus' mnemonics (milestone 1008):
     /// the interface is built again when it is pressed or let go, if a menu has one.
     fn modifiers_changed(&mut self, ctrl: bool, shift: bool, alt: bool, meta: bool) {
+        #[cfg(web)]
+        let command_up = self.meta && !meta;
         (self.ctrl, self.shift, self.alt, self.meta) = (ctrl, shift, alt, meta);
+        frus_widgets::__set_modifiers_held(self.key_modifiers());
+        #[cfg(web)]
+        if command_up {
+            self.release_keys_of_command();
+        }
         let shown = alt && !ctrl && !meta && !self.keyboard().is_apple();
         if shown != frus_widgets::mnemonics_shown() {
             frus_widgets::set_mnemonics_shown(shown);
@@ -4052,7 +4088,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
     /// back, without replaying `init` — see `started`. Harmless on desktop, where the
     /// event never fires.
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.win.fingers.doubt();
+        self.let_go();
         // Background: the surface is lost, so the app moves to `Paused`.
         self.set_lifecycle(Lifecycle::Paused);
         // Under `frus run`, this is how a restart begins on Android: the states are kept.
@@ -4249,6 +4285,12 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 // the page keeps it (milestone 711). Only the page losing it is the window's.
                 // On Windows the focus goes to a native view's window, inside frus's own: the
                 // window is still the one in use (milestone 802).
+                //
+                // The keys are another matter: once the focus is anywhere else, nothing says
+                // that one held came up (milestone 1068).
+                if !focused {
+                    self.release_keys();
+                }
                 #[cfg(windows)]
                 let focused = focused || self.focus_in_hosted_view();
                 #[cfg(web)]
@@ -4258,7 +4300,7 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                         .and_then(|document| document.has_focus().ok())
                         .unwrap_or(false);
                 if !focused {
-                    self.win.fingers.doubt();
+                    self.let_go();
                 }
                 if !matches!(self.lifecycle, Lifecycle::Paused | Lifecycle::Detached) {
                     self.set_lifecycle(if focused {
@@ -4464,15 +4506,33 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
                 },
             ),
 
-            // A right-click on a text field opens its selection bar (milestone 568), which is
-            // the desktop's context menu for the four things it holds.
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.context_click(),
+            // The other buttons (milestone 1068). A right-click on a text field opens its
+            // selection bar (milestone 568), which is the desktop's context menu for the four
+            // things it holds.
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(button) = buttons::button_of(button) {
+                    let down = state == ElementState::Pressed;
+                    #[cfg(any(windows, web))]
+                    if down {
+                        self.release_hosted_focus();
+                    }
+                    self.other_button(button, down);
+                }
+            }
 
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            // A key already held when the window takes the focus is pressed for it by winit: it was
+            // pressed for another window, whose button it has perhaps just clicked.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } if event.state == ElementState::Pressed => {}
+
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                self.key_up(event.physical_key, &event.logical_key);
+            }
+
+            WindowEvent::KeyboardInput { event, .. } => {
                 self.key_down(&KeyDown::from(&event), Some(event_loop));
                 // And the element hears at once where the key left the field: a letter the
                 // browser types straight after an arrow goes in at the element's caret, and
@@ -6875,6 +6935,13 @@ impl<A: Application> App<A> {
     /// shell's own handling of a key: what a test's driver and the debugging tools press.
     #[cfg(any(test, feature = "testing", debug_assertions))]
     fn press_stroke(&mut self, stroke: frus_widgets::KeyStroke) {
+        let (place, logical) = self.stroke_down(stroke);
+        self.key_up(place, &logical);
+    }
+
+    /// The key of a stroke going down, and not up yet: which one it is.
+    #[cfg(any(test, feature = "testing", debug_assertions))]
+    fn stroke_down(&mut self, stroke: frus_widgets::KeyStroke) -> (PhysicalKey, WinitKey) {
         use frus_widgets::ShortcutKey as K;
         let named = |key| (WinitKey::Named(key), None);
         let (logical_key, text) = match stroke.key {
@@ -6955,7 +7022,7 @@ impl<A: Application> App<A> {
             (stroke.ctrl, stroke.shift, stroke.alt, stroke.meta);
         self.key_down(
             &KeyDown {
-                logical_key,
+                logical_key: logical_key.clone(),
                 physical_key,
                 text,
                 repeat: false,
@@ -6963,6 +7030,7 @@ impl<A: Application> App<A> {
             None,
         );
         (self.ctrl, self.shift, self.alt, self.meta) = held;
+        (physical_key, logical_key)
     }
 
     /// The wheel turned over the window, or a touchpad scrolled: by `dx` and `dy` logical
@@ -7365,9 +7433,20 @@ impl<A: Application> App<A> {
     fn pointer_event(&mut self, event: PointerEvent) {
         // The raw events first, against the frame the pointer is over: a listener hears the
         // press before anything it leads to rebuilds the tree (milestone 586).
-        let pointer = u32::from(event.touch);
-        self.route_listeners(event.kind, event.touch, pointer, event.position);
+        let finger = event.touch.then_some(1);
+        let primary = frus_widgets::PointerButton::Primary;
+        self.route_listeners(event.kind, finger, primary, event.position);
         self.follow_pointer(event);
+        if !event.touch && event.kind == PointerKind::Move {
+            self.drag_buttons(event.position);
+        }
+    }
+
+    /// The window lost the pointer and the keyboard, and hears no more of what was held.
+    fn let_go(&mut self) {
+        self.win.fingers.doubt();
+        self.drop_buttons();
+        self.release_keys();
     }
 
     /// What the one pointer that has the window's press does with an event: a tap, a scroll, a
@@ -7835,15 +7914,28 @@ impl<A: Application> App<A> {
     /// Hands one raw pointer event to the widgets that hear them (milestone 586): a press to
     /// every one under the pointer, the innermost first, which then hear that pointer until
     /// it lifts, wherever it goes; a mouse moving with nothing held, to those under it.
-    fn route_listeners(&mut self, kind: PointerKind, touch: bool, pointer: u32, at: Point) {
-        use frus_widgets::ListenerEventKind as Raw;
-        let captured = |captured: &Vec<(u32, WidgetId, Rect)>, raw: Raw| {
-            captured
-                .iter()
-                .filter(|(by, _, _)| *by == pointer)
-                .map(|(_, id, rect)| (*id, *rect, raw))
-                .collect::<Vec<_>>()
+    ///
+    /// `finger` is the number of the finger, `None` for the mouse. Each `button` of the mouse is
+    /// pressed and followed by itself (milestone 1068): those that hear it, and no others.
+    fn route_listeners(
+        &mut self,
+        kind: PointerKind,
+        finger: Option<u32>,
+        button: frus_widgets::PointerButton,
+        at: Point,
+    ) {
+        use frus_widgets::{ListenerEventKind as Raw, PointerButton, PointerButtons};
+        let (touch, pointer) = (finger.is_some(), finger.unwrap_or(0));
+        let main = button == PointerButton::Primary;
+        // The buttons once this has happened.
+        let buttons = match (touch, kind) {
+            (true, PointerKind::Down | PointerKind::Move) => PointerButtons::PRIMARY,
+            (true, _) => PointerButtons::NONE,
+            (false, PointerKind::Down) if main => self.buttons_held(true),
+            (false, PointerKind::Up | PointerKind::Cancel) if main => self.buttons_held(false),
+            (false, _) => self.buttons_held(self.win.pointer_held),
         };
+        let pressed = |heard: &Captured| heard.pointer == pointer && heard.button == button;
         let heard: Vec<(WidgetId, Rect, Raw)> = match kind {
             PointerKind::Down => {
                 let hearing = self
@@ -7852,35 +7944,63 @@ impl<A: Application> App<A> {
                     .as_ref()
                     .map(|ui| ui.pointer_listeners_at(at))
                     .unwrap_or_default();
-                self.win.captured.retain(|(by, _, _)| *by != pointer);
-                self.win
-                    .captured
-                    .extend(hearing.into_iter().map(|(id, rect)| (pointer, id, rect)));
-                captured(&self.win.captured, Raw::Down)
+                let hearing: Vec<_> = hearing
+                    .into_iter()
+                    .filter(|(id, _)| {
+                        frame_widget(&self.win.tree, &self.win.ui, *id)
+                            .is_some_and(|widget| widget.pointer_buttons().contains(button))
+                    })
+                    .collect();
+                self.win.captured.retain(|heard| !pressed(heard));
+                for (id, rect) in &hearing {
+                    self.win.captured.push(Captured {
+                        pointer,
+                        button,
+                        id: *id,
+                        rect: *rect,
+                    });
+                }
+                hearing
+                    .into_iter()
+                    .map(|(id, rect)| (id, rect, Raw::Down))
+                    .collect()
             }
-            PointerKind::Move if touch || self.win.pointer_held => {
-                captured(&self.win.captured, Raw::Move)
+            PointerKind::Move => {
+                // Once for each, whatever buttons it hears held.
+                let mut heard: Vec<(WidgetId, Rect, Raw)> = Vec::new();
+                for of in self.win.captured.iter().filter(|of| of.pointer == pointer) {
+                    if !heard.iter().any(|(id, _, _)| *id == of.id) {
+                        heard.push((of.id, of.rect, Raw::Move));
+                    }
+                }
+                // The main button held is a drag, whatever is under it. Another is only so for
+                // those that hear it.
+                if !touch && !self.win.pointer_held {
+                    let under = self.win.ui.as_ref().map(|ui| ui.pointer_listeners_at(at));
+                    for (id, rect) in under.unwrap_or_default() {
+                        if !heard.iter().any(|(other, _, _)| *other == id) {
+                            heard.push((id, rect, Raw::Hover));
+                        }
+                    }
+                }
+                heard
             }
-            PointerKind::Move => self
-                .win
-                .ui
-                .as_ref()
-                .map(|ui| ui.pointer_listeners_at(at))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, rect)| (id, rect, Raw::Hover))
-                .collect(),
             PointerKind::Up | PointerKind::Cancel => {
                 let raw = if kind == PointerKind::Up {
                     Raw::Up
                 } else {
                     Raw::Cancel
                 };
-                let heard = captured(&self.win.captured, raw);
-                self.win.captured.retain(|(by, _, _)| *by != pointer);
+                let captured = self.win.captured.iter();
+                let heard = captured
+                    .filter(|heard| pressed(heard))
+                    .map(|heard| (heard.id, heard.rect, raw))
+                    .collect();
+                self.win.captured.retain(|heard| !pressed(heard));
                 heard
             }
         };
+        let modifiers = self.key_modifiers();
         let messages: Vec<A::Message> = heard
             .into_iter()
             .flat_map(|(id, rect, kind)| {
@@ -7889,6 +8009,9 @@ impl<A: Application> App<A> {
                     local: Point::new(at.x - rect.x, at.y - rect.y),
                     touch,
                     pointer,
+                    button: (!matches!(kind, Raw::Move | Raw::Hover)).then_some(button),
+                    buttons,
+                    modifiers,
                 };
                 frame_widget(&self.win.tree, &self.win.ui, id)
                     .map(|widget| widget.on_pointer_event(event))
@@ -9016,14 +9139,7 @@ impl<A: Application> App<A> {
         {
             let velocity = self.fling_velocity(self.gesture_estimate());
             let velocity = mask_pan(*axis, Point::new(velocity.0, velocity.1));
-            // No faster than a finger can throw: the reference's `kMaxFlingVelocity`.
-            let speed = velocity.x.hypot(velocity.y);
-            let velocity = if speed > MAX_PAN_VELOCITY {
-                let k = MAX_PAN_VELOCITY / speed;
-                Point::new(velocity.x * k, velocity.y * k)
-            } else {
-                velocity
-            };
+            let velocity = thrown(velocity);
             self.send_pan(*id, frus_widgets::PanEvent::End { velocity });
         }
         // A pan fling: the momentum launches the content, which `advance_interactive`
@@ -11356,6 +11472,8 @@ impl<A: Application> App<A> {
         // undone when they arrived (milestone 711).
         #[cfg(web)]
         self.drain_web_editing();
+        // Held from now on, whoever it is for, until it comes up (milestone 1068).
+        let repeat = self.hold_key(event) || event.repeat;
         // The **system** back — Android's button or gesture, the browser's back
         // key: it closes the topmost overlay, else pops a screen, else quits.
         //
@@ -11402,7 +11520,8 @@ impl<A: Application> App<A> {
         //
         // A stroke with no Ctrl, Alt or Meta goes to a focused field first: a
         // binding on a bare letter would otherwise make every field under it
-        // impossible to type in.
+        // impossible to type in. A field, and not anything that has the focus (milestone
+        // 1068): what has it may well be what the key is bound for.
         //
         // A binding can also name one of the framework's own editing intents — Copy, Paste,
         // Undo… — which the focused field or a selection area then performs, or
@@ -11410,30 +11529,31 @@ impl<A: Application> App<A> {
         // binding took gets the default editing table's meaning.
         let stroke = self.keystroke(event);
         let mut editing = None;
-        if let Some(stroke) = stroke {
-            let typing = !stroke.is_command() && self.win.runtime.input.focused.is_some();
-            if !typing {
+        let in_field = self.win.runtime.input.focused.is_some_and(|id| {
+            frame_widget(&self.win.tree, &self.win.ui, id).is_some_and(is_text_field)
+        });
+        let typing = in_field && !stroke.is_some_and(|stroke| stroke.is_command());
+        if !typing {
+            let (kept, mut messages) = self.offer_key(event, repeat, stroke);
+            let mut taken = kept;
+            if let (Some(stroke), false) = (stroke, kept) {
                 let keyboard = self.keyboard();
-                let (msgs, intent) = self
+                let (bound, intent) = self
                     .win
                     .ui
                     .as_ref()
-                    .map(|ui| {
-                        ui.resolve_keystroke(stroke, self.win.runtime.input.focused, keyboard)
-                    })
+                    .map(|ui| ui.resolve_bindings(stroke, self.win.runtime.input.focused, keyboard))
                     .unwrap_or_default();
-                if !msgs.is_empty() {
-                    for msg in msgs {
-                        self.dispatch(msg);
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                match intent {
-                    Some(Intent::DO_NOTHING) => return,
-                    Some(intent) if intent.is_editing() => editing = Some(intent),
-                    _ => {}
-                }
+                taken = !bound.is_empty() || intent == Some(Intent::DO_NOTHING);
+                messages.extend(bound);
+                editing = intent.filter(|intent| intent.is_editing());
+            }
+            for message in messages {
+                self.dispatch(message);
+                self.request_redraw();
+            }
+            if taken {
+                return;
             }
         }
         let editing = editing.or_else(|| self.default_editing(stroke));
@@ -16596,8 +16716,30 @@ pub mod testing {
 
         /// A click of the secondary mouse button at `at`.
         pub fn secondary_click(&mut self, at: Point) {
-            self.pointer_of(PointerKind::Move, at, false);
-            self.shell.context_click();
+            self.press_button(frus_widgets::PointerButton::Secondary, at);
+            self.release_button(frus_widgets::PointerButton::Secondary, at);
+        }
+
+        /// A button of the mouse down at `at` (milestone 1068). It moves with
+        /// [`move_mouse`](Self::move_mouse), like the main one.
+        pub fn press_button(&mut self, button: frus_widgets::PointerButton, at: Point) {
+            self.button(button, at, true);
+        }
+
+        /// That button lifted at `at`.
+        pub fn release_button(&mut self, button: frus_widgets::PointerButton, at: Point) {
+            self.button(button, at, false);
+        }
+
+        fn button(&mut self, button: frus_widgets::PointerButton, at: Point, down: bool) {
+            if self.shell.win.cursor != at {
+                self.pointer_of(PointerKind::Move, at, false);
+            }
+            match (button, down) {
+                (frus_widgets::PointerButton::Primary, true) => self.press_mouse(at),
+                (frus_widgets::PointerButton::Primary, false) => self.release_mouse(at),
+                _ => self.shell.other_button(button, down),
+            }
         }
 
         /// A mouse button down at `at` — a pointer that hovers, which is not a finger: nothing is
@@ -16676,6 +16818,17 @@ pub mod testing {
             self.shell.press_stroke(stroke);
         }
 
+        /// A key pressed and **kept down** (milestone 1068): pressed again, it is the keyboard
+        /// repeating it. [`release_key`](Self::release_key) lets it up.
+        pub fn hold_key(&mut self, stroke: frus_widgets::KeyStroke) {
+            self.shell.stroke_down(stroke);
+        }
+
+        /// A key held comes up, if it was held.
+        pub fn release_key(&mut self, key: frus_widgets::ShortcutKey) {
+            self.shell.release_stroke(key);
+        }
+
         /// A turn of the mouse wheel at `at`: `dy` logical pixels, positive up the page, as a
         /// wheel notch scrolls (milestone 858).
         pub fn wheel(&mut self, at: Point, dy: f32) {
@@ -16698,10 +16851,16 @@ pub mod testing {
             self.shell.finger_event(id, kind, at);
         }
 
-        /// The window loses the focus, as far as the fingers on it go.
+        /// The window loses the focus, as far as what is held on it goes.
         #[cfg(test)]
         pub fn leave(&mut self) {
-            self.shell.win.fingers.doubt();
+            self.shell.let_go();
+        }
+
+        /// The shell itself, for a key no stroke writes.
+        #[cfg(test)]
+        pub(in crate::app) fn shell_mut(&mut self) -> &mut App<A> {
+            &mut self.shell
         }
 
         /// A touchpad's own gesture.

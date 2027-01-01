@@ -140,7 +140,12 @@ impl<A: Application> App<A> {
                 finger.pointer
             }
         };
-        self.route_listeners(kind, true, pointer, at);
+        self.route_listeners(
+            kind,
+            Some(pointer),
+            frus_widgets::PointerButton::Primary,
+            at,
+        );
         match kind {
             PointerKind::Down => self.finger_down(id, at),
             PointerKind::Move => self.finger_moved(id, at),

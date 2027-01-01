@@ -713,6 +713,12 @@ pub trait Widget<Msg = crate::callback::Callback> {
         None
     }
 
+    /// Every key that goes down, is held or comes up in this subtree, handed to a closure
+    /// (milestone 1068) — see [`KeyboardListener::on_key_event`](crate::KeyboardListener::on_key_event).
+    fn on_key_event(&self) -> Option<crate::shortcuts::KeyEventHandler<Msg>> {
+        None
+    }
+
     /// The keys this **focus stop** answers itself while it has the focus, the frame keeping
     /// the closure (milestone 855): what a row of a virtualised list — built for one frame
     /// and let go — uses to take the arrows, Home, End and letters, and to send the focus
@@ -2311,6 +2317,12 @@ pub trait Widget<Msg = crate::callback::Callback> {
         false
     }
 
+    /// The buttons of the mouse a [`pointer_listener`](Self::pointer_listener) hears (milestone
+    /// 1068): the main one alone unless it says otherwise.
+    fn pointer_buttons(&self) -> crate::PointerButtons {
+        crate::PointerButtons::PRIMARY
+    }
+
     /// The messages for one raw event of the pointer, on a widget that is a
     /// [`pointer_listener`](Self::pointer_listener). Several, when listeners wrap each other at
     /// the same place.
@@ -2359,6 +2371,24 @@ pub trait Widget<Msg = crate::callback::Callback> {
 
     /// Message for one moment of a two-finger gesture on a widget that [`scales`](Self::scales).
     fn on_scale(&self, _event: crate::ScaleEvent) -> Option<Msg> {
+        None
+    }
+
+    /// The buttons of the mouse, other than the main one, this widget is clicked or dragged with
+    /// (milestone 1068), which the shell then reports through
+    /// [`on_button_tap`](Self::on_button_tap) and [`on_button_pan`](Self::on_button_pan).
+    fn button_gestures(&self) -> crate::ButtonGestures {
+        crate::ButtonGestures::default()
+    }
+
+    /// Message for a click of `button`, one of the [`button_gestures`](Self::button_gestures).
+    fn on_button_tap(&self, _button: crate::PointerButton) -> Option<Msg> {
+        None
+    }
+
+    /// Message for one moment of a drag with `button`, one of the
+    /// [`button_gestures`](Self::button_gestures).
+    fn on_button_pan(&self, _button: crate::PointerButton, _event: crate::PanEvent) -> Option<Msg> {
         None
     }
 
@@ -2683,6 +2713,10 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
         &self,
     ) -> Option<std::rc::Rc<dyn Fn(crate::shortcuts::KeyStroke) -> Option<Msg>>> {
         (**self).on_keystroke()
+    }
+
+    fn on_key_event(&self) -> Option<crate::shortcuts::KeyEventHandler<Msg>> {
+        (**self).on_key_event()
     }
 
     fn on_row_key(&self) -> Option<crate::rowkeys::RowKeyHandler<Msg>> {
@@ -3167,6 +3201,18 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn pointer_listener(&self) -> bool {
         (**self).pointer_listener()
+    }
+    fn pointer_buttons(&self) -> crate::PointerButtons {
+        (**self).pointer_buttons()
+    }
+    fn button_gestures(&self) -> crate::ButtonGestures {
+        (**self).button_gestures()
+    }
+    fn on_button_tap(&self, button: crate::PointerButton) -> Option<Msg> {
+        (**self).on_button_tap(button)
+    }
+    fn on_button_pan(&self, button: crate::PointerButton, event: crate::PanEvent) -> Option<Msg> {
+        (**self).on_button_pan(button, event)
     }
     fn on_pointer_event(&self, event: crate::ListenerEvent) -> Vec<Msg> {
         (**self).on_pointer_event(event)
