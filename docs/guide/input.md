@@ -681,6 +681,42 @@ let map: GestureDetector<Msg> =
 - On Android, a mouse or a touchpad plugged into a tablet or a phone is a mouse as on a desktop: it
   hovers, its wheel turns and its pointer takes the shape a widget asks for. A pen hovers too.
 
+## The mouse taken whole
+
+To turn a 3D camera, a mouse must go on moving when its pointer would have met the edge of the
+screen. `PointerCapture` hides the pointer and says how far the mouse itself went:
+
+```rust
+use frus::{Container, PointerButton, PointerCapture};
+
+#[derive(Clone)]
+enum Msg {
+    Turn { x: f32, y: f32 },
+    Playing(bool),
+}
+
+fn scene(playing: bool) -> PointerCapture<Msg> {
+    PointerCapture::new(Container::new().width(300.0).height(200.0))
+        // A first-person view: for as long as the application says so.
+        .active(playing)
+        // An orbiting camera: while the right button is dragged.
+        .while_held(PointerButton::Secondary)
+        .on_move(|motion| Msg::Turn { x: motion.delta.x, y: motion.delta.y })
+        .on_change(Msg::Playing)
+}
+```
+
+- `while_held` starts once the mouse has moved a few pixels, so a right click still opens its menu. The
+  pointer comes back where it was.
+- While the mouse is captured, its buttons go to `on_button` and its wheel to `on_wheel`, and nothing
+  else on the screen hears them. The keys go on as before: give a way out of `active` with one.
+- The person can always take the pointer back: by leaving the window, and in a browser with Escape.
+  `on_change` is then told `false`. If `active` stays true, a click on the widget captures it again.
+  A dialog opened over the widget also gives the pointer back, until it closes.
+- A browser captures the mouse only after a click or a key in the page. On Android it takes Android 8,
+  and a finger goes on as before. iOS refuses for now: `active` is told `false`, and a button held
+  still sends its movements, up to the edge of the screen.
+
 ## Keys that are held
 
 A shortcut needs a key to go down. Something that moves for as long as a key is held needs to know

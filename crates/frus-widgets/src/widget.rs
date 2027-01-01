@@ -2337,6 +2337,17 @@ pub trait Widget<Msg = crate::callback::Callback> {
         false
     }
 
+    /// When this widget **takes the whole mouse** (milestone 1071): never, for anything but a
+    /// [`PointerCapture`](crate::PointerCapture).
+    fn pointer_capture(&self) -> crate::CaptureRule {
+        crate::CaptureRule::default()
+    }
+
+    /// Message for what happens to the mouse this widget [captures](Self::pointer_capture).
+    fn on_capture_event(&self, _event: crate::CaptureEvent) -> Option<Msg> {
+        None
+    }
+
     /// Whether this widget is a **region the mouse enters and leaves** (milestone 583), and
     /// how: the cursor it asks for while the pointer is over it, and whether it hides the
     /// regions behind it. `None` for anything that is not one.
@@ -3223,6 +3234,12 @@ impl<Msg> Widget<Msg> for Box<dyn Widget<Msg>> {
     }
     fn on_hover_event(&self, event: crate::HoverEvent) -> Option<Msg> {
         (**self).on_hover_event(event)
+    }
+    fn pointer_capture(&self) -> crate::CaptureRule {
+        (**self).pointer_capture()
+    }
+    fn on_capture_event(&self, event: crate::CaptureEvent) -> Option<Msg> {
+        (**self).on_capture_event(event)
     }
     fn on_pan(&self, event: crate::PanEvent) -> Option<Msg> {
         (**self).on_pan(event)

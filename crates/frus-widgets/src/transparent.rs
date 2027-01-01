@@ -68,6 +68,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **answers gestures** on its child — `GestureDetector` (milestone 582) —
@@ -83,6 +84,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **is a region the mouse enters and leaves** — `MouseRegion` (milestone
@@ -96,6 +98,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **hears the pointer's raw events** — `Listener` (milestone 586) — states
@@ -104,12 +107,27 @@ macro_rules! forward_transparent {
     (listener $ty:ident { $($extra:item)* }) => {
         $crate::transparent::forward_transparent!(@body $ty {
             $($extra)*
+            $crate::transparent::forward_capture_hooks!();
             $crate::transparent::forward_pop_hook!();
             $crate::transparent::forward_modes_hook!();
             $crate::transparent::forward_flex_hook!();
             $crate::transparent::forward_expand_hook!();
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
+        });
+    };
+    // A wrapper that **takes the whole mouse** — `PointerCapture` (milestone 1071) — states
+    // the capture hooks itself: `pointer_capture` and `on_capture_event`.
+    (capture $ty:ident { $($extra:item)* }) => {
+        $crate::transparent::forward_transparent!(@body $ty {
+            $($extra)*
+            $crate::transparent::forward_pop_hook!();
+            $crate::transparent::forward_modes_hook!();
+            $crate::transparent::forward_flex_hook!();
+            $crate::transparent::forward_expand_hook!();
+            $crate::transparent::forward_gesture_hooks!();
+            $crate::transparent::forward_hover_hooks!();
+            $crate::transparent::forward_listener_hooks!();
         });
     };
     // A wrapper that **does something as its child is built** — `KeepAlive` (milestone 748),
@@ -124,6 +142,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **is a flexible child** — `Expanded` and `Flexible` (milestone 817) —
@@ -137,6 +156,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **answers the system's Back** — `PopScope` (milestone 945) — states
@@ -150,6 +170,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     // A wrapper that **switches something for its subtree** — `TooltipVisibility` and
@@ -163,6 +184,7 @@ macro_rules! forward_transparent {
             $crate::transparent::forward_gesture_hooks!();
             $crate::transparent::forward_hover_hooks!();
             $crate::transparent::forward_listener_hooks!();
+            $crate::transparent::forward_capture_hooks!();
         });
     };
     (@body $ty:ident { $($extra:item)* }) => {
@@ -1266,6 +1288,20 @@ macro_rules! forward_listener_hooks {
     };
 }
 
+/// The capture hooks, forwarded to `inner` — what every transparent wrapper but a
+/// [`crate::PointerCapture`] does with them.
+macro_rules! forward_capture_hooks {
+    () => {
+        fn pointer_capture(&self) -> $crate::CaptureRule {
+            self.inner.pointer_capture()
+        }
+
+        fn on_capture_event(&self, event: $crate::CaptureEvent) -> Option<Msg> {
+            self.inner.on_capture_event(event)
+        }
+    };
+}
+
 /// Forwards [`Widget::pop_scope`](crate::Widget::pop_scope): every wrapper but a
 /// [`crate::PopScope`] passes the system's Back to the widget it holds.
 macro_rules! forward_modes_hook {
@@ -1284,6 +1320,7 @@ macro_rules! forward_pop_hook {
     };
 }
 
+pub(crate) use forward_capture_hooks;
 pub(crate) use forward_expand_hook;
 pub(crate) use forward_flex_hook;
 pub(crate) use forward_gesture_hooks;

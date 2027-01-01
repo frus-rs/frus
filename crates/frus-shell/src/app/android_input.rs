@@ -37,6 +37,8 @@ pub(super) struct AndroidInput {
     accent: Option<char>,
     /// The native view that may hear the mouse, as the views were last told.
     pointed: Option<i32>,
+    /// Where the finger is on a captured touchpad.
+    pad: Option<(f32, f32)>,
     /// The pointer's shape, as the window was last told.
     shape: i32,
 }
@@ -59,6 +61,7 @@ impl AndroidInput {
             mouse: Mouse::default(),
             accent: None,
             pointed: None,
+            pad: None,
             shape: ARROW,
         }
     }
@@ -110,6 +113,10 @@ impl AndroidInput {
         let is_mouse = source & mouse == mouse;
         let action = motion.action();
         let pointer = motion.pointer_at_index(0);
+        if source & MOUSE_RELATIVE == MOUSE_RELATIVE || source & TOUCHPAD == TOUCHPAD {
+            self.captured(motion, steps);
+            return InputStatus::Handled;
+        }
         let hovers = matches!(
             action,
             MotionAction::HoverEnter | MotionAction::HoverMove | MotionAction::HoverExit
@@ -181,6 +188,38 @@ impl AndroidInput {
             false => (0..motion.pointer_count()).for_each(finger),
         }
         InputStatus::Handled
+    }
+
+    /// An event of the captured mouse (milestone 1071), or of a touchpad: that one says where its
+    /// fingers are.
+    fn captured(&mut self, motion: &MotionEvent<'_>, steps: &mut Vec<MouseStep>) {
+        let pointer = motion.pointer_at_index(0);
+        let buttons = motion.button_state().0;
+        let action = motion.action();
+        let at = (pointer.x(), pointer.y());
+        let pad = u32::from(motion.source()) & TOUCHPAD == TOUCHPAD;
+        let mut gone = (0.0, 0.0);
+        if pad {
+            // One finger moves it, and the buttons are the pad's own.
+            let one = motion.pointer_count() == 1 && action != MotionAction::Up;
+            if let (Some(from), true, MotionAction::Move) = (self.pad, one, action) {
+                gone = (at.0 - from.0, at.1 - from.1);
+            }
+            self.pad = one.then_some(at);
+        } else if action == MotionAction::Scroll {
+            self.mouse.captured(gone, buttons, steps);
+            steps.push(MouseStep::Wheel(
+                0.0 - pointer.axis_value(Axis::Hscroll),
+                pointer.axis_value(Axis::Vscroll),
+            ));
+            return;
+        } else if action == MotionAction::Move {
+            // What was gathered into one event moved it too.
+            gone = pointer
+                .history()
+                .fold(at, |sum, past| (sum.0 + past.x(), sum.1 + past.y()));
+        }
+        self.mouse.captured(gone, buttons, steps);
     }
 
     fn key(&mut self, key: &KeyEvent<'_>, told: &mut Vec<Told>) -> InputStatus {
@@ -288,12 +327,14 @@ impl<A: Application> App<A> {
     fn android_mouse(&mut self, event_loop: &ActiveEventLoop, window: WindowId, step: MouseStep) {
         let device_id = DeviceId::dummy();
         // A press on frus takes the focus from a native view, as a finger's does.
-        if matches!(step, MouseStep::Button(_, true)) && self.native_focus.is_some() {
+        let captured = self.win.capture.locked();
+        if matches!(step, MouseStep::Button(_, true)) && self.native_focus.is_some() && !captured {
             crate::android_platform_view::clear_focus();
         }
-        if let (MouseStep::Wheel(x, y), Some((view, at))) =
-            (step, self.native_view_at(self.win.cursor))
-        {
+        if let (MouseStep::Wheel(x, y), Some((view, at))) = (
+            step,
+            self.native_view_at(self.win.cursor).filter(|_| !captured),
+        ) {
             crate::android_platform_view::wheel(view, at, 0.0 - x, y);
             return;
         }
@@ -322,6 +363,11 @@ impl<A: Application> App<A> {
                     PointerButton::Forward => MouseButton::Forward,
                 },
             },
+            MouseStep::Captured(x, y) => {
+                let scale = self.total_scale();
+                self.captured_mouse_moved(x / scale, y / scale);
+                return;
+            }
             MouseStep::Cancel => {
                 let position = self.win.cursor;
                 let kind = PointerKind::Cancel;
@@ -364,6 +410,10 @@ impl<A: Application> App<A> {
         }
     }
 }
+
+/// `InputDevice`'s sources of a captured pointer: a mouse, and a touchpad.
+const MOUSE_RELATIVE: u32 = 0x0002_0004;
+const TOUCHPAD: u32 = 0x0010_0008;
 
 /// How long an event may have waited, at most: what is older is taken for that old.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);

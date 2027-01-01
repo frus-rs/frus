@@ -861,6 +861,17 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
         self.inner.as_ref().and_then(|w| w.hover_region())
     }
 
+    fn pointer_capture(&self) -> crate::CaptureRule {
+        self.inner
+            .as_ref()
+            .map(|w| w.pointer_capture())
+            .unwrap_or_default()
+    }
+
+    fn on_capture_event(&self, event: crate::CaptureEvent) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_capture_event(event))
+    }
+
     fn pointer_listener(&self) -> bool {
         self.inner.as_ref().is_some_and(|w| w.pointer_listener())
     }

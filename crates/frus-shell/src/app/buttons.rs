@@ -28,6 +28,9 @@ struct Press {
     button: PointerButton,
     /// The widget that is dragged with it, if one is.
     target: Option<WidgetId>,
+    /// A drag may begin with it, of that widget or of the whole mouse (milestone 1071): its click
+    /// waits for it to lift.
+    waits: bool,
     from: Point,
     last: Point,
     /// It has gone too far to be a click.
@@ -60,6 +63,9 @@ impl<A: Application> App<A> {
 
     /// A button other than the main one went down or came up, where the pointer is.
     pub(super) fn other_button(&mut self, button: PointerButton, down: bool) {
+        if self.capture_button(button, down) {
+            return;
+        }
         match down {
             true => self.other_button_down(button),
             false => self.other_button_up(button),
@@ -81,7 +87,8 @@ impl<A: Application> App<A> {
             .and_then(|ui| ui.button_pan_at(at, button));
         // The click of the secondary button answers as it goes down, unless it may be the
         // beginning of a drag.
-        if button == PointerButton::Secondary && target.is_none() {
+        let waits = target.is_some() || self.win.capture.may_begin();
+        if button == PointerButton::Secondary && !waits {
             self.context_click();
         }
         let velocity = self
@@ -91,6 +98,7 @@ impl<A: Application> App<A> {
         let mut press = Press {
             button,
             target,
+            waits,
             from: at,
             last: at,
             moved: false,
@@ -163,7 +171,7 @@ impl<A: Application> App<A> {
                 let velocity = thrown(Point::new(x, y));
                 self.send_button_pan(id, button, PanEvent::End { velocity });
             }
-            (Some(_), false) if button == PointerButton::Secondary => self.context_click(),
+            (_, false) if press.waits && button == PointerButton::Secondary => self.context_click(),
             (_, false) => {
                 let message = self
                     .win
@@ -188,7 +196,7 @@ impl<A: Application> App<A> {
     }
 
     /// Gives up what `button` was doing: its end will not be heard.
-    fn drop_button(&mut self, button: PointerButton) {
+    pub(super) fn drop_button(&mut self, button: PointerButton) {
         self.win.buttons.held = self.win.buttons.held.without(button.into());
         self.route_listeners(PointerKind::Cancel, None, button, self.win.cursor);
         if let Some(press) = self.take_press(button) {

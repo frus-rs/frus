@@ -163,6 +163,11 @@ any release may break.
 - **Compressed textures in a `GpuPass`** (J1067). frus opens its device with every family the GPU
   reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
   any thread, say which, and `first_of(&formats)` picks the one to load.
+- **The mouse taken whole** (J1071). `PointerCapture` hides the pointer and says how far the mouse goes,
+  with no edge of the screen to stop it: to turn a 3D camera, or to drag a value a long way. It lasts
+  as long as the application says (`active`), or while a button is dragged (`while_held`), and
+  `on_change` says when the person or the system takes the pointer back. On Windows, macOS, Linux, the
+  web and Android 8 and later.
 - **The whole mouse in a native view, on Android** (J1070). A web page or a plugin's view hears the
   hover and every button, not only a click made like a finger's: a right click opens its menu, and a
   drag selects text. What frus draws over the view keeps the mouse from it.

@@ -56,6 +56,8 @@ pub(super) enum MouseStep {
     Wheel(f32, f32),
     Left,
     Cancel,
+    /// How far the captured mouse went (milestone 1071).
+    Captured(f32, f32),
 }
 
 /// `MotionEvent`'s bits, and the order the buttons are told of in.
@@ -77,6 +79,9 @@ pub(super) struct Mouse {
     at: Option<(f32, f32)>,
     /// A hover ended, and nothing has said yet whether a press follows.
     leaving: bool,
+    /// Those held when the stream was last taken away. A capture begins so, and says nothing of one
+    /// let go of meanwhile.
+    cut: u32,
     /// Whose the press is, from the first button down to the last one up.
     press: Option<For>,
 }
@@ -90,6 +95,7 @@ impl Mouse {
     /// A touchpad scrolls and zooms by pressing fingers Android makes up, at the pointer, with no
     /// button held: they move the content as fingers do.
     pub fn read(&mut self, event: MouseEvent, over: bool, steps: &mut Vec<MouseStep>) -> For {
+        self.cut = 0;
         if event.action == MouseAction::Down {
             self.press = Some(match event.buttons & PRESSING == 0 {
                 true => For::Finger,
@@ -115,7 +121,7 @@ impl Mouse {
                 return For::Frus;
             }
             MouseAction::Cancel => {
-                self.buttons = 0;
+                self.cut = std::mem::take(&mut self.buttons);
                 self.at = None;
                 self.leaving = false;
                 steps.push(MouseStep::Cancel);
@@ -134,12 +140,7 @@ impl Mouse {
             _ if over => event.buttons & self.buttons,
             _ => event.buttons,
         };
-        for (bit, button) in BUTTONS {
-            if (held ^ self.buttons) & bit != 0 {
-                steps.push(MouseStep::Button(button, held & bit != 0));
-            }
-        }
-        self.buttons = held;
+        self.changed(held, steps);
         if let MouseAction::Wheel(right, away) = event.action {
             if right != 0.0 || away != 0.0 {
                 steps.push(MouseStep::Wheel(0.0 - right, away));
@@ -150,6 +151,35 @@ impl Mouse {
             true => For::View,
             false => For::Frus,
         }
+    }
+
+    /// Reads an event of the captured mouse: how far it went, and the buttons held.
+    pub fn captured(&mut self, moved: (f32, f32), buttons: u32, steps: &mut Vec<MouseStep>) {
+        let cut = std::mem::take(&mut self.cut);
+        if cut != 0 {
+            // One let go of as the capture began, before its first movement.
+            self.buttons = cut;
+            self.changed(cut & buttons, steps);
+        }
+        if moved != (0.0, 0.0) {
+            steps.push(MouseStep::Captured(moved.0, moved.1));
+        }
+        self.changed(buttons, steps);
+        self.leaving = false;
+        // A press that began before it ends here.
+        if buttons & PRESSING == 0 {
+            self.press = None;
+        }
+    }
+
+    /// Tells the buttons that are not as they were.
+    fn changed(&mut self, held: u32, steps: &mut Vec<MouseStep>) {
+        for (bit, button) in BUTTONS {
+            if (held ^ self.buttons) & bit != 0 {
+                steps.push(MouseStep::Button(button, held & bit != 0));
+            }
+        }
+        self.buttons = held;
     }
 
     /// Whether a press is under way.
@@ -301,6 +331,38 @@ mod tests {
             [MouseStep::Move(0.0, 5.0)],
             "and the pointer is the mouse's again"
         );
+    }
+
+    #[test]
+    fn the_captured_mouse_says_how_far_and_keeps_its_buttons() {
+        let mut mouse = Mouse::default();
+        read(&mut mouse, &[(MouseAction::Down, 7.0, 2)]);
+        // The system ends the press as the capture begins: the button is held all the same.
+        read(&mut mouse, &[(MouseAction::Cancel, 7.0, 0)]);
+        let mut steps = Vec::new();
+        mouse.captured((3.0, -4.0), 2, &mut steps);
+        mouse.captured((0.0, 0.0), 3, &mut steps);
+        mouse.captured((0.0, 0.0), 0, &mut steps);
+        assert_eq!(
+            steps,
+            [
+                MouseStep::Captured(3.0, -4.0),
+                MouseStep::Button(PointerButton::Primary, true),
+                MouseStep::Button(PointerButton::Primary, false),
+                MouseStep::Button(PointerButton::Secondary, false),
+            ]
+        );
+        assert!(!mouse.pressed());
+        // Let go of as it began.
+        read(&mut mouse, &[(MouseAction::Down, 7.0, 1)]);
+        read(&mut mouse, &[(MouseAction::Cancel, 7.0, 0)]);
+        steps.clear();
+        mouse.captured((1.0, 0.0), 0, &mut steps);
+        let told = [
+            MouseStep::Button(PointerButton::Primary, false),
+            MouseStep::Captured(1.0, 0.0),
+        ];
+        assert_eq!(steps, told);
     }
 
     /// Reads one event, and says whose it is and what frus hears of it.
