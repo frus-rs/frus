@@ -163,6 +163,9 @@ any release may break.
 - **Compressed textures in a `GpuPass`** (J1067). frus opens its device with every family the GPU
   reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
   any thread, say which, and `first_of(&formats)` picks the one to load.
+- **The whole mouse in a native view, on Android** (J1070). A web page or a plugin's view hears the
+  hover and every button, not only a click made like a finger's: a right click opens its menu, and a
+  drag selects text. What frus draws over the view keeps the mouse from it.
 - **A mouse on Android** (J1069). Every mouse, touchpad and pen was a finger there. A mouse now
   hovers, its wheel scrolls, each of its buttons is heard, and its pointer takes the shape the widget
   under it asks for. The wheel also turns a native view or a web page, and a pen hovers. The speed

@@ -24,7 +24,7 @@ use winit::platform::android::activity::{AndroidApp, InputStatus};
 
 use frus_widgets::PointerButton;
 
-use super::mouse_events::{Mouse, MouseAction, MouseEvent, MouseStep};
+use super::mouse_events::{For, Mouse, MouseAction, MouseEvent, MouseStep};
 use super::*;
 
 /// What is kept from one turn of the loop to the next.
@@ -35,8 +35,8 @@ pub(super) struct AndroidInput {
     mouse: Mouse,
     /// A dead key's accent, waiting for its letter.
     accent: Option<char>,
-    /// The main button went down on a native view, which has the mouse as a finger until it is up.
-    on_native_view: bool,
+    /// The native view that may hear the mouse, as the views were last told.
+    pointed: Option<i32>,
     /// The pointer's shape, as the window was last told.
     shape: i32,
 }
@@ -58,13 +58,13 @@ impl AndroidInput {
             reader: None,
             mouse: Mouse::default(),
             accent: None,
-            on_native_view: false,
+            pointed: None,
             shape: ARROW,
         }
     }
 
-    /// Everything that waits.
-    fn read(&mut self) -> Vec<(Instant, Told)> {
+    /// Everything that waits. `over`: the native view at a place on the window, in pixels.
+    fn read(&mut self, over: &dyn Fn((f32, f32)) -> Option<i32>) -> Vec<(Instant, Told)> {
         let mut all = Vec::new();
         let mut told = Vec::new();
         // Asked for again each time: that is what has the queue wake the loop once more.
@@ -77,7 +77,7 @@ impl AndroidInput {
         while reader.next(|event| {
             let (status, time) = match event {
                 InputEvent::MotionEvent(motion) => (
-                    self.motion(motion, &mut steps, &mut told),
+                    self.motion(motion, over, &mut steps, &mut told),
                     motion.event_time(),
                 ),
                 InputEvent::KeyEvent(key) => (self.key(key, &mut told), key.event_time()),
@@ -101,6 +101,7 @@ impl AndroidInput {
     fn motion(
         &mut self,
         motion: &MotionEvent<'_>,
+        over: &dyn Fn((f32, f32)) -> Option<i32>,
         steps: &mut Vec<MouseStep>,
         told: &mut Vec<Told>,
     ) -> InputStatus {
@@ -134,13 +135,28 @@ impl AndroidInput {
                 // A pen's buttons are not a mouse's.
                 buttons: if is_mouse { motion.button_state().0 } else { 0 },
             };
-            if self.mouse.read(event, steps) {
-                // A hover goes on to the window, which then shows the pointer the shape it was
-                // asked for: it only looks at one as a hover goes by.
-                return match hovers {
-                    true => InputStatus::Unhandled,
-                    false => InputStatus::Handled,
-                };
+            // The end of a hover, and of a press, is for the view that had it.
+            let begins = matches!(event.action, MouseAction::Move | MouseAction::Down);
+            let view = if begins { over(event.at) } else { None };
+            let whose = self.mouse.read(event, view.is_some(), steps);
+            let moved_on = match whose {
+                For::View => view.is_some(),
+                For::Frus => begins && hovers,
+                For::Finger => false,
+            };
+            // Not in the middle of a press, which stays where it began.
+            let settled = event.action == MouseAction::Down || !self.mouse.pressed();
+            if moved_on && settled && self.pointed != view {
+                self.pointed = view;
+                crate::android_platform_view::mouse(view);
+            }
+            // What is a view's goes on to the window, which has the views. So does every hover: the
+            // window only shows the pointer the shape it was asked for as one goes by.
+            match whose {
+                For::View => return InputStatus::Unhandled,
+                For::Frus if hovers => return InputStatus::Unhandled,
+                For::Frus => return InputStatus::Handled,
+                For::Finger => {}
             }
         }
         let (phase, one) = match action {
@@ -240,10 +256,15 @@ impl AndroidInput {
 impl<A: Application> App<A> {
     /// Reads what came in since the last turn, and answers it.
     pub(super) fn read_android_input(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(input) = self.android_input.as_mut() else {
+        let Some(mut input) = self.android_input.take() else {
             return;
         };
-        let told = input.read();
+        let scale = self.total_scale();
+        let told = input.read(&|(x, y)| {
+            self.native_view_at(Point::new(x / scale, y / scale))
+                .map(|(view, _)| view)
+        });
+        self.android_input = Some(input);
         if told.is_empty() {
             return;
         }
@@ -266,24 +287,13 @@ impl<A: Application> App<A> {
 
     fn android_mouse(&mut self, event_loop: &ActiveEventLoop, window: WindowId, step: MouseStep) {
         let device_id = DeviceId::dummy();
-        let primary = PointerButton::Primary;
-        // A native view takes the main button as a finger, and frus hears nothing of it.
-        let phase = match step {
-            MouseStep::Button(button, true) if button == primary => {
-                let on_view = self.native_view_under_mouse().is_some();
-                self.set_on_native_view(on_view);
-                on_view.then_some(TouchPhase::Started)
-            }
-            MouseStep::Button(button, false) if button == primary => {
-                self.set_on_native_view(false).then_some(TouchPhase::Ended)
-            }
-            MouseStep::Cancel => self
-                .set_on_native_view(false)
-                .then_some(TouchPhase::Cancelled),
-            MouseStep::Move(..) if self.on_native_view() => Some(TouchPhase::Moved),
-            _ => None,
-        };
-        if let (MouseStep::Wheel(x, y), Some((view, at))) = (step, self.native_view_under_mouse()) {
+        // A press on frus takes the focus from a native view, as a finger's does.
+        if matches!(step, MouseStep::Button(_, true)) && self.native_focus.is_some() {
+            crate::android_platform_view::clear_focus();
+        }
+        if let (MouseStep::Wheel(x, y), Some((view, at))) =
+            (step, self.native_view_at(self.win.cursor))
+        {
             crate::android_platform_view::wheel(view, at, 0.0 - x, y);
             return;
         }
@@ -324,54 +334,23 @@ impl<A: Application> App<A> {
                     },
                 );
                 self.drop_buttons();
-                if phase.is_none() {
-                    return;
-                }
-                WindowEvent::CursorLeft { device_id }
+                return;
             }
         };
-        let Some(phase) = phase else {
-            self.window_event(event_loop, window, event);
-            return;
-        };
-        if let MouseStep::Move(..) = step {
-            // The pointer itself goes on being followed: the next press is where it is.
-            self.window_event(event_loop, window, event);
-        }
-        let scale = f64::from(self.total_scale());
-        let at = self.win.cursor;
-        let touch = Touch {
-            device_id,
-            phase,
-            location: (f64::from(at.x) * scale, f64::from(at.y) * scale).into(),
-            force: None,
-            id: 0,
-        };
-        self.window_event(event_loop, window, WindowEvent::Touch(touch));
+        self.window_event(event_loop, window, event);
     }
 
-    /// The native view under the pointer, and where on it, in pixels.
-    fn native_view_under_mouse(&self) -> Option<(i32, (f32, f32))> {
-        let at = self.win.cursor;
+    /// The native view at `at`, and where on it, in pixels.
+    fn native_view_at(&self, at: Point) -> Option<(i32, (f32, f32))> {
+        if self.platform_views.is_empty() {
+            return None;
+        }
         let placement = self.win.ui.as_ref()?.platform_view_at(at)?;
         let view = self.platform_views.view_of(placement.id)?;
         let rect = self.platform_views.rect_of(view)?;
         let scale = self.total_scale();
         let inside = (at.x * scale - rect.x as f32, at.y * scale - rect.y as f32);
         Some((view, inside))
-    }
-
-    fn on_native_view(&self) -> bool {
-        self.android_input
-            .as_ref()
-            .is_some_and(|input| input.on_native_view)
-    }
-
-    /// Whether it was.
-    fn set_on_native_view(&mut self, on: bool) -> bool {
-        self.android_input
-            .as_mut()
-            .is_some_and(|input| std::mem::replace(&mut input.on_native_view, on))
     }
 
     /// Shows the mouse's pointer as `cursor`. Android draws it, and only while there is a mouse.

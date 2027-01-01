@@ -121,9 +121,10 @@ cookies, and Back going back in the page on Android. See
   page that does not scroll at all, gives the drag to the list, and so does a page that
   reaches its edge mid-drag. A pinch stays the view's. A gesture that starts in frus stays in
   frus, even when it moves over the view.
-- **Mouse.** The main button is a finger to the view: it clicks and drags as one does. The wheel
-  turns what the view holds, or the frus list around it when nothing there scrolls. The view does
-  not hear the other buttons, nor the mouse passing over it.
+- **Mouse.** The view has the mouse as in any Android application: it hovers, every button is
+  heard, a drag in a web page selects its text, and the pointer takes the shape the view asks for.
+  Under something frus drew over it, it hears nothing. The wheel turns what the view holds, or the
+  frus list around it when nothing there scrolls.
 - **Keyboard.** A native text field, or a field in a web page, opens the keyboard as it would
   in any Android application (with the `webview` feature, the view is scrolled above the
   keyboard as a frus field is).
