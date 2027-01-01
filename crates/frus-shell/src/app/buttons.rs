@@ -95,7 +95,7 @@ impl<A: Application> App<A> {
             last: at,
             moved: false,
             velocity,
-            since: (Instant::now(), self.driver_now()),
+            since: (self.input_now(), self.driver_now()),
         };
         press.velocity.add_position(0.0, at);
         self.win.buttons.presses.push(press);
@@ -110,7 +110,10 @@ impl<A: Application> App<A> {
     fn button_age(&self, press: &Press) -> f32 {
         match self.win.gesture_clock {
             Some((now, _)) => now - press.since.1,
-            None => press.since.0.elapsed().as_secs_f32(),
+            None => self
+                .input_now()
+                .saturating_duration_since(press.since.0)
+                .as_secs_f32(),
         }
     }
 

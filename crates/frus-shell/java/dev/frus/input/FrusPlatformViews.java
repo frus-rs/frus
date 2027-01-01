@@ -69,6 +69,8 @@ public final class FrusPlatformViews {
     private static final String FOCUS = "frus.focus";
     /** The event that says a view could not be made, with the reason. */
     private static final String ERROR = "frus.error";
+    /** The event that gives a wheel back: nothing in the view scrolled with it. */
+    private static final String WHEEL = "frus.wheel";
 
     private static Activity activity;
     private static final ClassLoader frusLoader = FrusPlatformViews.class.getClassLoader();
@@ -228,6 +230,24 @@ public final class FrusPlatformViews {
                 Host host = hosts.get(id);
                 if (host != null) {
                     host.touch(action, index, ids, xy, time);
+                }
+            }
+        });
+    }
+
+    /**
+     * The mouse's wheel turned over view {@code id}, at {@code x, y} in its pixels, by
+     * {@code right} and {@code away} lines (milestone 1069).
+     */
+    public static void wheel(final int id, final float x, final float y, final float right,
+            final float away) {
+        final long time = SystemClock.uptimeMillis();
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                Host host = hosts.get(id);
+                if (host != null && !host.wheel(x, y, right, away, time)) {
+                    nativeEvent(id, WHEEL, right + " " + away);
                 }
             }
         });
@@ -557,6 +577,21 @@ public final class FrusPlatformViews {
             } finally {
                 image.close();
             }
+        }
+
+        boolean wheel(float x, float y, float right, float away, long time) {
+            MotionEvent.PointerProperties[] properties = {new MotionEvent.PointerProperties()};
+            properties[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+            MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
+            coords[0].x = x;
+            coords[0].y = y;
+            coords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, right);
+            coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, away);
+            MotionEvent event = MotionEvent.obtain(time, time, MotionEvent.ACTION_SCROLL, 1,
+                    properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+            boolean taken = dispatchGenericMotionEvent(event);
+            event.recycle();
+            return taken;
         }
 
         void touch(int action, int index, int[] ids, float[] xy, long time) {
