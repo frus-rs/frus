@@ -885,6 +885,12 @@ impl<Msg> Widget<Msg> for Responsive<Msg> {
     fn on_pan(&self, event: crate::PanEvent) -> Option<Msg> {
         self.inner.as_ref().and_then(|w| w.on_pan(event))
     }
+    fn scales(&self) -> bool {
+        self.inner.as_ref().is_some_and(|w| w.scales())
+    }
+    fn on_scale(&self, event: crate::ScaleEvent) -> Option<Msg> {
+        self.inner.as_ref().and_then(|w| w.on_scale(event))
+    }
 
     fn pan_value(&self, event: crate::PanEvent, value: f32, rtl: bool) -> Option<f32> {
         self.inner

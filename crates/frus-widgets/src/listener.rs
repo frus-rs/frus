@@ -34,6 +34,10 @@ pub struct ListenerEvent {
     pub local: Point,
     /// Whether the pointer is a finger rather than a mouse.
     pub touch: bool,
+    /// Which pointer it is (milestone 1066): 0 for the mouse, and for a finger the least number
+    /// from 1 that no other finger on the window has. It is the same from the moment the finger
+    /// touches until it lifts, and then free for the next.
+    pub pointer: u32,
 }
 
 /// The modifier keys held down.
@@ -346,6 +350,7 @@ mod tests {
             kind: ListenerEventKind::Down,
             local: Point::new(0.0, 0.0),
             touch: true,
+            pointer: 1,
         };
         assert_eq!(wrapped.on_pointer_event(event), vec![1, 2]);
         assert!(!Widget::<u8>::pointer_listener(&Container::<u8>::new()));

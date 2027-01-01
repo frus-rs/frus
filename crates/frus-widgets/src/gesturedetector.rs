@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 KalybosPro <kalyboskokou1@gmail.com>
 
-//! [`GestureDetector`]: taps, double taps, long presses, secondary clicks and drags on anything.
+//! [`GestureDetector`]: taps, double taps, long presses, secondary clicks, drags and
+//! two-finger gestures on anything.
 
 use frus_core::Point;
 
 use crate::widget::Widget;
 
 /// **Answers gestures on its child** with the application's messages: a tap, a double tap,
-/// a long press, a secondary click (the right mouse button), and a drag.
+/// a long press, a secondary click (the right mouse button), a drag, and two fingers that pinch,
+/// turn and carry it.
 ///
 /// It is a transparent wrapper: it **is** its child, laid out and painted exactly as the child
 /// would be without it, and it hears the gestures that land inside the child. A detector that
@@ -44,6 +46,9 @@ pub struct GestureDetector<Msg = crate::callback::Callback> {
     pan_start: Option<Box<dyn Fn(Point) -> Msg>>,
     pan_update: Option<Box<dyn Fn(Point, Point) -> Msg>>,
     pan_end: Option<Box<dyn Fn(Point) -> Msg>>,
+    scale_start: Option<Box<dyn Fn(ScaleStart) -> Msg>>,
+    scale_update: Option<Box<dyn Fn(ScaleUpdate) -> Msg>>,
+    scale_end: Option<Box<dyn Fn(ScaleEnd) -> Msg>>,
 }
 
 /// A message the detector sends, made afresh each time it is asked for.
@@ -90,6 +95,60 @@ pub enum PanEvent {
     },
 }
 
+/// Two fingers have taken hold of a [`GestureDetector`] (milestone 1066).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleStart {
+    /// The point between the fingers, in the detector's own coordinates.
+    pub focal: Point,
+    /// How many fingers there are.
+    pub pointers: usize,
+}
+
+/// The fingers on a [`GestureDetector`] moved (milestone 1066). `scale` and `rotation` are counted
+/// from the start of the gesture, whatever fingers have come and gone since; `delta` is from the
+/// last update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleUpdate {
+    /// The point between the fingers, in the detector's own coordinates: what to zoom and turn
+    /// about.
+    pub focal: Point,
+    /// How far that point was carried since the last update, in logical pixels.
+    pub delta: Point,
+    /// How far apart the fingers are, against how far they were: 2 is twice as far.
+    pub scale: f32,
+    /// The same, across only. It stays as it was while the fingers began in line down the screen,
+    /// which says nothing of it.
+    pub horizontal_scale: f32,
+    /// The same, down only, and as it was while they began in line across.
+    pub vertical_scale: f32,
+    /// How far the fingers have turned, in radians, clockwise. A full turn goes on counting.
+    pub rotation: f32,
+    /// How many fingers there are: one, once the other has lifted, which carries and no longer
+    /// zooms.
+    pub pointers: usize,
+}
+
+/// The last finger left a [`GestureDetector`] (milestone 1066).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleEnd {
+    /// How fast the fingers were carrying it, in logical pixels per second.
+    pub velocity: Point,
+    /// How fast the scale was changing, per second.
+    pub scale_velocity: f32,
+}
+
+/// One moment of a two-finger gesture on a [`GestureDetector`], as the shell reports it through
+/// [`Widget::on_scale`](crate::Widget::on_scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScaleEvent {
+    /// It began.
+    Start(ScaleStart),
+    /// The fingers moved.
+    Update(ScaleUpdate),
+    /// The last finger lifted.
+    End(ScaleEnd),
+}
+
 impl<Msg> GestureDetector<Msg> {
     /// Listens for gestures on `child`. Nothing is answered until a gesture is given a message.
     pub fn new(child: impl Widget<Msg> + 'static) -> Self {
@@ -103,6 +162,9 @@ impl<Msg> GestureDetector<Msg> {
             pan_start: None,
             pan_update: None,
             pan_end: None,
+            scale_start: None,
+            scale_update: None,
+            scale_end: None,
         }
     }
 
@@ -176,6 +238,56 @@ impl<Msg: Clone + 'static> GestureDetector<Msg> {
     ) -> Self {
         let build = crate::callback::handler1(build);
         self.pan_end = Some(Box::new(build));
+        self
+    }
+
+    /// **Two fingers** have come down: a pinch, a turn or a two-finger drag begins, and the tap or
+    /// the drag the first finger had begun is given up. `build` is given the point between them.
+    ///
+    /// One finger still drags ([`on_pan_update`](Self::on_pan_update)). On a computer the same
+    /// gesture comes from the touchpad, at the pointer — two fingers that pinch, and on macOS turn
+    /// — and from the wheel with Ctrl held.
+    ///
+    /// ```
+    /// use frus_widgets::{Container, GestureDetector};
+    ///
+    /// #[derive(Clone)]
+    /// enum Msg { Grab, Shape { scale: f32, turn: f32 }, Drop }
+    ///
+    /// let _photo: GestureDetector<Msg> =
+    ///     GestureDetector::new(Container::new().width(300.0).height(300.0))
+    ///         .on_scale_start(|_| Msg::Grab)
+    ///         .on_scale_update(|now| Msg::Shape { scale: now.scale, turn: now.rotation })
+    ///         .on_scale_end(|_| Msg::Drop);
+    /// ```
+    pub fn on_scale_start<R1: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        build: impl Fn(ScaleStart) -> R1 + 'static,
+    ) -> Self {
+        let build = crate::callback::handler1(build);
+        self.scale_start = Some(Box::new(build));
+        self
+    }
+
+    /// The fingers of a two-finger gesture moved: `build` is given how far they have spread,
+    /// turned and carried the detector.
+    pub fn on_scale_update<R1: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        build: impl Fn(ScaleUpdate) -> R1 + 'static,
+    ) -> Self {
+        let build = crate::callback::handler1(build);
+        self.scale_update = Some(Box::new(build));
+        self
+    }
+
+    /// The last finger of a two-finger gesture lifted: `build` is given how fast they were
+    /// moving, for what goes on by itself.
+    pub fn on_scale_end<R1: crate::callback::IntoMsg<Msg>>(
+        mut self,
+        build: impl Fn(ScaleEnd) -> R1 + 'static,
+    ) -> Self {
+        let build = crate::callback::handler1(build);
+        self.scale_end = Some(Box::new(build));
         self
     }
 
@@ -256,6 +368,25 @@ crate::transparent::forward_transparent!(gestures GestureDetector {
                 self.pan_update.as_ref().map(|build| build(local, delta))
             }
             PanEvent::End { velocity } => self.pan_end.as_ref().map(|build| build(velocity)),
+        }
+    }
+
+    /// The child's two-finger gesture, if it has one; the detector's otherwise.
+    fn scales(&self) -> bool {
+        self.inner.scales()
+            || self.scale_start.is_some()
+            || self.scale_update.is_some()
+            || self.scale_end.is_some()
+    }
+
+    fn on_scale(&self, event: ScaleEvent) -> Option<Msg> {
+        if self.inner.scales() {
+            return self.inner.on_scale(event);
+        }
+        match event {
+            ScaleEvent::Start(start) => self.scale_start.as_ref().map(|build| build(start)),
+            ScaleEvent::Update(now) => self.scale_update.as_ref().map(|build| build(now)),
+            ScaleEvent::End(end) => self.scale_end.as_ref().map(|build| build(end)),
         }
     }
 
@@ -364,6 +495,89 @@ mod tests {
             Widget::on_pan(&updates, PanEvent::Start { local: at }),
             None
         );
+    }
+
+    /// **Two fingers are answered through a wrapper**, by the innermost detector told what they
+    /// send, and one told of drags only takes none (milestone 1066).
+    #[test]
+    fn two_fingers_are_answered_through_a_wrapper() {
+        let plain = GestureDetector::<f32>::new(Container::new()).on_pan_update(|_, d| d.x);
+        assert!(!Widget::scales(&plain));
+        let start = ScaleStart {
+            focal: Point::new(7.0, 9.0),
+            pointers: 2,
+        };
+        let now = ScaleUpdate {
+            focal: Point::new(7.0, 9.0),
+            delta: Point::new(1.0, 0.0),
+            scale: 2.0,
+            horizontal_scale: 2.0,
+            vertical_scale: 1.0,
+            rotation: 0.5,
+            pointers: 2,
+        };
+        let end = ScaleEnd {
+            velocity: Point::new(0.0, 0.0),
+            scale_velocity: 3.0,
+        };
+        let inner = plain
+            .on_scale_start(|start| start.focal.y)
+            .on_scale_update(|now| now.scale + now.rotation);
+        let outer = GestureDetector::new(inner).on_scale_end(|end| end.scale_velocity);
+        let wrapped = Keyed::new(3u64, outer);
+        assert!(wrapped.scales());
+        assert_eq!(wrapped.on_scale(ScaleEvent::Start(start)), Some(9.0));
+        assert_eq!(wrapped.on_scale(ScaleEvent::Update(now)), Some(2.5));
+        assert_eq!(
+            wrapped.on_scale(ScaleEvent::End(end)),
+            None,
+            "the inner one's"
+        );
+    }
+
+    /// **Two fingers go to the innermost that holds both**, a detector or an interactive
+    /// viewport, in a frame replayed from the paint cache too (milestone 1066).
+    #[test]
+    fn two_fingers_go_to_the_innermost_that_holds_both() {
+        let size = Size::new(200.0, 200.0);
+        let rt = Runtime::default();
+        let theme = Theme::default();
+        let zooms = |child: Container<u8>| GestureDetector::new(child).on_scale_update(|_| 1);
+        let small = || zooms(Container::new().width(50.0).height(50.0));
+        let page = || {
+            Container::new()
+                .repaint_boundary()
+                .width(200.0)
+                .height(200.0)
+        };
+        let tree = zooms(page().child(small()));
+        let (a, b) = (Point::new(10.0, 10.0), Point::new(40.0, 40.0));
+        let far = Point::new(150.0, 150.0);
+        let first = build_ui(&tree, size, &rt, &theme);
+        let second = build_ui(&tree, size, &rt, &theme);
+        assert_eq!(rt.paint_cache.borrow().last_frame_stats().0, 1, "replayed");
+        for ui in [&first, &second] {
+            let inner = ui.scale_at(&[a, b]).expect("the inner one");
+            let outer = ui.scale_at(&[a, far]).expect("the outer one");
+            assert_eq!((inner.rect.width, outer.rect.width), (50.0, 200.0));
+            assert!(
+                ui.pointer_listeners_at(a).is_empty(),
+                "it hears nothing raw"
+            );
+        }
+        let viewer = |child: GestureDetector<u8>| {
+            crate::InteractiveViewer::new()
+                .width(200.0)
+                .height(200.0)
+                .child(Container::new().width(200.0).height(200.0).child(child))
+        };
+        let inside = build_ui(&viewer(small()), size, &rt, &theme);
+        assert!(!inside.scale_at(&[a, b]).expect("the detector").viewer);
+        assert!(inside.scale_at(&[a, far]).expect("the viewport").viewer);
+        let around = zooms(Container::new().child(viewer(GestureDetector::new(Container::new()))));
+        let around = build_ui(&around, size, &rt, &theme);
+        assert!(around.scale_at(&[a, b]).expect("the viewport").viewer);
+        assert!(around.scale_at(&[a, Point::new(500.0, 10.0)]).is_none());
     }
 
     /// **A detector that drags is found under the pointer**, the innermost first, and still

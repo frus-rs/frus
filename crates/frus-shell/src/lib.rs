@@ -132,6 +132,7 @@ pub mod geolocation;
 mod gesture;
 mod gpu_pass;
 mod headless;
+mod pinch;
 // Haptic feedback (milestone 777).
 pub mod haptics;
 #[cfg(any(web, test))]
