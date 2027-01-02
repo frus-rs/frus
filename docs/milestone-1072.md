@@ -35,4 +35,5 @@ mouse would be silent, which was wrong.
 
 ## Not done
 
-- No real remote desktop, nor virtual machine, was tried.
+- No real remote desktop, nor virtual machine, was tried. One was since: the leaps were gone, but the
+  pointer did not go back to the middle. See milestone 1073.
