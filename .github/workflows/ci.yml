@@ -748,11 +748,11 @@ jobs:
   # below is where warnings are enforced.
   # ---------------------------------------------------------------------------
   msrv:
-    name: MSRV (1.90)
+    name: MSRV (1.92)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.90
+      - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}

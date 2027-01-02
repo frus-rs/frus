@@ -13,6 +13,8 @@ any release may break.
 
 ## [Unreleased]
 
+- **Rust 1.92 or newer** (J1075), for the system's file dialogs and the tray icon, whose crates ask for
+  it. It was 1.90.
 - **Breaking: `wgpu` 31** (J1074), which `frus::wgpu` is. In a `GpuPass`, a `TextureDescriptor` has one
   more field, `texture_binding_view_dimension`: `None` is what it was. `TextureFormat::is_srgb` is now
   `has_srgb_suffix`. An application that draws nothing with `wgpu` itself changes nothing.
