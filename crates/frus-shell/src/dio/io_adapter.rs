@@ -100,7 +100,7 @@ fn tls_config() -> ureq::tls::TlsConfig {
     };
     #[cfg(target_os = "android")]
     let roots = ureq::tls::RootCerts::WebPki;
-    ureq::tls::TlsConfig::builder().root_certs(roots).build()
+    crate::net::tls_config().root_certs(roots).build()
 }
 
 /// Whether the system's verifier can be built: a Linux without a CA bundle has nothing to
@@ -109,7 +109,7 @@ fn tls_config() -> ureq::tls::TlsConfig {
 fn system_trust_store_readable() -> bool {
     static READABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *READABLE.get_or_init(|| {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::net::tls_provider();
         match rustls_platform_verifier::Verifier::new(provider) {
             Ok(_) => true,
             Err(e) => {
