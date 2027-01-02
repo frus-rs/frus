@@ -507,7 +507,7 @@ mod native {
         pins: Vec<Pin>,
         bad_certificate: Option<BadCertificateCallback>,
     ) -> Arc<ClientConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::net::tls_provider();
         let algorithms = provider.signature_verification_algorithms;
         // The chain verifier (needed only when no pin is set): the system's — on Android
         // through frus's own bridge to the platform's trust manager.

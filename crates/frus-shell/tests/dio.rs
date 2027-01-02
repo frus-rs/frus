@@ -764,6 +764,7 @@ fn paths_are_percent_encoded() {
 }
 
 /// A TLS server on a loopback port whose certificate nobody trusts.
+#[allow(deprecated)] // `ring`: see `net::tls_provider`.
 fn untrusted_tls_server() -> String {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -804,6 +805,13 @@ fn an_untrusted_certificate_is_a_bad_certificate() {
     )
     .unwrap_err();
     assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
+}
+
+/// The plain `fetch` has an engine of its own: its handshake goes as far as the certificate.
+#[test]
+fn fetch_checks_the_certificate_too() {
+    let e = block(frus_shell::fetch(untrusted_tls_server())).unwrap_err();
+    assert!(e.to_string().to_lowercase().contains("certificate"), "{e}");
 }
 
 // --- Cookies -------------------------------------------------------------------------------
@@ -864,6 +872,7 @@ fn a_cookie_set_on_a_redirect_hop_is_captured() {
 
 /// A self-signed TLS server on a loopback port that answers one `200`, returning its URL and
 /// the certificate's DER bytes (to pin or to compare against).
+#[allow(deprecated)] // `ring`: see `net::tls_provider`.
 fn tls_server() -> (String, Vec<u8>) {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
