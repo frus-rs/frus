@@ -764,6 +764,7 @@ fn paths_are_percent_encoded() {
 }
 
 /// A TLS server on a loopback port whose certificate nobody trusts.
+#[allow(deprecated)] // `ring`: see `net::tls_provider`.
 fn untrusted_tls_server() -> String {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -871,6 +872,7 @@ fn a_cookie_set_on_a_redirect_hop_is_captured() {
 
 /// A self-signed TLS server on a loopback port that answers one `200`, returning its URL and
 /// the certificate's DER bytes (to pin or to compare against).
+#[allow(deprecated)] // `ring`: see `net::tls_provider`.
 fn tls_server() -> (String, Vec<u8>) {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();

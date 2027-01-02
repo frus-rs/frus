@@ -560,7 +560,11 @@ pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The cryptography of every TLS connection: `ring`, which needs nothing but a C compiler. One for
 /// all, as ureq gives a connection back only to a request that has the same.
+///
+/// rustls calls `ring` deprecated for having no post-quantum key exchange. The other choice,
+/// `aws-lc-rs`, builds a large C library on the machine of everyone who makes an application.
 #[cfg(not(web))]
+#[allow(deprecated)]
 pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     use std::sync::{Arc, OnceLock};
     static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
