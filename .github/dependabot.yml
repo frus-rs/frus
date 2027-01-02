@@ -17,6 +17,12 @@ updates:
       # Graphics stack: pin deliberately, upgrade as its own milestone.
       - dependency-name: "wgpu"
         update-types: ["version-update:semver-major"]
+      # wgpu's own, and built twice into every application when it goes alone.
+      - dependency-name: "naga"
+        update-types: ["version-update:semver-major"]
+      # The same with `image`, which asks for 0.8: to lift when it goes further.
+      - dependency-name: "moxcms"
+        versions: [">=0.9"]
       - dependency-name: "winit"
         update-types: ["version-update:semver-major"]
       - dependency-name: "glyphon"
