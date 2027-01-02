@@ -220,7 +220,7 @@ impl Engine {
             tcp: tcp.clone(),
             tls,
             state: state.clone(),
-            random: rustls::crypto::ring::default_provider().secure_random,
+            random: crate::net::tls_provider().secure_random,
         };
         let mut decoder = Decoder::new(options.max_message_size);
         decoder.feed(&first);
@@ -633,7 +633,7 @@ struct Greeting {
 
 fn request(options: &WebSocketOptions, address: &Address) -> Result<Greeting, WebSocketError> {
     let mut nonce = [0; 16];
-    rustls::crypto::ring::default_provider()
+    crate::net::tls_provider()
         .secure_random
         .fill(&mut nonce)
         .map_err(|_| lost("the system has no random numbers"))?;
