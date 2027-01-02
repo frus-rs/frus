@@ -567,6 +567,7 @@ fn copy_of(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("frus.encoder.under"),
@@ -1008,6 +1009,7 @@ impl CompositePainter {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &[255, 255, 255, 255],
@@ -1449,6 +1451,7 @@ impl Painters {
                         wgpu::TextureUsages::RENDER_ATTACHMENT
                     },
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 self.msaa.push(MsaaScratch {
                     width: w,
@@ -2206,6 +2209,7 @@ impl Painters {
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 }),
             });
         }
@@ -2532,6 +2536,7 @@ impl Painters {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
 
@@ -2638,6 +2643,7 @@ impl Painters {
             format,
             usage: texture.usage() | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frus.encoder.layer_chain"),
@@ -2685,6 +2691,7 @@ impl Painters {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.render(
@@ -2740,6 +2747,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -3638,6 +3646,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         // At its own size, then shrinking: the scale moves, and the chain is made.
@@ -3696,6 +3705,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         let mut rgba = Vec::new();

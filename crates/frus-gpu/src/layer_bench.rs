@@ -120,6 +120,7 @@ fn layer_bench() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let clear = Some(wgpu::Color::BLACK);

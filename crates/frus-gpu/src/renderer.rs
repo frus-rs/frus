@@ -890,7 +890,7 @@ pub(crate) fn canvas_formats(
         .formats
         .iter()
         .copied()
-        .find(|f| f.is_srgb())
+        .find(|f| f.has_srgb_suffix())
         .or_else(|| caps.formats.first().copied())?;
     let can_view = adapter
         .get_downlevel_capabilities()

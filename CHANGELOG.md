@@ -13,6 +13,9 @@ any release may break.
 
 ## [Unreleased]
 
+- **Breaking: `wgpu` 31** (J1074), which `frus::wgpu` is. In a `GpuPass`, a `TextureDescriptor` has one
+  more field, `texture_binding_view_dimension`: `None` is what it was. `TextureFormat::is_srgb` is now
+  `has_srgb_suffix`. An application that draws nothing with `wgpu` itself changes nothing.
 - **Alt-key mnemonics in a menu bar** (J1008, #602). A `MenuBar` label marks its letter with
   `&` (`"&File"`): Alt and the letter open the menu from anywhere in the window, a letter
   chooses a row of an open menu, and the letter is underlined while Alt is held, or always

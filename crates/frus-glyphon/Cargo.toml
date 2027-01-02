@@ -22,4 +22,4 @@ cosmic-text.workspace = true
 etagere = "0.3.0"
 lru = { version = "0.19.0", default-features = false }
 rustc-hash = "2.1.1"
-wgpu = { version = "30.0.0", default-features = false, features = ["wgsl"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["wgsl"] }
