@@ -24,7 +24,7 @@ log.workspace = true
 # Custom fragment shaders (milestone 792): their WGSL is parsed, validated and its uniform
 # block read when the shader is made, so an error is said with its line before anything is
 # drawn. The same naga, with the same feature, that wgpu already builds in.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 # The web (milestone 847): the browser's operating system, read from the navigator the first
 # time the default target platform is asked for. Both already come with wgpu on wasm32.
