@@ -407,7 +407,7 @@ webview2-com = { version = "0.39", optional = true }
 # the GPU backend and the accessibility bridge.
 windows-webview2 = { package = "windows", version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-future = "0.101"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
