@@ -46,7 +46,7 @@ velato = { package = "frus-velato", path = "crates/frus-velato", version = "0.9"
 kurbo = "0.13"
 peniko = "0.6"
 arboard = "3"
-pollster = "0.3"
+pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 anyhow = "1"
 env_logger = "0.11"
