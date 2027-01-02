@@ -164,7 +164,8 @@ any release may break.
   reads: BC, ETC2, ASTC. `GpuPassContext::compression()`, and `frus::texture_compression()` from
   any thread, say which, and `first_of(&formats)` picks the one to load.
 - **A captured mouse through a remote desktop, on Windows** (J1072). Such a mouse says where it is, and
-  `PointerCapture` took that for a movement of thousands of pixels.
+  `PointerCapture` took that for a movement of thousands of pixels. The movement goes on past the edge
+  of the screen, as with a mouse of the machine (J1073).
 - **The mouse taken whole** (J1071). `PointerCapture` hides the pointer and says how far the mouse goes,
   with no edge of the screen to stop it: to turn a 3D camera, or to drag a value a long way. It lasts
   as long as the application says (`active`), or while a button is dragged (`while_held`), and
