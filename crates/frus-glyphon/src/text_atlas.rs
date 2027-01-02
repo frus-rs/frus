@@ -53,6 +53,7 @@ impl InnerAtlas {
             format: kind.texture_format(),
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         let texture_view = texture.create_view(&TextureViewDescriptor::default());
@@ -146,6 +147,7 @@ impl InnerAtlas {
             format: self.kind.texture_format(),
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         // Re-upload glyphs

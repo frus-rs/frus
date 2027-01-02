@@ -408,6 +408,7 @@ impl CustomPainter {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &[0, 0, 0, 0],
@@ -720,6 +721,7 @@ impl CustomPainter {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let texture = make(
@@ -1719,6 +1721,7 @@ fn shade(frag: Fragment) -> vec4<f32> {
                     format: GPU_PASS_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = target.create_view(&Default::default());
                 painters.render(

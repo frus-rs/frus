@@ -303,6 +303,7 @@ impl ExternalUploader {
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 // The import pass writes the sRGB bytes as they are, through a plain view.
                 view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+                texture_binding_view_dimension: None,
             });
             // Made, cleared and made ready for sampling by wgpu itself, once: from then on
             // the import pass leaves it the way wgpu believes it is.
@@ -491,6 +492,7 @@ fn new_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

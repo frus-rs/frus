@@ -17,7 +17,7 @@ repository = "https://github.com/frus-rs/frus"
 homepage = "https://frus.dev"
 
 [workspace.dependencies]
-wgpu = "30"
+wgpu = "31"
 winit = "0.30"
 taffy = "0.7"
 # frus's copy of glyphon 0.12, its shader made to build on OpenGL ES (the Android emulator,

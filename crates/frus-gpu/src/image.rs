@@ -612,6 +612,7 @@ impl ImagePainter {
             format: mipmap::FORMAT,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
