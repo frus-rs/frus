@@ -296,6 +296,7 @@ impl Request {
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(self.timeout)
                 .http_status_as_error(true)
+                .tls_config(tls_config().build())
                 .build()
                 .into();
             let mut req = ureq::http::Request::builder()
@@ -556,6 +557,24 @@ pub async fn fetch_bytes(url: impl Into<String>) -> Result<Vec<u8>, FetchError> 
 /// which wants streaming to a file rather than a `Vec` in memory, and that is a
 /// different tool.
 pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The cryptography of every TLS connection: `ring`, which needs nothing but a C compiler. One for
+/// all, as ureq gives a connection back only to a request that has the same.
+#[cfg(not(web))]
+pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    use std::sync::{Arc, OnceLock};
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .clone()
+}
+
+/// What the TLS of a request begins with. An `https` request fails without the provider, as ureq
+/// is built with none of its own.
+#[cfg(not(web))]
+pub(crate) fn tls_config() -> ureq::tls::TlsConfigBuilder {
+    ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(tls_provider())
+}
 
 /// Deserialises a JSON body into `T`, a parse error becoming [`FetchError::Decode`].
 /// Kept — and tested — apart from the network I/O. See [`Request::send_json`].

@@ -806,6 +806,13 @@ fn an_untrusted_certificate_is_a_bad_certificate() {
     assert_eq!(e.kind, DioExceptionType::BadCertificate, "{e}");
 }
 
+/// The plain `fetch` has an engine of its own: its handshake goes as far as the certificate.
+#[test]
+fn fetch_checks_the_certificate_too() {
+    let e = block(frus_shell::fetch(untrusted_tls_server())).unwrap_err();
+    assert!(e.to_string().to_lowercase().contains("certificate"), "{e}");
+}
+
 // --- Cookies -------------------------------------------------------------------------------
 
 #[test]
