@@ -1186,6 +1186,9 @@ pub struct App<A: Application> {
     /// The renderer's GPU device was lost: a new renderer is made at the next frame's start
     /// (milestone 686).
     renderer_lost: bool,
+    /// The transparent pointer of a captured mouse (milestone 1073).
+    #[cfg(windows)]
+    clear_cursor: Option<winit::window::CustomCursor>,
     /// A renderer being initialised **asynchronously**, on the Web only: filled in by
     /// the `spawn_local` future and picked up on the first frame, the Web being unable
     /// to block on GPU init.
@@ -1862,6 +1865,8 @@ impl<A: Application> App<A> {
             proxy,
             renderer: None,
             renderer_lost: false,
+            #[cfg(windows)]
+            clear_cursor: None,
             #[cfg(web)]
             pending_renderer: std::rc::Rc::new(std::cell::RefCell::new(None)),
             #[cfg(web)]
@@ -3832,6 +3837,10 @@ impl<A: Application> ApplicationHandler<A::Message> for App<A> {
         }
         // Back in the foreground, or starting up: the surface is (re)born below.
         self.set_lifecycle(Lifecycle::Resumed);
+        #[cfg(windows)]
+        {
+            self.clear_cursor = crate::absolute_mouse::clear_cursor(event_loop);
+        }
         // And so is what the platform says about its user — a trip to the system
         // settings and back is exactly this event.
         self.refresh_platform_settings();
@@ -8192,8 +8201,20 @@ impl<A: Application> App<A> {
         });
         let shown = self.region_cursor(requested);
         if let Some(window) = &self.win.window {
-            window.set_cursor_visible(shown != UiCursor::None);
-            window.set_cursor(cursor_icon(shown));
+            // A remote desktop leaves a hidden pointer where it is when a captured mouse is put
+            // back in the middle: that one is transparent instead (milestone 1073).
+            #[cfg(windows)]
+            let clear = match self.win.capture.locked() {
+                true => self.clear_cursor.clone(),
+                false => None,
+            };
+            #[cfg(not(windows))]
+            let clear = None::<winit::window::CustomCursor>;
+            window.set_cursor_visible(shown != UiCursor::None || clear.is_some());
+            match clear {
+                Some(clear) => window.set_cursor(clear),
+                None => window.set_cursor(cursor_icon(shown)),
+            }
         }
         // winit does nothing with it on Android.
         #[cfg(android)]

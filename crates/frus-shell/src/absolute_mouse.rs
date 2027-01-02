@@ -8,7 +8,8 @@
 //! mouse is captured frus reads these messages before winit, which does not get them, and makes the
 //! movements of a captured mouse from one place to the next. The pointer is on the machine of the
 //! person, and stops at the edge of their screen: it is put back in the middle of the window before
-//! it gets there, which a remote desktop does over there too.
+//! it gets there, which a remote desktop does over there too, provided that the
+//! pointer is not hidden (milestone 1073).
 
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,17 @@ fn pixel(place: i32, start: i32, length: i32) -> i32 {
 
 #[cfg(windows)]
 pub(crate) use system::{capture, hear, keep_in, places, put, release, window_area};
+
+/// A pointer with nothing in it, which is not a hidden one.
+#[cfg(windows)]
+pub(crate) fn clear_cursor(
+    event_loop: &winit::event_loop::ActiveEventLoop,
+) -> Option<winit::window::CustomCursor> {
+    const SIDE: u16 = 32;
+    let pixels = vec![0; usize::from(SIDE) * usize::from(SIDE) * 4];
+    let source = winit::window::CustomCursor::from_rgba(pixels, SIDE, SIDE, 0, 0).ok()?;
+    Some(event_loop.create_custom_cursor(source))
+}
 
 #[cfg(windows)]
 mod system {
