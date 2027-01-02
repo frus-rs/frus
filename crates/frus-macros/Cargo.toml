@@ -22,7 +22,7 @@ fluent-syntax = "0.12"
 # The typed routes' derive and the messages' arguments.
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full", "visit-mut"] }
+syn = { version = "3", features = ["full", "visit-mut"] }
 
 [dev-dependencies]
 # The compile errors of `#[frus::env]`, checked word for word (tests/env.rs).
