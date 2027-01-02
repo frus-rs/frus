@@ -312,7 +312,7 @@ accesskit = "0.25"
 accesskit_winit = "0.34"
 # The system's file dialogs (feature `file-dialogs`): the Windows and macOS dialogs, and the
 # desktop portal on Linux, which needs no system library to build against.
-rfd = { version = "0.17.2", optional = true }
+rfd = { version = "0.18.0", optional = true }
 # The tray icon (feature `tray`): the notification area on Windows, the menu bar on macOS, and
 # the desktop's status area over D-Bus on Linux (below, with its `ksni` feature).
 tray-icon = { version = "0.27.0", optional = true, default-features = false }
