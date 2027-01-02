@@ -1928,7 +1928,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "sha2",
  "skera",
- "syn 2.0.119",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -2090,7 +2090,7 @@ dependencies = [
  "fluent-syntax",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.3",
  "trybuild",
 ]
 

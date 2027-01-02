@@ -37,7 +37,7 @@ read-fonts = { version = "0.47", default-features = false, features = ["std"] }
 # Reading a plugin's `#[frus::plugin]` declaration to write its Java, Swift and TypeScript
 # sides' typed base (milestone 864), with the parser the macro itself uses, so the two never read
 # a declaration differently. `span-locations`: an error names the line of the plugin's source.
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # Encrypted `.env` files (milestone 1011): PBKDF2-HMAC-SHA256 and AES-256-GCM from the RustCrypto
