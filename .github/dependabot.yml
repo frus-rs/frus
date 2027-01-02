@@ -23,6 +23,9 @@ updates:
       # The same with `image`, which asks for 0.8: to lift when it goes further.
       - dependency-name: "moxcms"
         versions: [">=0.9"]
+      # The same on Linux with winit, which asks for 0.13.
+      - dependency-name: "x11rb"
+        versions: [">=0.14"]
       - dependency-name: "winit"
         update-types: ["version-update:semver-major"]
       - dependency-name: "glyphon"
