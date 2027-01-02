@@ -552,7 +552,7 @@ aes = "0.9"
 ring = "0.17"
 
 [dev-dependencies]
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The server the WebSocket client is tested against (milestone 1042): written by others.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
