@@ -26,6 +26,13 @@ updates:
       # The same on Linux with winit, which asks for 0.13.
       - dependency-name: "x11rb"
         versions: [">=0.14"]
+      # The text's shaper (`harfrust`) and the SVG pictures ask for 0.44, and the shaper takes no
+      # other: to lift when `harfrust` goes further.
+      - dependency-name: "skrifa"
+        versions: [">=0.45"]
+      # The whole text stack asks for 0.1: to lift when it goes further.
+      - dependency-name: "core_maths"
+        versions: [">=0.2"]
       - dependency-name: "winit"
         update-types: ["version-update:semver-major"]
       - dependency-name: "glyphon"
