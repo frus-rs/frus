@@ -555,7 +555,7 @@ ring = "0.17"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The server the WebSocket client is tested against (milestone 1042): written by others.
-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # The animation speed is process-wide, so its test is a binary of its own; it drives the
 # windowless driver, hence the feature.
