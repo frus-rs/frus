@@ -29,7 +29,7 @@ log = "0.4.29"
 rangemap = "1.7.1"
 rustc-hash = { version = "2.1.1", default-features = false }
 self_cell = "1.2.2"
-skrifa = { version = "0.40.0", default-features = false }
+skrifa = { version = "0.44.0", default-features = false }
 smol_str = { version = "0.3.2", default-features = false }
 sys-locale = { version = "0.3.2", optional = true }
 unicode-linebreak = "0.1.5"

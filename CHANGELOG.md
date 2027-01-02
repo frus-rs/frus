@@ -13,6 +13,8 @@ any release may break.
 
 ## [Unreleased]
 
+- **One text shaper instead of two**: the text and the SVG pictures now share `harfrust` 0.12 and `skrifa`
+  0.44, so an application no longer holds both copies. The text is drawn as before.
 - **Rust 1.92 or newer** (J1075), for the system's file dialogs and the tray icon, whose crates ask for
   it. It was 1.90.
 - **Breaking: `wgpu` 31** (J1074), which `frus::wgpu` is. In a `GpuPass`, a `TextureDescriptor` has one
