@@ -1949,7 +1949,7 @@ dependencies = [
  "bitflags 2.13.3",
  "core_maths",
  "fontdb",
- "harfrust 0.5.2",
+ "harfrust",
  "hashbrown 0.17.2",
  "icu_segmenter",
  "libm",
@@ -2539,19 +2539,6 @@ dependencies = [
  "crunchy",
  "num-traits",
  "zerocopy 0.8.56",
-]
-
-[[package]]
-name = "harfrust"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da2e5ae821f6e96664977bf974d6d6a2d6682f9ccee23e62ec1d134246845f9"
-dependencies = [
- "bitflags 2.13.3",
- "bytemuck",
- "core_maths",
- "read-fonts 0.37.0",
- "smallvec",
 ]
 
 [[package]]
@@ -6092,7 +6079,7 @@ dependencies = [
  "base64 0.23.1",
  "data-url",
  "fontdb",
- "harfrust 0.12.0",
+ "harfrust",
  "imagesize",
  "kurbo",
  "log",
