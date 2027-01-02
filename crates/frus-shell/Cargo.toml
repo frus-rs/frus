@@ -318,7 +318,7 @@ rfd = { version = "0.18.0", optional = true }
 tray-icon = { version = "0.29.0", optional = true, default-features = false }
 # Global shortcuts (feature `global-shortcuts`): RegisterHotKey on Windows, the Carbon hot keys on
 # macOS, a key grab on X11 — pure Rust everywhere, no system library to build against.
-global-hotkey = { version = "0.9.0", optional = true }
+global-hotkey = { version = "0.11.0", optional = true }
 
 # Web (wasm32 + WebGPU): the browser entry point, JS futures, console logs.
 # The application's content on the title bar's line (milestone 640): the frame and the
