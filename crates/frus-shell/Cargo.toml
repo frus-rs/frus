@@ -335,7 +335,7 @@ image = { workspace = true, optional = true }
 tray-icon = { version = "0.27.0", optional = true, default-features = false, features = ["ksni"] }
 # A HEIC's own colours brought to sRGB on Linux (feature `images`, milestone 1049). Already in
 # the tree through `image`.
-moxcms = { version = "0.9", optional = true }
+moxcms = { version = "0.8", optional = true }
 # An owned window's owner on X11 (milestone 1021): `WM_TRANSIENT_FOR`, which winit does not
 # set. Pure Rust, already in the tree through winit.
 x11rb = { version = "0.13", default-features = false }
