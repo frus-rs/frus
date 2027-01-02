@@ -51,7 +51,7 @@ ctr = "0.10"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha2 = "0.11"
 getrandom = "0.3"
-base64 = "0.22"
+base64 = "0.23"
 
 # The terminal workbench bare `frus` opens (milestone 846): ratatui and crossterm, behind the
 # default feature `workbench`. `cargo install frus-cli --no-default-features` leaves it out, and
