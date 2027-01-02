@@ -21,7 +21,7 @@ name = "cosmic_text"
 bitflags = "2.10.0"
 core_maths = { version = "0.1.1", optional = true }
 fontdb = { version = "0.24", default-features = false }
-harfrust = { version = "0.12.0", default-features = false }
+harfrust = { version = "0.16.2", default-features = false }
 hashbrown = { version = "0.17", optional = true, default-features = false }
 libm = { version = "0.2.16", optional = true }
 linebender_resource_handle = { version = "0.1.1", default-features = false }
