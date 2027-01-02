@@ -30,9 +30,10 @@ This client leaves a hidden pointer where it is.
 
 - Through Windows App, with the trial's own pointers: 488 pixels to the left in one drag with the
   transparent one, and 2085 on a screen 1366 wide with the visible one, both with no leap.
+- Through Windows App again, with frus as it is now: ten drags, four of them longer than the screen is
+  wide. The longest went 2937 pixels to the left and 2163 to the right without stopping, and the pointer
+  was never seen.
 
 ## Not done
 
-- The movement past a whole screen was seen with the visible pointer, not with the transparent one,
-  whose drags were shorter.
 - Other clients, those of a phone or of a Mac, and virtual machines.
