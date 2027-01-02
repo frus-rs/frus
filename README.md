@@ -10,7 +10,7 @@ One codebase → desktop, Android, and the web. GPU-rendered. Built from compone
 
 [![CI](https://github.com/frus-rs/frus/actions/workflows/ci.yml/badge.svg)](https://github.com/frus-rs/frus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.92%2B-orange.svg)](https://www.rust-lang.org)
 [![Status](https://img.shields.io/badge/status-pre--alpha-yellow.svg)](#project-status)
 
 [![Website](https://img.shields.io/badge/🌐_frus.dev-e8352b?style=for-the-badge)](https://frus.dev)
@@ -40,7 +40,7 @@ One codebase → desktop, Android, and the web. GPU-rendered. Built from compone
 
 ## Quick start
 
-**Prerequisites:** Rust **1.88** or newer (the minimum supported version, checked in CI) and a GPU with Vulkan, Metal, or DX12 drivers.
+**Prerequisites:** Rust **1.92** or newer (the minimum supported version, checked in CI) and a GPU with Vulkan, Metal, or DX12 drivers.
 
 ```sh
 cargo install frus-cli          # once: the `frus` command

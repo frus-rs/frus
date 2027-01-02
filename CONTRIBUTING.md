@@ -47,7 +47,7 @@ Browse [good first issues](https://github.com/frus-rs/frus/labels/good%20first%2
 
 **Required:**
 
-- Rust **1.88** or newer to build — the minimum supported version, pinned as `rust-version` in the root `Cargo.toml` and checked in CI. Work on **current stable** (`rustup update stable`) all the same: the lints CI enforces are stable's, and a newer compiler finds warnings an older one does not.
+- Rust **1.92** or newer to build — the minimum supported version, pinned as `rust-version` in the root `Cargo.toml` and checked in CI. Work on **current stable** (`rustup update stable`) all the same: the lints CI enforces are stable's, and a newer compiler finds warnings an older one does not.
 - A GPU with Vulkan, Metal, or DX12 drivers — frus renders through `wgpu`, there is no software fallback for the demos
 - `rustfmt` and `clippy` components: `rustup component add rustfmt clippy`
 

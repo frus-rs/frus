@@ -332,7 +332,7 @@ libc = "0.2"
 # The camera's pictures on Linux (feature `camera`), and its MJPEG frames decoded. Already in
 # the tree through frus-image.
 image = { workspace = true, optional = true }
-tray-icon = { version = "0.27.0", optional = true, default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.29.0", optional = true, default-features = false, features = ["ksni"] }
 # A HEIC's own colours brought to sRGB on Linux (feature `images`, milestone 1049). Already in
 # the tree through `image`.
 moxcms = { version = "0.8", optional = true }
